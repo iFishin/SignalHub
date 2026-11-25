@@ -3204,6 +3204,16 @@ export function SettingsPanel({ snapshot }: Props) {
     setClearAllNotice("");
   }, [tab]);
 
+  // 退出也是两段式（2026-11-20）：它和「暂停监控」只隔一条细线，误点一次就
+  // 中断所有灯。第一下只翻文案，第二下才真退；4 秒后自己复位，不会一直停在
+  // 确认态吓人。和 clearAllArmed 同一个模式，不另起一套交互。
+  const [quitArmed, setQuitArmed] = useState(false);
+  useEffect(() => {
+    if (!quitArmed) return;
+    const timer = window.setTimeout(() => setQuitArmed(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [quitArmed]);
+
   // 每个页签的内容。写成函数而不是子组件，是为了免去把十几个 prop 一路传下去。
   const page = () => {
     switch (tab) {
@@ -3507,6 +3517,9 @@ export function SettingsPanel({ snapshot }: Props) {
               </div>
             </Row>
             <p className="hint">{m.clickActionHint}</p>
+            {settings.click_action === "none" && (
+              <p className="hint">{m.clickActionNoneHint}</p>
+            )}
             <Row label={m.quietMode} onReset={resetFor(settings, "quiet", patch)}>
               <Switch on={settings.quiet} onChange={(on) => patch({ quiet: on })} />
             </Row>
@@ -6833,13 +6846,22 @@ export function SettingsPanel({ snapshot }: Props) {
       {error && <p className="error">{error}</p>}
 
       <div className="footer">
-        <button
-          type="button"
-          className="btn danger"
-          onClick={() => void invoke("quit").catch(reported)}
-        >
-          {m.quit}
-        </button>
+        <label className="quit-row" title={m.quitHint}>
+          <button
+            type="button"
+            className={quitArmed ? "btn danger armed" : "btn danger"}
+            onClick={() => {
+              if (!quitArmed) {
+                setQuitArmed(true);
+                return;
+              }
+              void invoke("quit").catch(reported);
+            }}
+          >
+            {quitArmed ? m.quitConfirm : m.quit}
+          </button>
+          {quitArmed && <span className="muted-text">{m.quitHint}</span>}
+        </label>
       </div>
     </div>
   );

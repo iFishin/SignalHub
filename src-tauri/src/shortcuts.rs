@@ -16,6 +16,7 @@
 //! 对的动作、平时是错的动作。
 
 use crate::lang;
+use crate::PoisonRecover;
 use crate::state::Snapshot;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -326,8 +327,7 @@ fn clear_worst(app: &AppHandle) {
 fn toggle_pass_through(app: &AppHandle) {
     let enabled = app
         .state::<crate::SharedUi>()
-        .lock()
-        .expect("ui poisoned")
+        .lock_or_recover()
         .pass_through;
     if let Err(err) = crate::set_pass_through_impl(app, !enabled) {
         eprintln!("[signalhub] 快捷键切换点击穿透失败: {err}");
@@ -338,8 +338,7 @@ fn toggle_pass_through(app: &AppHandle) {
 fn toggle_stage(app: &AppHandle) {
     let enabled = app
         .state::<crate::SharedUi>()
-        .lock()
-        .expect("ui poisoned")
+        .lock_or_recover()
         .stage;
     if let Err(err) = crate::set_stage_impl(app, !enabled) {
         eprintln!("[signalhub] 快捷键切换展示模式失败: {err}");

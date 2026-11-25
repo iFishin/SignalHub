@@ -1,4 +1,5 @@
 use crate::alerts;
+use crate::PoisonRecover;
 use crate::outbound;
 use crate::state::{Signal, Snapshot};
 use crate::tray;
@@ -100,8 +101,7 @@ fn compose_now(app: tauri::AppHandle) -> Notifier {
         // 的 `Arc<Settings>`，只是一次指针拷贝。
         let settings = app
             .state::<SharedSettings>()
-            .lock()
-            .expect("settings poisoned")
+            .lock_or_recover()
             .clone();
         // 状态推送是热路径，尺寸走增量判断（只有内容真变了才 `set_size`）。
         // 用户主动改设置那条路才 force，见 `lib.rs::sync_layout`。
@@ -232,8 +232,7 @@ fn decide_alert(
                 // 已经静音的组继续弹（issue #12）。
                 let live = app
                     .state::<SharedSettings>()
-                    .lock()
-                    .expect("settings poisoned")
+                    .lock_or_recover()
                     .clone();
                 let muted = &live.muted_groups;
 
@@ -281,8 +280,7 @@ fn decide_alert(
 fn is_quiet_now(app: &tauri::AppHandle) -> bool {
     let settings = app
         .state::<SharedSettings>()
-        .lock()
-        .expect("settings poisoned")
+        .lock_or_recover()
         .clone();
     match app.state::<alerts::LocalHour>().get() {
         Some(hour) => settings.quiet_hours.covers(hour),
@@ -323,8 +321,7 @@ fn spawn_reminders(
 
             let settings = app
                 .state::<SharedSettings>()
-                .lock()
-                .expect("settings poisoned")
+                .lock_or_recover()
                 .clone();
             if !settings.notify {
                 return; // 用户把通知关了

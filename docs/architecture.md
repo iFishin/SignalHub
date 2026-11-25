@@ -2187,6 +2187,24 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **真窗口待验**：Linux 上确认桌面环境是否遵守 Critical / expire=0；Windows 安装版和 portable 各发一条，确认 toast 挂住不消失、「已知晓 / 静音」按钮和点本体都还走原来的逻辑；macOS 点按钮跳到通知设置、把样式改成「提醒」后看是否常驻。Agent 环境弹不出真系统通知。
 
+### 3.35.26 结构：几何判断搬进 `geometry.rs`，纯算法不再夹在 IPC 命令堆里
+
+**搬的是什么**：`sign_heights` / `centered_offset` / `grow_away_from_edges` / `clamp_to_area` / `distance_to_bounds` / `nearest_index` / `snap_to_edges`，加上围着它们的那层 Tauri 外壳（`center_grow` / `keep_on_screen` / `screen_bounds` / `work_bounds` / `nearest_screen`）和三个像素常量。20 个单测跟着函数一起走，测试总数不变。纯搬运，没有改一行判断。
+
+**为什么这些判断必须在同一处**：主灯（`lib.rs::apply_window_size`）和组灯（`lamps.rs::TauriHost`）共用一套坐标准则——按**工作区**而不是整屏、贴边余量 24px、屏没了就就近挑一块。任何一处各写一份，表现都是「主灯拉回来了、组灯还丢在屏外」。
+
+**没搬的**：`apply_window_size` 和 `lamp_menu_open` 看着像几何，其实依赖 `main_window_groups` / `effective_collapsed` / `approval_area` / `SharedUi` 这些 IPC 侧状态，留在 `lib.rs`。**判据是「只看入参」，不是「名字像几何」**——硬搬过去只会换来一串 `use crate::...`，反而更绕。
+
+**`lamps.rs` 一行不用改**：`Bounds` / `clamp_to_area` / `nearest_screen` / `work_bounds` 在 crate 根 re-export，`crate::clamp_to_area` 这样的路径保持原样。这是「零行为变化的拆分」能成立的关键；要拆就先找这种能靠 re-export 兜住外部引用的接缝。
+
+### 3.35.27 锁毒化不再连锁崩：`lock_or_recover`
+
+**坑的形状**：生产代码里有上百处 `lock().expect("… poisoned")`。一次持锁 panic 就毒化那把锁，之后每次访问都 panic —— 灯不动、托盘点不动、设置读不出来，而且没有任何提示。issue #24 就是这么死的。
+
+**做法**：给 `Mutex<T>` 加一个 trait 方法 `lock_or_recover()`，毒化时 `poisoned.into_inner()` 取出数据继续跑。UI 开关和设置快照都是「读多写少的快照」，用一份可能旧一点的数据远比整盏灯死掉好。`ui` / `settings` 两类锁的所有生产访问点都换掉了，单测先把锁毒化再验证读写照常。
+
+**没全量替换**：其余 `expect` 按模块渐进，不一次改完上百处 —— 收益递减、回归风险大。`alerts.rs` 那处只在非 macOS 编译，`use crate::PoisonRecover` 也带同一个 `cfg`，否则 macOS 下 `-D warnings` 直接报 unused import。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置
@@ -2361,6 +2379,7 @@ SignalHub/
    └─ src/
       ├─ main.rs                 入口（二进制名 signalhub-app）
       ├─ lib.rs                  run()：插件、setup、命令注册
+      ├─ geometry.rs             窗口几何：夹紧 / 贴边 / 吸附 / 就近挑屏（主灯与组灯共用，含单测）
       ├─ state.rs                Signal / Session / Store ← 核心，含单测
       ├─ sweep.rs                TTL 清扫 + 聚合重算（每跳先探活、再过期）
       ├─ proc.rs                 进程还活着吗（Unix `kill(pid,0)` / Windows `OpenProcess`）← 只给探活用

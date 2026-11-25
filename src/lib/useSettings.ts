@@ -498,6 +498,11 @@ export interface Settings {
    * `none` = 什么都不做。长按圆环菜单与拖拽不受影响。
    */
   click_action: "collapse" | "inbox" | "none";
+  /**
+   * 点击穿透开多久后自动恢复可点（分钟）。0 = 无限期（默认）。
+   * 只接受 0 / 5 / 15 / 30 / 60 五档，和 Rust 的 `snap_auto_off_choice` 同源。
+   */
+  pass_through_auto_off_min: number;
   /** 展开的牌上显示哪几段内容 */
   show: SignFields;
   /**
@@ -680,6 +685,7 @@ export const DEFAULTS: Settings = {
   fold_axis: "vertical",
   fold_label: "none",
   click_action: "collapse",
+  pass_through_auto_off_min: 0,
   show: { name: true, state: true, age: true, message: true, dot: true },
   sign_opacity: 86,
   hidden_groups: [],

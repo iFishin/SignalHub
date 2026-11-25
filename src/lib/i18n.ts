@@ -187,7 +187,7 @@ function zhDigestFact(fact: DigestFact): string {
     case "approvals": {
       const other = fact.total - fact.allow - fact.deny - fact.expired;
       const tail = other > 0 ? `、其他 ${other}` : "";
-      return `审批 ${fact.total} 次：允许 ${fact.allow}、拒绝 ${fact.deny}、超时 ${fact.expired}${tail}；最久等了 ${humanWait(fact.longestWaitMs)}。`;
+      return `审批 ${fact.total} 次：允许 ${fact.allow}（${fact.allowPct}%）/ 拒绝 ${fact.deny}（${fact.denyPct}%）/ 超时 ${fact.expired}（${fact.expiredPct}%）${tail}；等待中位 ${humanWait(fact.medianWaitMs)}，最久 ${humanWait(fact.longestWaitMs)}。`;
     }
     case "compare":
       return fact.deltaSeconds > 0
@@ -213,7 +213,7 @@ function enDigestFact(fact: DigestFact): string {
     case "approvals": {
       const other = fact.total - fact.allow - fact.deny - fact.expired;
       const tail = other > 0 ? `, other ${other}` : "";
-      return `${fact.total} approvals: ${fact.allow} allowed, ${fact.deny} denied, ${fact.expired} expired${tail}; longest wait ${humanWait(fact.longestWaitMs)}.`;
+      return `${fact.total} approvals: ${fact.allow} allowed (${fact.allowPct}%), ${fact.deny} denied (${fact.denyPct}%), ${fact.expired} expired (${fact.expiredPct}%)${tail}; median wait ${humanWait(fact.medianWaitMs)}, longest ${humanWait(fact.longestWaitMs)}.`;
     }
     case "compare":
       return fact.deltaSeconds > 0
@@ -690,6 +690,8 @@ export interface Messages {
   behaviorWindowTitle: string;
   clickAction: string;
   clickActionHint: string;
+  /** 「不做事」那档选中时才出现：它是防误点的最强档，值得一句解释。 */
+  clickActionNoneHint: string;
   /** 三个选项的文案，键和 Rust `config::ClickAction` 的序列化值一一对应。 */
   clickActionLabels: { collapse: string; inbox: string; none: string };
   resetToGlobal: string;
@@ -1122,6 +1124,10 @@ export interface Messages {
   webApproveNeedsTools: string;
 
   quit: string;
+  /** 退出按钮的两段式确认：第一下翻到这句，第二下才真退出。 */
+  quitConfirm: string;
+  quitHint: string;
+
 
   // 灯球
   /**
@@ -2046,6 +2052,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     behaviorWindowTitle: "窗口与交互",
     clickAction: "单击灯做什么",
     clickActionHint: "把最顺手的单击留给最常做的事。长按呼出的圆环菜单、拖拽、右键菜单都不变；默认仍是折叠 / 展开，升级不会改变现有手感。",
+    clickActionNoneHint: "「不做事」是防误点的最强一档：单击灯不会再有任何反应，拖拽、长按圆环菜单和右键菜单照常可用。",
     clickActionLabels: { collapse: "折叠 / 展开", inbox: "打开收件箱", none: "不做事" },
     resetToGlobal: "恢复成跟随全局",
     styleHint:
@@ -2510,6 +2517,9 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     webApproveNeedsTools: "「从灯上审批」现在是关的，所以这个开关暂时不会做任何事。",
 
     quit: "退出 SignalHub",
+    quitConfirm: "再点一次退出",
+    quitHint: "退出会停下所有灯与监控；托盘菜单里也有这一项。",
+
 
     justFinished: (minutes) =>
       minutes < 1 ? "刚完成 · 刚刚" : `刚完成 · ${minutes} 分钟前`,
@@ -3366,6 +3376,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     behaviorWindowTitle: "Window & interaction",
     clickAction: "Click on the lamp",
     clickActionHint: "Give the cheapest gesture to the thing you do most. The long-press radial menu, dragging and right-click menus are unchanged; the default is still collapse / expand, so upgrading does not change any existing behaviour.",
+    clickActionNoneHint: "\"Do nothing\" is the strongest guard against accidental clicks: clicking the lamp does nothing at all, while dragging, the long-press radial menu and right-click menu still work.",
     clickActionLabels: { collapse: "Collapse / expand", inbox: "Open inbox", none: "Do nothing" },
     resetToGlobal: "Reset to follow global",
     styleHint:
@@ -3834,6 +3845,9 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     webApproveNeedsTools: "\"Approve from the lamp\" is off, so this switch won't do anything yet.",
 
     quit: "Quit SignalHub",
+    quitConfirm: "Click again to quit",
+    quitHint: "Quitting stops every lamp and monitoring; the tray menu has this too.",
+
 
     justFinished: (minutes) =>
       minutes < 1 ? "Just finished · moments ago" : `Just finished · ${minutes} min ago`,

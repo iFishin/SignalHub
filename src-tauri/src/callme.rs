@@ -14,6 +14,7 @@
 //! append-only。
 
 use crate::config::{CallMeConfig, MAX_CALLME_POLL_MS, MIN_CALLME_POLL_MS};
+use crate::PoisonRecover;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -129,8 +130,7 @@ pub fn spawn(app: tauri::AppHandle, settings: crate::SharedSettings, state: Shar
         // 错误，而不是等一个完整的 15 秒。
         loop {
             let config = settings
-                .lock()
-                .expect("settings poisoned")
+                .lock_or_recover()
                 .callme
                 .clone();
             let poll = config.poll_ms.clamp(MIN_CALLME_POLL_MS, MAX_CALLME_POLL_MS);

@@ -15,6 +15,7 @@
 //! 白占一个 worker。和 `collect` / `rules` 同一个模式。
 
 use crate::config::Machine;
+use crate::PoisonRecover;
 use crate::notify::Notifier;
 use crate::state::{Report, Signal, Store};
 use serde::{Deserialize, Serialize};
@@ -91,7 +92,7 @@ pub fn spawn(
 
         loop {
             let (machines, poll_ms) = {
-                let settings = settings.lock().expect("settings poisoned").clone();
+                let settings = settings.lock_or_recover().clone();
                 (settings.machines.clone(), settings.machine_poll_ms)
             };
             std::thread::sleep(Duration::from_millis(poll_ms));

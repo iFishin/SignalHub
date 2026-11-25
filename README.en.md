@@ -144,6 +144,7 @@ npm run tauri dev
 
 On first launch it creates `port` and `token` under `~/.signalhub/` (`%USERPROFILE%\.signalhub` on Windows). The window is borderless, is not in the taskbar or Dock — **quit it from the tray icon**.
 
+
 ## Reporting state
 
 HTTP API (defaults to `127.0.0.1:41320`; the real port is in `~/.signalhub/port`). **It only listens on this machine by default**:

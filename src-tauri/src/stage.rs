@@ -38,7 +38,7 @@ use tauri::LogicalSize;
 /// 窗口 label。`tauri.conf.json` 与 `capabilities/default.json` 里必须一致。
 pub const LABEL: &str = "stage";
 
-/// 一块屏的几何。**物理像素 + 缩放比**，和 `lib.rs::work_bounds` 同一套坐标。
+/// 一块屏的几何。**物理像素 + 缩放比**，和 `geometry.rs::work_bounds` 同一套坐标。
 ///
 /// 单独一个结构而不是直接用 `tauri::Monitor`：选屏规则要能被单测走到，而
 /// `Monitor` 在测试里造不出来。
@@ -82,7 +82,7 @@ fn contains(rect: MonitorRect, at: (i32, i32)) -> bool {
         && y < i64::from(rect.y) + i64::from(rect.height)
 }
 
-/// 点到矩形的距离平方，矩形内为 0。和 `lib.rs::distance_to_bounds` 同一套判据，
+/// 点到矩形的距离平方，矩形内为 0。和 `geometry.rs::distance_to_bounds` 同一套判据，
 /// 但这里用的是整屏矩形（`work_bounds` 是工作区，会把菜单栏那条让出去）。
 fn distance_sq(rect: MonitorRect, at: (i32, i32)) -> i64 {
     let left = i64::from(rect.x);

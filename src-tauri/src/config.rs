@@ -498,6 +498,19 @@ pub enum ClickAction {
     None,
 }
 
+/// 穿透自动恢复的档位（分钟）。0 = 无限期。
+pub const PASS_THROUGH_AUTO_OFF_CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
+
+/// 把任意值归到最近的档位。配置可能被手改、或从旧版本带来一个不在表里的数，
+/// 而界面只有五档 —— 不归拢的话会显示出一个选不中的高亮。
+pub fn snap_auto_off_choice(minutes: u32) -> u32 {
+    PASS_THROUGH_AUTO_OFF_CHOICES
+        .iter()
+        .copied()
+        .min_by_key(|choice| choice.abs_diff(minutes))
+        .unwrap_or(0)
+}
+
 /// 配色方案。
 ///
 /// 给的是**预设而不是任意取色**：红 = 危险、黄 = 注意是有语义的，
@@ -1771,6 +1784,14 @@ pub struct Settings {
     /// 打开。只在左右吸 —— 上下是任务栏 / Dock 的地盘，吸过去会和 `keep_on_screen`
     /// 的底边夹取抢地方。
     pub snap_to_edge: bool,
+    /// 点击穿透开多久后自动恢复可点（分钟）。**0 = 无限期，默认 0**。
+    ///
+    /// 「忘了关 → 长时间点不到」是高频使用穿透的直接代价。给它一个显式的
+    /// 「N 分钟后自动恢复」档位，默认仍是无限期 —— 不动「开/关」这个 toggle
+    /// 的语义，也不做「按住快捷键期间临时穿透」（那会改掉 toggle 语义）。
+    /// 只收 0 / 5 / 15 / 30 / 60 五档：`clamped` 把任意值归到最近的档，
+    /// 配置被手改坏也不会出现「0.3 分钟后恢复」这种没法在界面表达的值。
+    pub pass_through_auto_off_min: u32,
     /// 「有事才显形」：空闲 / 沉默 / 离线时把圆点压到几乎透明，
     /// 只有真正有活动或需要你注意时才完全显形。
     pub quiet: bool,
@@ -2351,6 +2372,8 @@ impl Default for Settings {
             always_on_top: true,
             // 吸附会改变拖动的手感，默认关（红线 3）
             snap_to_edge: false,
+            // 穿透默认无限期：给一个显式档位，但不改变既有的开/关语义。
+            pass_through_auto_off_min: 0,
             quiet: true,
             notify: true,
             notify_persistent: false,
@@ -2604,6 +2627,7 @@ impl Settings {
         // 长度上限 —— 它们是每次检查更新都要解析的 URL，不该让手改的配置撑成几 MB。
         self.update_endpoint = self.update_endpoint.trim().chars().take(2048).collect();
         self.update_proxy = self.update_proxy.trim().chars().take(2048).collect();
+        self.pass_through_auto_off_min = snap_auto_off_choice(self.pass_through_auto_off_min);
         self
     }
 
@@ -3216,6 +3240,8 @@ mod tests {
             notify: false,
             // 非默认（默认 false）：漏了这个字段的话往返测试看不出来
             notify_persistent: true,
+            // 非默认（默认 0）：有界穿透的档位同样要参与往返
+            pass_through_auto_off_min: 15,
             hooks: vec![
                 Hook {
                     when: vec!["permission".into(), "error".into()],

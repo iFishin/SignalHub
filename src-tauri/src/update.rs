@@ -29,6 +29,7 @@
 //!    是两套完全独立的东西。校验的是「这个包确实是我们发的」，不是「Apple 认识我们」。
 
 use crate::config::Settings;
+use crate::PoisonRecover;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -139,7 +140,7 @@ fn build_updater(app: &AppHandle) -> Result<Updater, String> {
         let guard = app
             .try_state::<Arc<Mutex<Arc<Settings>>>>()
             .ok_or_else(|| "设置状态尚未就绪".to_string())?;
-        let settings = guard.lock().expect("settings poisoned");
+        let settings = guard.lock_or_recover();
         (
             settings.update_endpoint.clone(),
             settings.update_proxy.clone(),

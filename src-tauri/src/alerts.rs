@@ -7,6 +7,8 @@
 //! 只有最外面那层 `send` 碰 `AppHandle`（测试里造不出来）。
 
 use crate::config::Settings;
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+use crate::PoisonRecover;
 use crate::state::{SessionView, Signal, Snapshot};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -459,7 +461,7 @@ fn show(
     action_type: Option<&str>,
 ) {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-    if wants_persistent(action_type, app.state::<crate::SharedSettings>().lock().expect("settings poisoned").notify_persistent) {
+    if wants_persistent(action_type, app.state::<crate::SharedSettings>().lock_or_recover().notify_persistent) {
         show_persistent(app, title, body, sound);
         return;
     }

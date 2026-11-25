@@ -130,6 +130,36 @@ describe("buildDigest", () => {
       deny: 1,
       expired: 1,
       longestWaitMs: 60_000,
+      // 有 1 条「其他」，三类占比按总数算，加起来 75% —— 不归一化，如实说。
+      allowPct: 25,
+      denyPct: 25,
+      expiredPct: 25,
+      // 等待 0 / 3000 / 9000 / 60000 → 偶数取中间两个的均值。
+      medianWaitMs: Math.round((3_000 + 9_000) / 2),
+    });
+  });
+
+  it("审批等待中位数与比例在全是同类决定时仍是实情", () => {
+    const facts = buildDigest(
+      base({
+        approvals: [
+          approval({ decision: "allow", waited_ms: 1_000 }),
+          approval({ decision: "allow", waited_ms: 3_000 }),
+          approval({ decision: "allow", waited_ms: 5_000 }),
+        ],
+      }),
+    );
+    expect(fact(facts, "approvals")).toEqual({
+      kind: "approvals",
+      total: 3,
+      allow: 3,
+      deny: 0,
+      expired: 0,
+      longestWaitMs: 5_000,
+      medianWaitMs: 3_000,
+      allowPct: 100,
+      denyPct: 0,
+      expiredPct: 0,
     });
   });
 

@@ -1,4 +1,5 @@
 use crate::config;
+use crate::PoisonRecover;
 use crate::notify::Notifier;
 use crate::spool;
 use crate::state::{state_ttl, Report, Signal, Snapshot, Store};
@@ -71,8 +72,7 @@ pub fn spawn(notify: Notifier, shared: Shared, token: String) {
     // `Settings::lan_access`：运行中重绑会让端口变化，表现为「灯突然收不到上报」。
     let lan = shared
         .settings
-        .lock()
-        .expect("settings poisoned")
+        .lock_or_recover()
         .lan_access;
     let host = bind_host(lan);
 
@@ -182,7 +182,7 @@ pub fn local_ip() -> Option<String> {
 /// 关着时给一句能照做的话，而不是一个光秃秃的 404：404 只说明「没有」，不说明
 /// 「怎么有」。
 async fn web_panel(State(ctx): State<Ctx>) -> Response {
-    let settings = ctx.settings.lock().expect("settings poisoned").clone();
+    let settings = ctx.settings.lock_or_recover().clone();
     if !settings.web_panel {
         return (
             StatusCode::NOT_FOUND,
@@ -546,7 +546,7 @@ async fn approve_request(
         return Json(crate::approvals::response(None));
     }
 
-    let enabled = ctx.settings.lock().expect("settings poisoned").approve_tools;
+    let enabled = ctx.settings.lock_or_recover().approve_tools;
     if !enabled || agent != "claude-code" || event != "PermissionRequest" {
         let why = if !enabled {
             "approve: off"
@@ -806,7 +806,7 @@ fn ingest_core(ctx: &Ctx, mut report: Report, ttl: Option<Duration>) -> (bool, S
     //
     // 兜底停留时长：显式 `ttl_ms` > 用户为这个状态设的 > 内置默认（见 `state_ttl`）。
     let (resolved, ttl) = {
-        let settings = ctx.settings.lock().expect("settings poisoned");
+        let settings = ctx.settings.lock_or_recover();
         let resolved =
             settings.resolve_group(report.group.as_deref(), report.cwd.as_deref(), &session);
         let ttl = ttl.unwrap_or_else(|| state_ttl(report.state, report.ttl_ms, &settings));
@@ -878,7 +878,7 @@ fn replay_spool(ctx: &Ctx, path: &std::path::Path) -> ReplayStats {
                     continue;
                 };
                 let ttl = {
-                    let settings = ctx.settings.lock().expect("settings poisoned");
+                    let settings = ctx.settings.lock_or_recover();
                     state_ttl(report.state, report.ttl_ms, &settings)
                 };
                 let Some(remaining) = ttl.checked_sub(age) else {

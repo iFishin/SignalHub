@@ -659,6 +659,19 @@ html[data-window="settings"] #root {
   color: var(--danger);
 }
 
+/* 退出的两段式确认（2026-11-20）：第一下翻到确认态。用浅灰底 + 正文字色
+   表达「现在按下去才真退」，沿用单选 seg / chip 那套，不新增色块或发光。 */
+.btn.danger.armed {
+  background: var(--hover);
+}
+
+.quit-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 /* ---- 接入信息 ---- */
 
 .mono {

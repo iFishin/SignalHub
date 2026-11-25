@@ -32,6 +32,12 @@ export type DigestFact =
       deny: number;
       expired: number;
       longestWaitMs: number;
+      /** 等待时长的中位数（偶数个取中间两个的均值，四舍五入）。比「最久」更能代表日常。 */
+      medianWaitMs: number;
+      /** 三种决定各占的百分比（0–100 的整数，四舍五入）。「其他」不单列比例。 */
+      allowPct: number;
+      denyPct: number;
+      expiredPct: number;
     }
   /** 和之前那些天的日均比。只看有数据的天，没有可比对象就不说。 */
   | { kind: "compare"; deltaSeconds: number; days: number };
@@ -70,6 +76,18 @@ export function todayApprovals(
       record.ts_ms >= todayStartMs &&
       record.ts_ms <= nowMs,
   );
+}
+
+/** 等待时长的中位数。口径和 `insights.ts::median` 一致：偶数取两中均值、四舍五入。 */
+function medianWait(records: ApprovalRecord[]): number {
+  const waits = records
+    .map((record) => (Number.isFinite(record.waited_ms) ? Math.max(0, record.waited_ms) : 0))
+    .sort((a, b) => a - b);
+  if (waits.length === 0) return 0;
+  const mid = waits.length >> 1;
+  return waits.length % 2 === 1
+    ? waits[mid]
+    : Math.round((waits[mid - 1] + waits[mid]) / 2);
 }
 
 export function buildDigest(input: DigestInput): DigestFact[] {
@@ -123,6 +141,12 @@ export function buildDigest(input: DigestInput): DigestFact[] {
       deny: count("deny"),
       expired: count("expired"),
       longestWaitMs,
+      medianWaitMs: medianWait(approvals),
+      // 分母是「今日审批总数」而不是三类之和 —— 还有「其他」决定时，三类占比
+      // 加起来不到 100，那正是实情，不要悄悄归一化成 100 骗人。
+      allowPct: Math.round((count("allow") / approvals.length) * 100),
+      denyPct: Math.round((count("deny") / approvals.length) * 100),
+      expiredPct: Math.round((count("expired") / approvals.length) * 100),
     });
   }
 

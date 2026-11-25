@@ -148,6 +148,7 @@ npm run tauri dev
 
 首次启动会在 `~/.signalhub/`（Windows 是 `%USERPROFILE%\.signalhub`）下生成 `port` 和 `token`。窗口无边框、不进任务栏也不进 Dock，**退出请用菜单栏的托盘图标**。
 
+
 ## 上报状态
 
 HTTP 接口（默认 `127.0.0.1:41320`，端口以 `~/.signalhub/port` 为准）。**默认只监听本机**：

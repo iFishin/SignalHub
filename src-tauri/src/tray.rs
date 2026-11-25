@@ -1,4 +1,5 @@
 use crate::notify;
+use crate::PoisonRecover;
 use crate::state::{Signal, Store};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -269,8 +270,7 @@ pub fn init(app: AppHandle) -> tauri::Result<()> {
             "pass_through" => {
                 let enabled = app
                     .state::<crate::SharedUi>()
-                    .lock()
-                    .expect("ui poisoned")
+                    .lock_or_recover()
                     .pass_through;
                 if let Err(err) = crate::set_pass_through_impl(app, !enabled) {
                     eprintln!("[signalhub] 托盘切换点击穿透失败: {err}");
@@ -281,8 +281,7 @@ pub fn init(app: AppHandle) -> tauri::Result<()> {
             "stage" => {
                 let enabled = app
                     .state::<crate::SharedUi>()
-                    .lock()
-                    .expect("ui poisoned")
+                    .lock_or_recover()
                     .stage;
                 if let Err(err) = crate::set_stage_impl(app, !enabled) {
                     eprintln!("[signalhub] 托盘切换展示模式失败: {err}");
@@ -291,8 +290,7 @@ pub fn init(app: AppHandle) -> tauri::Result<()> {
             "collapsed" => {
                 let collapsed = app
                     .state::<crate::SharedSettings>()
-                    .lock()
-                    .expect("settings poisoned")
+                    .lock_or_recover()
                     .collapsed;
                 if let Err(err) = crate::set_collapsed(app, !collapsed) {
                     eprintln!("[signalhub] 托盘切换折叠失败: {err}");
@@ -341,8 +339,7 @@ fn build_menu(app: &AppHandle, lang: crate::config::Lang) -> tauri::Result<Menu<
     // `set_pass_through_impl`，它每次都会重建菜单，所以文案不会和真实状态漂移。
     let pass_through_on = app
         .state::<crate::SharedUi>()
-        .lock()
-        .expect("ui poisoned")
+        .lock_or_recover()
         .pass_through;
     let pass_through_label = if pass_through_on {
         if crate::shortcuts::pass_through_registered(app) {
@@ -365,8 +362,7 @@ fn build_menu(app: &AppHandle, lang: crate::config::Lang) -> tauri::Result<Menu<
     // 不教用户按一个按不出来的键 —— 和穿透那一项同一套降级口径。
     let stage_on = app
         .state::<crate::SharedUi>()
-        .lock()
-        .expect("ui poisoned")
+        .lock_or_recover()
         .stage;
     let stage_text = if stage_on {
         if crate::shortcuts::stage_registered(app) {

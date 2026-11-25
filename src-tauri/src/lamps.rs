@@ -12,6 +12,7 @@
 //! 见 docs/plan-lamp-expansion.md 的 P2。
 
 use crate::config;
+use crate::PoisonRecover;
 use crate::Bounds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -333,8 +334,7 @@ impl LampHost for TauriHost<'_> {
         // 这里读一次设置无所谓。
         let always_on_top = app
             .state::<crate::SharedSettings>()
-            .lock()
-            .expect("settings poisoned")
+            .lock_or_recover()
             .always_on_top;
         let built = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
             .title("SignalHub")

@@ -16,6 +16,7 @@
 //! 用户只需要一个地方看「我配的东西到底发出去了没有」。
 
 use crate::config::{Device, Settings};
+use crate::PoisonRecover;
 use crate::outbound;
 use crate::state::Snapshot;
 use std::collections::HashMap;
@@ -98,8 +99,7 @@ fn attempt(app: tauri::AppHandle, device: Device, round: usize) {
 
         let settings = app
             .state::<crate::SharedSettings>()
-            .lock()
-            .expect("settings poisoned")
+            .lock_or_recover()
             .clone();
 
         // 这一台还在配置里吗（地址可能刚被改掉 / 删掉）
