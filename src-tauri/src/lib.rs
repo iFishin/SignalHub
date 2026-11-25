@@ -32,6 +32,7 @@ mod state;
 mod stats;
 mod sweep;
 mod tray;
+mod uninstall;
 mod update;
 mod watches;
 mod win_toast;
@@ -871,8 +872,11 @@ fn get_toggles(app: tauri::AppHandle) -> Toggles {
 
 #[tauri::command]
 fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
-    let manager = app.autolaunch();
-    let result = if enabled { manager.enable() } else { manager.disable() };
+    let result = if enabled {
+        app.autolaunch().enable()
+    } else {
+        app.autolaunch().disable()
+    };
     result.map_err(|err| format!("设置开机自启失败: {err}"))?;
 
     let _ = app.emit(TOGGLES_EVENT, toggles(&app));
@@ -1247,6 +1251,22 @@ fn set_stage(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
 #[tauri::command]
 fn quit(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+/// 卸载前给用户看的清单。**只读** —— 预览绝不创建目录、不动任何文件。
+#[tauri::command]
+fn uninstall_preview(app: tauri::AppHandle) -> Result<uninstall::UninstallPreview, String> {
+    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
+    Ok(uninstall::preview(autostart))
+}
+
+/// 执行卸载：摘 hook → 关自启 → 删数据目录。
+///
+/// 不在这里退出：前端要先拿到报告把失败项显示出来，再调 `quit`。
+#[tauri::command]
+fn uninstall_app(app: tauri::AppHandle) -> Result<uninstall::UninstallReport, String> {
+    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
+    Ok(uninstall::execute(&app, autostart))
 }
 
 /// 折叠 / 展开外形。
@@ -3463,6 +3483,8 @@ pub fn run() {
             mute_group,
             get_toggles,
             set_autostart,
+            uninstall_preview,
+            uninstall_app,
             set_pass_through,
             set_stage,
             set_peek,
@@ -3689,7 +3711,11 @@ pub fn run() {
             // 退出前把灯窗的位置落盘：用户拖完最后一个动作就退出时，那点位移还只在
             // 窗口里（见 `lamps::save_open_positions`）。
             if let tauri::RunEvent::Exit = event {
-                lamps::save_open_positions(app);
+                // 卸载时目录已经删掉了：再落盘会把 lamp-positions.json 写回来，
+                // 用户看到的就是「卸载完还留着一个文件夹」。
+                if !uninstall::is_uninstalling() {
+                    lamps::save_open_positions(app);
+                }
             }
         });
 }

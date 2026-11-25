@@ -3214,6 +3214,62 @@ export function SettingsPanel({ snapshot }: Props) {
     return () => window.clearTimeout(timer);
   }, [quitArmed]);
 
+  // 彻底卸载是三段式：先看清单 → 确认 → 再确认。它和「退出」隔着一整份数据，
+  // 误点的代价不可恢复，所以比退出多一道。每一步都留在界面上，直到用户取消
+  // 或卸载完成，不用 4 秒自动复位把它收掉（那反而让人以为自己没点过）。
+  interface UninstallPreviewData {
+    data_dir: string;
+    entries: string[];
+    hooks: string[];
+    autostart: boolean;
+  }
+  interface UninstallReportData {
+    hooks_removed: string[];
+    hooks_failed: [string, string][];
+    autostart_off: boolean;
+    data_dir_removed: boolean;
+    data_dir: string;
+  }
+  const [uninstallStage, setUninstallStage] = useState<
+    "closed" | "preview" | "confirm" | "working" | "done"
+  >("closed");
+  const [uninstallPreview, setUninstallPreview] =
+    useState<UninstallPreviewData | null>(null);
+  const [uninstallReport, setUninstallReport] =
+    useState<UninstallReportData | null>(null);
+  const [uninstallFailure, setUninstallFailure] = useState("");
+
+  const openUninstall = () => {
+    setError(null);
+    setUninstallFailure("");
+    setUninstallReport(null);
+    setUninstallStage("working");
+    void invoke<UninstallPreviewData>("uninstall_preview")
+      .then((preview) => {
+        setUninstallPreview(preview);
+        setUninstallStage("preview");
+      })
+      .catch((err) => {
+        setUninstallFailure(String(err));
+        setUninstallStage("closed");
+        reported(err);
+      });
+  };
+
+  const runUninstall = () => {
+    setUninstallStage("working");
+    void invoke<UninstallReportData>("uninstall_app")
+      .then((report) => {
+        setUninstallReport(report);
+        setUninstallStage("done");
+      })
+      .catch((err) => {
+        setUninstallFailure(String(err));
+        setUninstallStage("preview");
+        reported(err);
+      });
+  };
+
   // 每个页签的内容。写成函数而不是子组件，是为了免去把十几个 prop 一路传下去。
   const page = () => {
     switch (tab) {
@@ -6516,6 +6572,125 @@ export function SettingsPanel({ snapshot }: Props) {
                     </button>
                   </div>
                   <p className="hint">{backupNotice ?? m.configBackupHint}</p>
+                </div>
+
+                {/* 彻底卸载。和「退出」的区别写清楚：退出只是停，这里会删。
+                    三段式把「会删什么」摆在确认按钮之前 —— 不可恢复的操作，
+                    让用户自己看清清单比一句警告有用。 */}
+                <div className="section">
+                  <div className="row">
+                    <span>{m.uninstall}</span>
+                    <button
+                      type="button"
+                      className="btn btn-tiny"
+                      onClick={openUninstall}
+                      disabled={uninstallStage === "working"}
+                    >
+                      {m.uninstallReview}
+                    </button>
+                  </div>
+                  <p className="hint">{m.uninstallHint}</p>
+
+                  {uninstallFailure && (
+                    <p className="error">{m.uninstallFailed(uninstallFailure)}</p>
+                  )}
+
+                  {uninstallStage === "preview" && uninstallPreview && (
+                    <div className="uninstall-box">
+                      <p className="hint">{m.uninstallPreviewTitle}</p>
+                      <p className="mono">{uninstallPreview.data_dir || m.uninstallPreviewEmpty}</p>
+                      {uninstallPreview.entries.length > 0 && (
+                        <ul className="uninstall-list mono">
+                          {uninstallPreview.entries.map((entry) => (
+                            <li key={entry}>{entry}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {uninstallPreview.hooks.length > 0 && (
+                        <p className="hint">
+                          {m.uninstallHookLabel}: {uninstallPreview.hooks.join(", ")}
+                        </p>
+                      )}
+                      <p className="hint">
+                        {uninstallPreview.autostart
+                          ? m.uninstallAutostartOn
+                          : m.uninstallAutostartOff}
+                      </p>
+                      <div className="row-start">
+                        <button
+                          type="button"
+                          className="btn danger"
+                          onClick={() => setUninstallStage("confirm")}
+                        >
+                          {m.uninstallConfirm}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-tiny"
+                          onClick={() => setUninstallStage("closed")}
+                        >
+                          {m.uninstallCancel}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {uninstallStage === "confirm" && (
+                    <div className="uninstall-box">
+                      <div className="row-start">
+                        <button
+                          type="button"
+                          className="btn danger armed"
+                          onClick={runUninstall}
+                        >
+                          {m.uninstallConfirmAgain}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-tiny"
+                          onClick={() => setUninstallStage("preview")}
+                        >
+                          {m.uninstallCancel}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {uninstallStage === "working" && (
+                    <p className="hint">{m.uninstallWorking}</p>
+                  )}
+
+                  {uninstallStage === "done" && uninstallReport && (
+                    <div className="uninstall-box">
+                      <p>{m.uninstallDone}</p>
+                      <p className="hint">{m.uninstallDoneHint}</p>
+                      {(!uninstallReport.data_dir_removed ||
+                        uninstallReport.hooks_failed.length > 0) && (
+                        <>
+                          <p className="error">{m.uninstallPartial}</p>
+                          <ul className="uninstall-list">
+                            {uninstallReport.hooks_failed.map(([id, reason]) => (
+                              <li key={id}>
+                                {id}: {reason}
+                              </li>
+                            ))}
+                            {!uninstallReport.data_dir_removed && (
+                              <li>{uninstallReport.data_dir}</li>
+                            )}
+                          </ul>
+                        </>
+                      )}
+                      <div className="row-start">
+                        <button
+                          type="button"
+                          className="btn btn-tiny"
+                          onClick={() => invoke("quit").catch(reported)}
+                        >
+                          {m.uninstallDoneQuit}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </LocalPanel>
             )}

@@ -1128,6 +1128,27 @@ export interface Messages {
   quitConfirm: string;
   quitHint: string;
 
+  /** 「彻底卸载」：与「退出」不同 —— 它会删数据、摘 hook。 */
+  uninstall: string;
+  uninstallHint: string;
+  /** 预览区标题与空态。 */
+  uninstallPreviewTitle: string;
+  uninstallPreviewEmpty: string;
+  uninstallHookLabel: string;
+  uninstallAutostartOn: string;
+  uninstallAutostartOff: string;
+  /** 两个危险确认步骤。 */
+  uninstallReview: string;
+  uninstallConfirm: string;
+  uninstallConfirmAgain: string;
+  uninstallCancel: string;
+  /** 正在执行、结果。 */
+  uninstallWorking: string;
+  uninstallDone: string;
+  uninstallDoneHint: string;
+  uninstallDoneQuit: string;
+  uninstallPartial: string;
+  uninstallFailed: (reason: string) => string;
 
   // 灯球
   /**
@@ -2520,6 +2541,23 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     quitConfirm: "再点一次退出",
     quitHint: "退出会停下所有灯与监控；托盘菜单里也有这一项。",
 
+    uninstall: "彻底卸载 SignalHub",
+    uninstallHint: "不再使用了？这一项会摘掉所有智能体里的接入、关掉开机自启，并删除全部配置与历史数据。删除后无法恢复。",
+    uninstallPreviewTitle: "将执行以下清理",
+    uninstallPreviewEmpty: "没有找到已保存的数据目录",
+    uninstallHookLabel: "已接入的智能体",
+    uninstallAutostartOn: "开机自启：开着（会关闭）",
+    uninstallAutostartOff: "开机自启：没开",
+    uninstallReview: "查看将删除的内容",
+    uninstallConfirm: "确认卸载",
+    uninstallConfirmAgain: "再点一次以永久删除",
+    uninstallCancel: "取消",
+    uninstallWorking: "正在卸载…",
+    uninstallDone: "卸载完成",
+    uninstallDoneHint: "接入、自启与本地数据都已清理。现在可以关闭本窗口。",
+    uninstallDoneQuit: "关闭窗口",
+    uninstallPartial: "以下项目没能自动清理，请手动处理：",
+    uninstallFailed: (reason: string) => `卸载失败：${reason}`,
 
     justFinished: (minutes) =>
       minutes < 1 ? "刚完成 · 刚刚" : `刚完成 · ${minutes} 分钟前`,
@@ -3848,6 +3886,23 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     quitConfirm: "Click again to quit",
     quitHint: "Quitting stops every lamp and monitoring; the tray menu has this too.",
 
+    uninstall: "Uninstall SignalHub completely",
+    uninstallHint: "Done with SignalHub? This removes every agent integration, turns off launch at login, and deletes all local settings and history. This cannot be undone.",
+    uninstallPreviewTitle: "Here is what will be removed",
+    uninstallPreviewEmpty: "No saved data folder was found",
+    uninstallHookLabel: "Connected agents",
+    uninstallAutostartOn: "Launch at login: on (will be turned off)",
+    uninstallAutostartOff: "Launch at login: off",
+    uninstallReview: "Review what will be removed",
+    uninstallConfirm: "Confirm uninstall",
+    uninstallConfirmAgain: "Click again to delete permanently",
+    uninstallCancel: "Cancel",
+    uninstallWorking: "Uninstalling…",
+    uninstallDone: "Uninstall complete",
+    uninstallDoneHint: "Integrations, launch at login, and local data are all cleared. You can close this window now.",
+    uninstallDoneQuit: "Close window",
+    uninstallPartial: "The following could not be removed automatically; please handle them manually:",
+    uninstallFailed: (reason: string) => `Uninstall failed: ${reason}`,
 
     justFinished: (minutes) =>
       minutes < 1 ? "Just finished · moments ago" : `Just finished · ${minutes} min ago`,

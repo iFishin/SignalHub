@@ -286,14 +286,22 @@ pub fn menu_window_size() -> (u16, u16) {
 /// 这里不用 Tauri 的 `PathResolver`：CLI 是独立二进制、不链接 Tauri，
 /// 而两边必须解析出完全相同的路径，所以只能靠一个共享的实现。
 pub fn data_dir() -> io::Result<PathBuf> {
-    let dir = home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户主目录"))?
-        .join(".signalhub");
+    let dir = data_dir_path()?;
     if !dir.exists() {
         fs::create_dir_all(&dir)?;
         set_mode(&dir, 0o700)?;
     }
     Ok(dir)
+}
+
+/// 只解析路径，**不创建目录**。
+///
+/// 卸载预览要用它：「彻底卸载」得告诉用户会删哪个目录，可预览本身绝不能
+/// 先把目录建出来 —— 那会让一个从没启动成功过的安装凭空多出一份残留。
+pub fn data_dir_path() -> io::Result<PathBuf> {
+    Ok(home_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户主目录"))?
+        .join(".signalhub"))
 }
 
 /// 只认环境变量，不引入 `dirs` 之类的依赖。

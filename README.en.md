@@ -144,6 +144,7 @@ npm run tauri dev
 
 On first launch it creates `port` and `token` under `~/.signalhub/` (`%USERPROFILE%\.signalhub` on Windows). The window is borderless, is not in the taskbar or Dock — **quit it from the tray icon**.
 
+**Done with it?** Settings → System → Data → "Uninstall completely" removes every agent integration from their config files, turns off launch at login, then deletes the whole `~/.signalhub` folder (settings, token, history, approval logs — all of it) and quits. **It cannot be undone**, so the entry is three-step: review the list, confirm, then confirm once more. To just stop for a while, quit from the tray — your settings stay untouched. To clean up by hand: `signalhub uninstall hooks <agent>` for each agent, turn off launch at login, then remove the folder.
 
 ## Reporting state
 
