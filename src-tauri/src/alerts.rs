@@ -521,7 +521,7 @@ fn show_persistent(app: &tauri::AppHandle, title: &str, body: &str, sound: bool)
     }
 
     // 顺序契约和 `action_defs` 里一样：确认在前、静音在后。
-    for (id, label) in action_defs(&crate::lang::text(crate::current_lang(app))) {
+    for (id, label) in action_defs(crate::lang::text(crate::current_lang(app))) {
         notification.action(id, label);
     }
     if let Some(name) = sound_name(sound) {
