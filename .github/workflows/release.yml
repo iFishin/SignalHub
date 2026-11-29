@@ -309,13 +309,21 @@ jobs:
               notes = notes[:cut].strip()
 
           # 通过 GitHub API 拿最新那份 latest.json（raw 地址带缓存，可能读到旧的）。
+          # **必须用 listReleases 而不是 /releases/tags/{tag}**：后者对草稿发布
+          # 返回 404（草稿不占 tag 端点），而整条发版流程刻意先建草稿、验收后再
+          # 公开 —— 于是 finalize 每次都会在草稿阶段扑空，latest.json 的 notes
+          # 留空，用户更新时看不到「本次更新」。create-release 步骤也是按
+          # listReleases 找 tag 的（那个端点对有写权限的人包含草稿），这里对齐。
           req = urllib.request.Request(
-              f"https://api.github.com/repos/iFishin/SignalHub/releases/tags/{tag}",
+              "https://api.github.com/repos/iFishin/SignalHub/releases?per_page=100",
               headers={"Accept": "application/vnd.github+json",
                        "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                        "User-Agent": "signalhub-release-finalize"},
           )
-          release = json.load(urllib.request.urlopen(req))
+          releases = json.load(urllib.request.urlopen(req))
+          release = next((r for r in releases if r["tag_name"] == tag), None)
+          if release is None:
+              raise SystemExit(f"找不到 tag {tag} 对应的发布")
           asset = next((a for a in release["assets"] if a["name"] == "latest.json"), None)
           if asset is None:
               raise SystemExit("Release 里没有 latest.json，构建可能没上传更新包")
