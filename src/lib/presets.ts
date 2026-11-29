@@ -1,4 +1,5 @@
 import type { Messages } from "./i18n";
+import { DEFAULTS } from "./useSettings";
 import {
   CORNER_SLOTS,
   EDGE_SLOTS,
@@ -343,15 +344,16 @@ export interface Skin {
   >;
 }
 
-/** 六个灯位全关的骨架。皮肤只写自己要改的那几个槽，其余保持默认。 */
+/**
+ * 灯位骨架：从 `DEFAULTS` 展开，皮肤只写自己要改的那几个槽。
+ *
+ * **别在这里另写一份「全关」的六槽**：第一格默认挂了「最近完成」，写死全空会
+ * 让「素净」皮肤和出厂设置不相等 —— 选中它反而把用户没碰过的角灯改掉，`isActiveSkin`
+ * 也永远认不出它。默认值只有 `useSettings::DEFAULTS` 一处真值。
+ */
 function lights(patch: Partial<SignLights>): SignLights {
   return {
-    top: { kind: "off", trigger: "always", blink: false },
-    bottom: { kind: "off", trigger: "always", blink: false },
-    tl: { kind: "empty", trigger: "always", blink: false },
-    tr: { kind: "empty", trigger: "always", blink: false },
-    br: { kind: "empty", trigger: "always", blink: false },
-    bl: { kind: "empty", trigger: "always", blink: false },
+    ...DEFAULTS.sign_lights,
     ...patch,
   };
 }

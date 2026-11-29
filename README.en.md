@@ -26,7 +26,7 @@
 
 A lamp that lives on your desktop. What you and your agents are doing right now is written in colour and blink rhythm — no switching back to the terminal.
 
-- **One setup, ten agents**: Claude Code / CSC / Codex / Cursor / Gemini CLI / Goose / opencode / Pi / Hermes / WorkBuddy — one command installs the hook, then restart the agent.
+- **One setup, eleven agents**: Claude Code / CSC / Codex / Cursor / Gemini CLI / Goose / opencode / Pi / Hermes / WorkBuddy / DeepSeek Harness — one command installs the hook, then restart the agent. DeepSeek Harness also needs the official bridge plugin; the setup page explains the steps.
 - **Not tied to agents**: any program that can send one HTTP request can report a state.
 - **State stays local**: it only listens on `127.0.0.1` by default. LAN access, the web panel and forwarding are all off until you turn them on.
 
@@ -70,7 +70,7 @@ Three channels that do not rely on colour: permission and error dots are **round
 
 **Make it yours** — six dot shapes, four sign outlines, five skins, six independent light slots (a tick above and below each row plus four marks at the row's end, each with its own drawing style and one of nine triggers), five effects, and a visible-sign limit (6 by default, 4–8; overflow folds into `+N`). Colour, shape and rhythm can also be overridden per state. Settings → Lamp.
 
-**Inbox & approvals** — long-press the lamp or `⌃⌥I` to open, ordered "needs you → running → just finished → idle": allow / deny, jump to the terminal tab, mute, clear, or "tell me when it's done", plus a one-line summary when you return after 10+ minutes away. "Approve from the lamp" moves Claude Code's confirmation onto the lamp (**off by default**); dangerous commands need an 800 ms hold, truncated ones can only be denied, and it **never answers "Allow" on your behalf**.
+**Inbox & approvals** — long-press the lamp or `⌃⌥I` to open, ordered "needs you → running → just finished → idle": allow / deny, jump to the terminal tab, mute, clear, or "tell me when it's done", plus a one-line summary when you return after 10+ minutes away. "Approve from the lamp" moves Claude Code's confirmation onto the lamp (**off by default**); dangerous commands need an 800 ms hold, truncated ones can only be denied, and it **never answers "Allow" on your behalf**. Sessions that finish and then go quiet leave a "Recently finished" section at the end of the inbox and one small static dot on the lamp — no notification, no blinking, no count — so you can still check what completed while you were away. Opening the inbox marks them read; turn it off under Behavior → Finished receipts.
 
 **Notifications** — fired when a state newly becomes "needs permission / attention / error", only on the transition and only after it persists 5 seconds (both configurable). Mute per group, set quiet hours, add a sound; clicking the notice opens the project folder. On Windows / Linux these can **stay on screen until dismissed**; on macOS you pick the alert style in System Settings. Three presets: re-push to your phone after an approval sticks for 60 s, hold notices while an agent is working, and turn the meeting sign blue and silent during a call.
 
@@ -244,7 +244,7 @@ Deployment: [docs/callme.md](docs/callme.md). API: [docs/api.md §9](docs/api.md
 
 ## Status
 
-Done: the floating lamp, aggregation and TTL, the HTTP API and CLI, settings, one-click setup for ten agents, notifications, approvals, presentation mode, multiple machines, the phone panel, forwarding, WLED, Call Me, stats and history, session management — see the per-release records in §3.35 of the [architecture docs](docs/architecture.md).
+Done: the floating lamp, aggregation and TTL, the HTTP API and CLI, settings, one-click setup for eleven agents, notifications, approvals, presentation mode, multiple machines, the phone panel, forwarding, WLED, Call Me, stats and history, session management — see the per-release records in §3.35 of the [architecture docs](docs/architecture.md).
 
 To do: code signing and notarization (the steps have a place reserved in [release.yml](.github/workflows/release.yml) — fill them in once you have certificates). Full pending work, unverified items and known limits: [docs/backlog.md](docs/backlog.md). In-app updates (manual trigger) work on macOS and the Windows installer build; Linux and Windows portable don't — the reasoning lives in [update.rs](src-tauri/src/update.rs).
 

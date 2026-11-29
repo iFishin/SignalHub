@@ -303,6 +303,7 @@ function cornerOptions(m: Messages): { label: string; value: SignCorner }[] {
     { label: m.cornerKind.muted, value: "muted" },
     { label: m.cornerKind.stale, value: "stale" },
     { label: m.cornerKind.passthrough, value: "passthrough" },
+    { label: m.cornerKind.finished, value: "finished" },
   ];
 }
 
@@ -769,6 +770,9 @@ function LampPreview({ settings }: { settings: Settings }) {
     muted: true,
     staleProgress: 1,
     passThrough: true,
+    // 和上面几枚同理：预览里得给真，否则给某格挑了「最近完成」却什么都不画，
+    // 会被当成下拉没生效。它只是条件成立时的样子，不代表真灯上此刻有回执。
+    finished: true,
   });
   // 上下两条边同理：预览只看画法（line / glow / fade），不看「什么时候亮」。
   const previewEdges = edgeLightKinds(settings.sign_lights);
@@ -3454,6 +3458,36 @@ export function SettingsPanel({ snapshot }: Props) {
             })}
             <p className="hint">{m.silenceTimeoutsMore}</p>
 
+            {/* ---- 完成回执 --------------------------------------------------------
+                和上面的静默超时是两件事：那个管「牌在灯上待多久」，这个管「牌消失
+                之后还留不留痕」。不合并 —— 调大 done 的 TTL 会让绿牌赖着不走，
+                而回执只是角落一枚点，两者该能独立选择。 */}
+            <div className="section-title">{m.finishedMark}</div>
+            <p className="hint">{m.finishedMarkHint}</p>
+            <Row label={m.finishedMark}>
+              <Switch
+                on={settings.finished_mark}
+                onChange={(on) => patch({ finished_mark: on })}
+              />
+            </Row>
+            {settings.finished_mark && (
+              <Row label={m.finishedTtl}>
+                <select
+                  className="select"
+                  value={String(settings.finished_ttl_hours)}
+                  onChange={(event) =>
+                    patch({ finished_ttl_hours: Number(event.target.value) })
+                  }
+                >
+                  {[1, 6, 12, 24, 72, 168, 720].map((hours) => (
+                    <option key={hours} value={String(hours)}>
+                      {m.finishedTtlHours(hours)}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+            )}
+
             {/* ---- 六个灯位什么时候亮 --------------------------------------------
                 和「外观」页那六行是**同一批槽**：那边管画法，这边管触发，两处都写进
                 `sign_lights[id]`。拆开是刻意的 —— 想调「平时别亮、要我批准时上边
@@ -4763,6 +4797,12 @@ export function SettingsPanel({ snapshot }: Props) {
                           {/* 路径就是「要写哪儿」，摆出来这条操作才可信 */}
                           {agent.config && (
                             <span className="agent-config mono">{agent.config}</span>
+                          )}
+                          {/* DeepSeek Harness 的 hook 靠官方桥接插件触发，我们只写
+                              hooks.json。不把这一步说清楚，用户点了「接入」会看到
+                              「已接入」却永远没有上报 —— 静默失效最难排查。 */}
+                          {agent.id === "deepseek-harness" && (
+                            <p className="hint">{m.deepseekHarnessHint}</p>
                           )}
                           {/* 装了、但配置里那条命令现在跑不起来了 —— 最该主动指出来的
                               一种「装了却没反应」：智能体执行一个不存在的程序**不会报错**，

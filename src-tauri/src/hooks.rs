@@ -46,6 +46,14 @@ pub enum Agent {
     /// 官方文档也写明「插件 hooks 会与用户和项目 hooks 合并」，即 settings.json
     /// 的 `hooks` 键是合法来源。
     WorkBuddy,
+    /// DeepSeek Harness（CLI 叫 `dsh`）。
+    ///
+    /// **它本身没有 Claude Code 风格的内置 hooks**：官方提供实验性桥接插件
+    /// `@deepseek-ai/dsh-hooks-claude-code`，由用户在 profile 的 `cordis.patch.yml`
+    /// 里挂载，并把 `configPath` 指到我们写的 `~/.dsh/hooks.json`。桥接读的是标准
+    /// Claude Code `hooks.json`（事件名、matcher-group 形状、stdin 字段都一致），
+    /// 所以这里复用 `ClaudeCode` 的 JSON 家族，只把事件表收窄到桥接真正支持的 7 个。
+    DeepSeekHarness,
 }
 
 impl Agent {
@@ -66,6 +74,10 @@ impl Agent {
             // Pi 同时是 @mariozechner/pi-coding-agent（命令就叫 `pi`）
             "pi" | "pi-agent" | "pi-coding-agent" => Agent::Pi,
             "hermes" | "hermes-agent" => Agent::Hermes,
+            // DeepSeek Harness：官方写法 DeepSeek Harness，CLI 叫 dsh
+            "deepseek-harness" | "deepseekharness" | "deepseek" | "dsh" => {
+                Agent::DeepSeekHarness
+            }
             other => {
                 return Err(format!(
                     "不认识的智能体 {other:?}；支持 {}",
@@ -89,6 +101,7 @@ impl Agent {
             Agent::Pi => "Pi",
             Agent::Hermes => "Hermes",
             Agent::WorkBuddy => "WorkBuddy",
+            Agent::DeepSeekHarness => "DeepSeek Harness",
         }
     }
 
@@ -122,13 +135,17 @@ impl Agent {
             // settings.json、plugins/、sessions/ 等）。hooks 写进 settings.json
             // 的 `hooks` 键 —— 与 Claude Code 完全同一套合并语义。
             Agent::WorkBuddy => ".workbuddy-ai/settings.json",
+            // 我们自己的文件，不碰用户的 `cordis.patch.yml` —— 那是 YAML，
+            // 整份重写会丢注释和格式（见模块头那条底线）。桥接的 `configPath`
+            // 需要用户自己指到这个文件，界面上会说清楚。
+            Agent::DeepSeekHarness => ".dsh/hooks.json",
         }
     }
 }
 
 /// 全部智能体，按加入顺序。`parse` 的报错信息和 CLI 的 help 都用它，
 /// 免得新增一个之后忘改其中一处、报错里少列一个。
-pub const ALL_NAMES: [&str; 10] = [
+pub const ALL_NAMES: [&str; 11] = [
     "claude-code",
     "csc",
     "codex",
@@ -139,6 +156,7 @@ pub const ALL_NAMES: [&str; 10] = [
     "pi",
     "hermes",
     "workbuddy",
+    "deepseek-harness",
 ];
 
 impl Agent {
@@ -156,7 +174,9 @@ impl Agent {
         match self {
             Agent::Opencode | Agent::Pi | Agent::Hermes => InstallKind::PluginFile,
             Agent::ClaudeCode | Agent::Csc | Agent::Codex | Agent::Cursor | Agent::Gemini
-            | Agent::Goose | Agent::WorkBuddy => InstallKind::JsonHooks,
+            | Agent::Goose | Agent::WorkBuddy | Agent::DeepSeekHarness => {
+                InstallKind::JsonHooks
+            }
         }
     }
 
@@ -177,6 +197,7 @@ impl Agent {
             Agent::Pi => ".pi/agent",
             Agent::Hermes => ".hermes",
             Agent::WorkBuddy => ".workbuddy-ai",
+            Agent::DeepSeekHarness => ".dsh",
         }
     }
 
@@ -196,6 +217,7 @@ impl Agent {
             // 桌面版没有常驻 CLI（数据目录痕迹才是可靠的检测依据）；这里保留
             // 命令名，只是万一将来有 CLI 时能一并被认出来。
             Agent::WorkBuddy => &["workbuddy"],
+            Agent::DeepSeekHarness => &["dsh"],
         }
     }
 }
@@ -571,6 +593,19 @@ fn events(agent: Agent) -> &'static [(&'static str, Option<&'static str>)] {
             ("Stop", None),
             ("SessionEnd", None),
         ],
+        // DeepSeek Harness 的官方桥接只实现 7 个事件（其余 23 个 Claude Code
+        // 事件会被它直接忽略）。**不要抄 Claude Code 那张表**：多写的事件不会
+        // 报错，只会让用户以为接上了，而灯永远不会亮。matcher 全留空——桥接的
+        // SessionStart 按 source 匹配、工具事件按工具名匹配，写死的值对不上 dsh。
+        Agent::DeepSeekHarness => &[
+            ("SessionStart", None),
+            ("UserPromptSubmit", None),
+            ("PreToolUse", None),
+            ("PostToolUse", None),
+            ("Stop", None),
+            ("SubagentStart", None),
+            ("SubagentStop", None),
+        ],
     }
 }
 
@@ -739,6 +774,7 @@ fn agent_name_for_cli(agent: Agent) -> &'static str {
         Agent::Pi => "pi",
         Agent::Hermes => "hermes",
         Agent::WorkBuddy => "workbuddy",
+        Agent::DeepSeekHarness => "deepseek-harness",
     }
 }
 
@@ -773,9 +809,8 @@ pub fn cli_name(agent: Agent) -> &'static str {
 /// 得不全而被认成别的意思。`None` = 插件式接入，没有能跑的命令。
 pub fn probe_payload(agent: Agent) -> Option<String> {
     let event = match agent {
-        Agent::ClaudeCode | Agent::Csc | Agent::Codex | Agent::Goose | Agent::WorkBuddy => {
-            "UserPromptSubmit"
-        }
+        Agent::ClaudeCode | Agent::Csc | Agent::Codex | Agent::Goose | Agent::WorkBuddy
+        | Agent::DeepSeekHarness => "UserPromptSubmit",
         // Cursor 用 camelCase
         Agent::Cursor => "beforeSubmitPrompt",
         // Gemini 也是 PascalCase，但「开始一轮」叫 BeforeAgent
@@ -2219,6 +2254,10 @@ impl HookSpec {
                     "timeout": sync_timeout(agent),
                 }),
                 Agent::Cursor => json!({ "command": command, "timeout": 5 }),
+                // 官方桥接只解析 `type` 与 `command`：写 `async: true` 会被静默
+                // 忽略，还会让人误以为它不阻塞。实际上 runPoint() 会 await 命令，
+                // 所以这里只写它真正认识的两个字段。
+                Agent::DeepSeekHarness => json!({ "type": "command", "command": command }),
                 Agent::Opencode | Agent::Pi | Agent::Hermes => {
                     unreachable!("插件式的智能体不构造 hooks 条目")
                 }
@@ -2268,7 +2307,7 @@ fn handler_group(agent: Agent, spec: &HookSpec, matcher: Option<&str>) -> Value 
         // Cursor 的 groups 形态不同：没有 `hooks` 数组，命令直接摆在组里
         Agent::Cursor => spec.body(agent),
         Agent::ClaudeCode | Agent::Csc | Agent::Codex | Agent::Gemini | Agent::Goose
-        | Agent::WorkBuddy => {
+        | Agent::WorkBuddy | Agent::DeepSeekHarness => {
             let mut group = Map::new();
             if let Some(matcher) = matcher {
                 group.insert("matcher".into(), json!(matcher));
@@ -2587,6 +2626,67 @@ mod tests {
         // 条目形状一致（async: true：不阻塞智能体）
         let spec = HookSpec::Command("signalhub hook workbuddy".to_string());
         assert_eq!(spec.body(Agent::WorkBuddy), spec.body(Agent::ClaudeCode));
+    }
+
+    /// DeepSeek Harness 用 Claude Code 的 JSON 形状，但事件表**不能抄** Claude
+    /// Code 那张：官方桥接只实现 7 个事件，多写的不会报错，只会让用户以为接上了、
+    /// 而灯永远不亮。这条把「哪 7 个」钉死在测试里。
+    #[test]
+    fn deepseek_harness_uses_only_the_bridge_supported_events() {
+        assert_eq!(Agent::parse("dsh").unwrap(), Agent::DeepSeekHarness);
+        assert_eq!(
+            Agent::parse("deepseek-harness").unwrap(),
+            Agent::DeepSeekHarness
+        );
+        assert_eq!(Agent::DeepSeekHarness.name(), "DeepSeek Harness");
+        assert_eq!(
+            Agent::DeepSeekHarness.config_relative_path(),
+            ".dsh/hooks.json"
+        );
+        assert_eq!(Agent::DeepSeekHarness.marker_dir(), ".dsh");
+        assert_eq!(Agent::DeepSeekHarness.command_names(), &["dsh"]);
+        assert_eq!(agent_name_for_cli(Agent::DeepSeekHarness), "deepseek-harness");
+
+        assert_eq!(
+            events(Agent::DeepSeekHarness),
+            &[
+                ("SessionStart", None),
+                ("UserPromptSubmit", None),
+                ("PreToolUse", None),
+                ("PostToolUse", None),
+                ("Stop", None),
+                ("SubagentStart", None),
+                ("SubagentStop", None),
+            ]
+        );
+
+        // 桥接只解析 type / command：写 async 会被静默忽略，还会误导
+        let spec = HookSpec::Command("signalhub hook deepseek-harness".to_string());
+        assert_eq!(
+            spec.body(Agent::DeepSeekHarness),
+            json!({ "type": "command", "command": "signalhub hook deepseek-harness" })
+        );
+
+        // 真写一遍：只落地这 7 个事件，命令用的是我们自己的 id
+        let dir = TempDir::new();
+        let path = dir.file("hooks.json");
+        install_at(Agent::DeepSeekHarness, &spec, None, &path, false).unwrap();
+        let root = read(&path);
+        let hooks = root["hooks"].as_object().unwrap();
+        assert_eq!(hooks.len(), 7, "{:?}", hooks.keys().collect::<Vec<_>>());
+        assert_eq!(
+            hooks["PreToolUse"][0]["hooks"][0]["command"],
+            json!("signalhub hook deepseek-harness")
+        );
+        assert!(
+            hooks["PreToolUse"][0]["hooks"][0].get("async").is_none(),
+            "桥接忽略 async，别写进去"
+        );
+
+        // 「试一下」的事件必须是桥接支持的，否则那次通过是假的
+        let payload: Value =
+            serde_json::from_str(&probe_payload(Agent::DeepSeekHarness).unwrap()).unwrap();
+        assert_eq!(payload["hook_event_name"], json!("UserPromptSubmit"));
     }
 
     /// 「装过没有」的判据是**配置里有没有我们的 handler**，不是「配置文件在不在」
@@ -3204,6 +3304,7 @@ mod tests {
             Agent::Cursor,
             Agent::Gemini,
             Agent::Goose,
+            Agent::DeepSeekHarness,
         ] {
             assert_eq!(
                 agent.install_kind(),
@@ -3246,6 +3347,7 @@ mod tests {
             Agent::Gemini,
             Agent::Goose,
             Agent::Opencode,
+            Agent::DeepSeekHarness,
         ] {
             assert!(
                 !resolve_hook_command(agent).contains("SIGNALHUB_PID"),

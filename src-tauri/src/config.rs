@@ -88,7 +88,14 @@ pub fn sign_width(size: u16, w: f32) -> u16 {
 /// **CSS 里的 `.sign` / `.sign[data-has-message="true"]` 必须与这两个值严格对齐**，
 /// 否则窗口会裁掉最后一块牌、或者底下留一条缝。
 pub fn sign_height(size: u16, has_message: bool, h: f32) -> u16 {
-    let base = if has_message { size * 5 / 2 } else { size * 3 / 2 };
+    // 单行 1.3×size、带消息 1.9×size。旧版是 1.5 / 2.5，中间改过 1.3 / 2.3 ——
+    // 两行字实际只占约 1.1×size（22px 档约 24px），2.3 的牌上下各空 13px，
+    // 比单行牌松一倍，多会话时「有动作的那盏」就比别人高一大截。1.9 把上下
+    // 留白收到约 8px，和单行牌一致；高度差也从 22px 缩到 13px。
+    //
+    // **base 先向上取整再乘倍率**：CSS 那边是小数 `size × 1.3`，Rust 取整只许
+    // 多留不许少留 —— 少 1px 就会被 `overflow: hidden` 裁掉牌沿。
+    let base = (size as f32 * if has_message { 1.9 } else { 1.3 }).ceil() as u16;
     (base as f32 * h).ceil() as u16
 }
 
@@ -696,7 +703,8 @@ pub enum SignEdge {
 ///
 /// 都用**常亮**的小点，不跟状态闪：节奏是灯珠的活，四角再闪就是四处都在动。
 ///
-/// 除 `State` 外都是**条件色**：条件不成立时那枚角灯根本不画（不是画暗）。
+/// 除 `State` 外都是**条件灯**：条件不成立时那枚根本不画（不是画暗）。
+/// `Finished` 的条件是灯级的（有没有未读回执），其余四枚是组的属性或窗口状态。
 /// 「有一枚暗点」和「没有这枚点」是两种意思，混起来等于说谎。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -721,6 +729,13 @@ pub enum SignCorner {
     /// 2026-11-17 移除）。把它搬进角灯之后，用户自己决定要不要挂、挂哪个角；
     /// 没挂的人靠托盘菜单和开启时的通知就够了。
     Passthrough,
+    /// 最近完成：这盏灯上还有没看过的完成回执。条件灯，没有回执时**整个不画**。
+    ///
+    /// 和前五枚不同，它是**灯级**事实而不是组的属性：回执里的组往往已经从灯上
+    /// 消失，而那恰恰是这枚灯要回答的场景。所以它挂在这盏灯的**最后一块牌**上
+    /// （空态时是占位牌），不做「谁的组名匹配就挂谁」——那样会话一沉默，灯就
+    /// 什么也不说了。事实只能是「有 / 没有」，不数条数、不闪。
+    Finished,
 }
 
 /// 四角上的四枚小灯。
@@ -932,7 +947,7 @@ pub struct CornerSlot {
 /// 左右那两截竖边不到 30px，单独给它们各配一套触发只会让设置页多两行看不出
 /// 区别的选项。旧模型里 `Frame` / `Glow` 顺带画出的左右两截，迁移时**不保留** ——
 /// 那两截本来也不是用户主动选的。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SignLights {
     pub top: EdgeSlot,
@@ -943,6 +958,27 @@ pub struct SignLights {
     pub bl: CornerSlot,
 }
 
+/// 六个灯位里只有第一格默认挂「最近完成」。
+///
+/// **不用 derive**：其他五格取 `Default`，`tl` 单独指定。完成回执默认就该看得见
+/// ——否则用户开了开关还得再进外观页配一次灯位，等于把功能藏起来。它仍是一枚
+/// 条件灯：没有回执时不画，所以这个默认不会改变「刚升级上来」时的牌面。
+impl Default for SignLights {
+    fn default() -> Self {
+        Self {
+            top: EdgeSlot::default(),
+            bottom: EdgeSlot::default(),
+            tl: CornerSlot {
+                kind: SignCorner::Finished,
+                ..CornerSlot::default()
+            },
+            tr: CornerSlot::default(),
+            br: CornerSlot::default(),
+            bl: CornerSlot::default(),
+        }
+    }
+}
+
 impl SignLights {
     /// 挂了几枚角灯（设置页收起时的那行摘要用）。
     pub fn corner_count(self) -> usize {
@@ -950,6 +986,26 @@ impl SignLights {
             .iter()
             .filter(|kind| **kind != SignCorner::Empty)
             .count()
+    }
+
+    /// 六槽是否还停在「完成回执功能之前」的全空样子。
+    ///
+    /// 给 `ensure_finished_corner` 用：0.6.3～0.6.10 的配置**显式写出了**六槽
+    /// （`#[serde(default)]` 只在缺键时生效），反序列化后不是新默认、而是全空。
+    /// 只有这种「从没碰过灯位」的旧文件才补挂那一枚；用户自己排过的不动。
+    pub fn is_pre_finished_default(self) -> bool {
+        let edge = |s: EdgeSlot| {
+            s.kind == EdgeLight::Off && s.trigger == LightTrigger::Always && !s.blink
+        };
+        let corner = |s: CornerSlot| {
+            s.kind == SignCorner::Empty && s.trigger == LightTrigger::Always && !s.blink
+        };
+        edge(self.top)
+            && edge(self.bottom)
+            && corner(self.tl)
+            && corner(self.tr)
+            && corner(self.br)
+            && corner(self.bl)
     }
 }
 
@@ -1000,27 +1056,27 @@ pub enum Effect {
 /// 所以只能给三个离散档 —— `window_size` 必须把同一个倍率算进总高，CSS 的
 /// 行距与这里的 `gaps` 要逐像素一致（见 [`SignGap::px`]）。
 ///
-/// **0.6.7 起 CSS 那边的形态变了，公式没变**：多行共享一块 `.sign-board`，
-/// 间距从「窗口里两张卡之间露出桌面的透明空隙」变成「板内每行自己的底部
-/// 留白」（`--row-gap` 由 `.sign-board > .sign:not(:last-child)` 消化）。
-/// `stacked + gap×(N−1) + LAMP_MARGIN` 一个字都不用改 —— 这也是拼接板能
-/// 不动 Rust 的前提。
+/// **CSS 那边的形态变了，公式没变**：多行共享一块 `.sign-board`，间距是板上的
+/// `row-gap`（`--row-gap` 由 `.sign-board` 自己定义），牌本身等高。缝里仍是板的
+/// 底色，不露出桌面；`stacked + gap×(N−1) + LAMP_MARGIN` 一个字都不用改 ——
+/// 这也是拼接板能不动 Rust 的前提。
 ///
-/// 默认 `Standard` = 现状 `size / 2`（红线 3：升级不改观感）。
+/// 默认 `Standard` = `size / 4`（22px 档 5.5px）。原先是 `size / 2`（11px），
+/// 但行距画在分隔线下方时，线到下一块牌的文字就有 11 + 8 ≈ 19px，显得空一大截。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SignGap {
-    /// 0.5×：多组时更紧凑，一屏能多摆两块牌。
+    /// 0.5×：`size / 8`（22px 档 2.75px），一屏能多摆两块牌。
     Tight,
-    /// 现状：`size / 2`。
+    /// `size / 4`（22px 档 5.5px）。
     #[default]
     Standard,
-    /// 2×：行与行之间留出呼吸，一眼分得清。
+    /// 2×：`size / 2`（22px 档 11px），就是收紧前的默认间距。
     Loose,
 }
 
 impl SignGap {
-    /// 相对 `size / 2` 的倍率。`Standard` 是 1.0 —— 恒等，不能是别的值。
+    /// 相对 `size / 4` 的倍率。`Standard` 是 1.0 —— 恒等，不能是别的值。
     pub fn mult(self) -> f32 {
         match self {
             SignGap::Tight => 0.5,
@@ -1031,15 +1087,15 @@ impl SignGap {
 
     /// 这个档位实际的间距（px）。
     ///
-    /// **先取整再乘、乘完向上取整**：`Standard` 必须逐字等于旧公式 `size / 2`
-    /// 的整数结果，否则默认设置下窗口就比牌多一像素。向上取整的方向和
-    /// `sign_width` 一致 —— 窗口只许多留，不许裁。
+    /// **先按浮点取基准再乘、乘完向上取整**：基线是 `size / 4`，22px 档 5.5px。
+    /// 不能写成整数 `size / 4` —— 22/4 = 5，会比 CSS 少 0.5px。向上取整的方向和
+    /// `sign_width` 一致 —— 窗口只许多留，不许裁：CSS 是 5.5px、这里是 6px，
+    /// 多出的半像素是留白，不会裁到牌。
     ///
-    /// CSS 那边是 `.sign` 的 `--row-gap: calc(size / 2 * var(--sign-gap))`（小数）。
-    /// `Tight` 在偶数尺寸下会差半个像素（11 × 0.5 = 5.5 vs 这里 6）—— 窗口比内容高 0.5px，
-    /// 那是留白，不会裁到牌。
+    /// CSS 那边是 `.sign-board` 的 `--row-gap: calc(size / 4 * var(--sign-gap))`（小数）。
+    /// `Tight` 在 22px 档是 2.75px（这里 3px），窗口同样多半像素。
     pub fn px(self, size: u16) -> u16 {
-        ((size / 2) as f32 * self.mult()).ceil() as u16
+        ((size as f32 / 4.0) * self.mult()).ceil() as u16
     }
 }
 
@@ -1779,7 +1835,7 @@ pub struct Settings {
     /// （写了也只会让点变椭圆）。窗口尺寸照旧按内容算（见 `apply_window_size`），
     /// 这个倍率只是把「内容」本身放大或缩小。
     pub sign_w_mult: f32,
-    /// 牌高倍率。**1.0 = 现状**（一行 `size * 3/2`，带消息两行 `size * 5/2`）。
+    /// 牌高倍率。**1.0 = 现状**（一行 `size * 1.3`，带消息两行 `size * 1.9`）。
     ///
     /// 两档都乘 —— 漏一档窗口就会裁掉带消息的那块牌。
     pub sign_h_mult: f32,
@@ -1826,6 +1882,18 @@ pub struct Settings {
     /// 那里空是「不过滤」，这里要是照搬，等于给每个状态都弹通知。
     #[serde(default = "default_notify_when")]
     pub notify_when: Vec<String>,
+    /// 完成回执：会话完成后即使灯牌已经消失，也在牌角留一枚静态角灯、在收件箱
+    /// 留一行「最近完成」，回来时还能查到「刚才那个跑完了没」。
+    ///
+    /// **默认开**，但它是纯展示：不弹通知、不闪、不计数、不改灯色、不进聚合。
+    /// 关掉后 `finished::state` 直接返回空，前端连那枚角灯都不画 —— 给不想在灯上
+    /// 多看见任何东西的人一个明确的出口。
+    pub finished_mark: bool,
+    /// 完成回执保留多久（小时）。默认 24 小时，覆盖「昨晚跑完今早来看」。
+    ///
+    /// 上限跟事件流水一样是 30 天：更久的回执没数据可查，写成 1000 只会得到
+    /// 一个永远空着的列表。
+    pub finished_ttl_hours: u32,
     /// **已废弃**，只为读得懂旧配置。启动时会搬成一条 `hooks` 条目
     /// （见 `migrate_legacy_webhook`），并且**永不写回** —— 出口只有一条路，
     /// 不让「单条 webhook」和「钩子列表」两种表达并存。
@@ -2184,6 +2252,15 @@ pub const MAX_ALERT_DELAY_SECS: u16 = 3600;
 /// 又不至于让真正的等待等太久。
 pub const DEFAULT_ALERT_DELAY_SECS: u16 = 5;
 
+/// 完成回执保留多久（小时）。24 小时覆盖「昨晚跑完，今早来看」。
+///
+/// 常量放在这里而不是 `finished.rs`：**CLI 用 `#[path]` 直接包含本文件**，
+/// 它没有 `finished` 模块，config 里引用 `crate::finished` 会让 CLI 编译失败。
+/// 上限跟事件流水一样是 30 天 —— 更久的回执没数据可查。
+pub const DEFAULT_FINISHED_TTL_HOURS: u32 = 24;
+pub const MIN_FINISHED_TTL_HOURS: u32 = 1;
+pub const MAX_FINISHED_TTL_HOURS: u32 = 24 * 30;
+
 /// 默认会在哪些状态下弹系统通知。
 ///
 /// **这必须等于加 `notify_when` 之前的行为**：老配置里没有这个字段，落到的就是
@@ -2386,6 +2463,9 @@ impl Default for Settings {
             notify: true,
             notify_persistent: false,
             notify_when: default_notify_when(),
+            // 完成回执默认开：它只在灯角留一枚静态点，不弹通知、不闪、不计数
+            finished_mark: true,
+            finished_ttl_hours: DEFAULT_FINISHED_TTL_HOURS,
             webhook_url: None,
             hooks: Vec::new(),
             // 空 = 一台灯都不发（新增外发默认关，红线 3）
@@ -2498,6 +2578,9 @@ impl Settings {
         self.sign_opacity = self.sign_opacity.clamp(MIN_SIGN_OPACITY, 100);
         self.blink_speed = self.blink_speed.clamp(MIN_BLINK_SPEED, MAX_BLINK_SPEED);
         self.alert_after_secs = self.alert_after_secs.min(MAX_ALERT_DELAY_SECS);
+        self.finished_ttl_hours = self
+            .finished_ttl_hours
+            .clamp(MIN_FINISHED_TTL_HOURS, MAX_FINISHED_TTL_HOURS);
         // 触发参数：状态名不认识就退回默认（否则那一档永远不亮，界面上没有任何
         // 线索）；时段按分钟取模绕回一天内；模板按字符数截断，免得一行配置把
         // config.json 撑成几 MB，牌上也只会显示前几个字。
@@ -2752,8 +2835,8 @@ impl Settings {
     /// 一块牌时窗口就是「牌 + 留白」；多块竖着叠，高度逐块累加。
     pub fn window_size(&self, signs: &[u16]) -> (u16, u16) {
         // 间距档位（`SignGap`）是外观里唯一影响几何的一项 —— 行竖着叠，
-        // 它直接进窗口总高。0.6.7 起 CSS 把它消化成板内每行的底部留白，
-        // 总高公式不变；默认档必须逐字等于原来的 `size / 2`。
+        // 它直接进窗口总高。CSS 那边是 `.sign-board` 的 row-gap（牌等高），
+        // 总高公式不变；默认档是 `size / 4`（22px 档 5.5px，Rust 向上取整为 6）。
         let gap = self.sign_gap.px(self.size);
         // 上限取用户设的 `max_signs`（默认 6、硬顶 MAX_SIGNS），不是固定常量 ——
         // 传进来的 signs 已经是 `visible_groups` 按同一上限截过的，这里再夹一次只是
@@ -2789,6 +2872,11 @@ fn settings_file() -> io::Result<PathBuf> {
 /// 读设置。任何问题（文件不存在、内容坏掉）都退回默认值并写一行 stderr ——
 /// 为了一个配置文件解析失败而拒绝启动，代价远大于收益。
 pub fn load_settings() -> Settings {
+    // 补挂放在所有迁移之后：老配置可能先把旧字段搬成「全空」，那时才轮到它。
+    ensure_finished_corner(load_settings_inner())
+}
+
+fn load_settings_inner() -> Settings {
     let Ok(path) = settings_file() else {
         return Settings::default();
     };
@@ -2809,6 +2897,19 @@ pub fn load_settings() -> Settings {
     }
 }
 
+/// 给「从没碰过灯位」的升级用户补上默认那枚完成回执角灯。
+///
+/// 全新安装的 `Settings::default()` 已经挂好了，这里只为老配置文件服务：它们
+/// 写出来的 `sign_lights` 六槽全空，反序列化后不会自动带上新默认值。判据是
+/// 「六槽全空」而不是「缺某个字段」，所以用户自己排过的灯位一根都不动。
+/// 开关关着也不补 —— 那是明确表达的「不要这个」。
+fn ensure_finished_corner(mut settings: Settings) -> Settings {
+    if settings.finished_mark && settings.sign_lights.is_pre_finished_default() {
+        settings.sign_lights.tl.kind = SignCorner::Finished;
+    }
+    settings
+}
+
 /// 把 0.6.4 及以前的一整条边灯 / 四角共用触发搬进六个独立灯位。
 ///
 /// 旧字段标了 `skip_serializing`，配置写回一次之后它们就再也不出现，所以迁移
@@ -2817,6 +2918,8 @@ pub fn load_settings() -> Settings {
 /// **「新结构完全没写过」是迁移的唯一条件**：新配置里四个旧字段一律是默认值，
 /// 这个判断既把它们挡在外面，也保证用户手工同时写了新旧两套时以新的为准。
 fn migrate_legacy_light_slots(mut settings: Settings) -> Settings {
+    // 缺 `sign_lights` 键的老配置经 `#[serde(default)]` 拿到的正是新默认，
+    // 所以这里照旧拿它当「新结构没写过」的判据。用户显式排过的灯位不会相等。
     if settings.sign_lights != SignLights::default() {
         return settings;
     }
@@ -3250,6 +3353,9 @@ mod tests {
             notify_persistent: true,
             // 非默认（默认 0）：有界穿透的档位同样要参与往返
             pass_through_auto_off_min: 15,
+            // 完成回执两项都设成非默认值：漏了字段的话往返测试看不出来
+            finished_mark: false,
+            finished_ttl_hours: 12,
             hooks: vec![
                 Hook {
                     when: vec!["permission".into(), "error".into()],
@@ -4112,7 +4218,7 @@ mod tests {
         assert_eq!(settings.sign_text, SignText::Standard, "默认字号不动");
         assert_eq!(settings.sign_emphasis, SignEmphasis::Auto, "默认保留 need / calm 分层");
         assert_eq!(settings.sign_font, SignFont::System, "默认还是系统无衬线 + 等宽消息");
-        assert_eq!(settings.sign_gap, SignGap::Standard, "默认间距还是 size / 2");
+        assert_eq!(settings.sign_gap, SignGap::Standard, "默认间距是 size / 4");
 
         // 旧配置里一个字段都没有，也不能因此让整份设置失效
         let old: Settings = serde_json::from_str(r#"{"size": 22}"#).unwrap();
@@ -4153,16 +4259,16 @@ mod tests {
         assert!(back.contains(r#""sign_gap":"loose""#));
     }
 
-    /// 六个灯位默认全关 / 全空：加这些字段之前，牌的四面和四角本来就是空的
-    /// （红线 3）。轮廓和效果也取「等于没加过」的那一档。
+    /// 六个灯位默认只有第一格挂「最近完成」，其余全关 / 全空。
     ///
-    /// 这些是**观感**的默认值而不是行为的：改错了不会有任何测试失败，只会让
-    /// 升级上来的用户看到一盏忽然发光、四角冒点的灯。
+    /// 上下两条边和另外三角仍是「加这些字段之前」的样子（红线 3）。第一格那枚
+    /// 是条件灯：没有回执时不画，所以也不会让升级上来的用户忽然看见四角冒点。
     #[test]
     fn the_six_light_slots_default_to_off() {
         let settings = Settings::default();
         assert_eq!(settings.sign_lights, SignLights::default());
-        assert_eq!(settings.sign_lights.corner_count(), 0);
+        assert_eq!(settings.sign_lights.corner_count(), 1);
+        assert_eq!(settings.sign_lights.tl.kind, SignCorner::Finished);
         assert_eq!(settings.sign_lights.top.kind, EdgeLight::Off);
         assert_eq!(settings.sign_lights.top.trigger, LightTrigger::Always);
         assert_eq!(settings.sign_light_scale, LightScale::Normal);
@@ -4176,7 +4282,8 @@ mod tests {
         assert_eq!(settings.sign_trigger_from, DEFAULT_LIGHT_TRIGGER_FROM);
         assert_eq!(settings.sign_trigger_to, DEFAULT_LIGHT_TRIGGER_TO);
 
-        // 0.6.2 写出来的 config.json 里这些键一个都没有，不能因此整份失效
+        // 0.6.2 写出来的 config.json 里这些键一个都没有，不能因此整份失效。
+        // 缺键经 serde default 拿到的就是新默认（第一格挂「最近完成」）。
         let old: Settings = serde_json::from_str(r#"{"size": 22}"#).unwrap();
         assert_eq!(old.sign_lights, SignLights::default());
         assert_eq!(old.sign_light_scale, LightScale::Normal);
@@ -4214,10 +4321,11 @@ mod tests {
         assert_eq!(settings.sign_lights.br.trigger, LightTrigger::Pinned);
         assert_eq!(
             settings.sign_lights.tl.kind,
-            SignCorner::Empty,
-            "没写的角是空"
+            SignCorner::Finished,
+            "没写的角取新默认：第一格挂「最近完成」，其余仍空"
         );
-        assert_eq!(settings.sign_lights.corner_count(), 1);
+        // 夹具显式挂了 br=muted，加上默认那一格，一共两枚
+        assert_eq!(settings.sign_lights.corner_count(), 2);
     }
 
     /// 六个灯位各自的画法 / 触发都要能原样存回去 —— 存不回去的表现是
@@ -4361,6 +4469,53 @@ mod tests {
         assert_eq!(settings.sign_lights.top.kind, EdgeLight::Fade);
         assert_eq!(settings.sign_lights.top.trigger, LightTrigger::Message);
         assert_eq!(settings.sign_lights.bottom.kind, EdgeLight::Off);
+    }
+
+    /// 老配置里六槽全空 = 从没配过灯位，加载时补上默认那枚完成回执角灯。
+    /// 用户自己排过的灯位一根都不动；关掉开关的也不补。
+    #[test]
+    fn finished_corner_is_added_only_to_untouched_light_slots() {
+        // 0.6.3～0.6.10 写出来的配置**显式带着六槽**（全是空/关），serde default
+        // 帮不上忙 —— 这正是补挂要处理的那种文件。
+        let old_slots = r#""sign_lights": {
+            "top": {"kind": "off", "trigger": "always", "blink": false},
+            "bottom": {"kind": "off", "trigger": "always", "blink": false},
+            "tl": {"kind": "empty", "trigger": "always", "blink": false},
+            "tr": {"kind": "empty", "trigger": "always", "blink": false},
+            "br": {"kind": "empty", "trigger": "always", "blink": false},
+            "bl": {"kind": "empty", "trigger": "always", "blink": false}
+        }"#;
+        let upgraded: Settings =
+            serde_json::from_str(&format!("{{{old_slots}}}")).unwrap();
+        assert!(upgraded.sign_lights.is_pre_finished_default());
+        let upgraded = ensure_finished_corner(upgraded);
+        assert_eq!(upgraded.sign_lights.tl.kind, SignCorner::Finished);
+        assert_eq!(upgraded.sign_lights.corner_count(), 1);
+
+        // 关掉开关是明确表达的「不要」，空槽也不补
+        let off: Settings =
+            serde_json::from_str(&format!(r#"{{"finished_mark": false, {old_slots}}}"#))
+                .unwrap();
+        assert_eq!(
+            ensure_finished_corner(off).sign_lights.tl.kind,
+            SignCorner::Empty
+        );
+
+        // 用户自己排过的灯位一根都不动
+        let arranged: Settings = serde_json::from_str(
+            r#"{"sign_lights": {"tl": {"kind": "pinned"}}}"#,
+        )
+        .unwrap();
+        let kept = ensure_finished_corner(arranged);
+        assert_eq!(kept.sign_lights.tl.kind, SignCorner::Pinned);
+        assert_eq!(kept.sign_lights.corner_count(), 1);
+
+        // 全新安装（缺键）经 serde default 已经挂好，补挂不该再加第二枚
+        let fresh: Settings = serde_json::from_str(r#"{"size": 22}"#).unwrap();
+        assert_eq!(
+            ensure_finished_corner(fresh).sign_lights.corner_count(),
+            1
+        );
     }
 
     /// 旧的「灵动效果：关」要变成 `effect=off`；没写这个键的新配置不能被动到。
@@ -4868,22 +5023,23 @@ mod tests {
         );
     }
 
-    /// 间距档位是外观里**唯一影响几何**的一项：默认档必须逐字等于旧公式
-    /// `size / 2`，另外两档要真的改变间距、并且把窗口一起推高。
+    /// 间距档位是外观里**唯一影响几何**的一项：默认档逐字等于 `size / 4`
+    /// 向上取整，另外两档要真的改变间距、并且把窗口一起推高。
     ///
-    /// CSS 那边是另一处真值（`lamp.css` 里 `.sign` 的 `--row-gap` 用
-    /// `calc(size / 2 * var(--sign-gap))`，由共享板非末行的留白消化；
-    /// `--sign-gap` 由 `lampStyle.ts` 从同一个
-    /// 枚举推过来）。这里钉的是 Rust 这一侧的口径：先取整再乘、乘完向上取整。
+    /// CSS 那边是另一处真值（`lamp.css` 里 `.sign-board` 的 `--row-gap` 用
+    /// `calc(size / 4 * var(--sign-gap))`，作为牌与牌之间的缝；`--sign-gap`
+    /// 由 `lampStyle.ts` 从同一个枚举推过来）。这里钉的是 Rust 这一侧的口径：
+    /// 基准用浮点、乘完向上取整 —— 只许多留半像素，不许裁。
     #[test]
     fn the_sign_gap_is_identity_at_standard_and_moves_the_window() {
         for size in [16u16, 22, 32] {
             assert_eq!(
                 SignGap::Standard.px(size),
-                size / 2,
-                "默认档必须逐字等于旧公式：{size}"
+                (size as f32 / 4.0).ceil() as u16,
+                "默认档 = size/4 向上取整：{size}"
             );
         }
+        assert_eq!(SignGap::Standard.px(22), 6, "22px 档 CSS 5.5、Rust 留 6");
         assert!(SignGap::Tight.px(22) < SignGap::Standard.px(22), "紧凑档更窄");
         assert!(SignGap::Loose.px(22) > SignGap::Standard.px(22), "宽松档更宽");
 
@@ -4906,7 +5062,11 @@ mod tests {
             let width = sign_width(size, 1.0);
             let height = sign_height(size, false, 1.0);
             assert!(width > height, "牌是横条：{size} → {width}×{height}");
-            assert_eq!(sign_height(size, true, 1.0), height * 5 / 3, "有消息时约 1.67 倍高");
+            assert_eq!(
+                sign_height(size, true, 1.0),
+                (size as f32 * 1.9).ceil() as u16,
+                "有消息时约 1.46 倍高"
+            );
         }
     }
 
@@ -4916,8 +5076,16 @@ mod tests {
     fn sign_multipliers_scale_the_sign_and_are_identity_at_one() {
         for size in [12u16, 22, 33, 64] {
             assert_eq!(sign_width(size, 1.0), size * 7, "宽 {size}");
-            assert_eq!(sign_height(size, false, 1.0), size * 3 / 2, "单行高 {size}");
-            assert_eq!(sign_height(size, true, 1.0), size * 5 / 2, "双行高 {size}");
+            assert_eq!(
+                sign_height(size, false, 1.0),
+                (size as f32 * 1.3).ceil() as u16,
+                "单行高 {size}"
+            );
+            assert_eq!(
+                sign_height(size, true, 1.0),
+                (size as f32 * 1.9).ceil() as u16,
+                "双行高 {size}"
+            );
         }
 
         let size = 22;

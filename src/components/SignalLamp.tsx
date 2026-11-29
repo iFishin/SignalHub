@@ -13,6 +13,7 @@ import { labelOf, labelPrefOf, orderVisible, worstState, type LabelPref } from "
 import { useNow } from "../lib/useNow";
 import { formatRemaining } from "../lib/age";
 import { useToggles } from "../lib/useToggles";
+import { groupHasFinished, hasAnyFinished, type FinishedState } from "../lib/finished";
 import { ApprovalBubble, MAX_APPROVAL_BUBBLES } from "./ApprovalBubble";
 import { Icon } from "./Icon";
 import { LampMenu } from "./LampMenu";
@@ -71,6 +72,18 @@ interface Props {
    * 这份记忆是唯一还知道「刚完成」的东西（见 `lib/signals.ts`）。
    */
   lastDoneMs: number;
+  /**
+   * 完成回执。只是「有没有未读完成」这一件事，灯上据此挂一枚**静态**小点。
+   *
+   * 刻意不做成逐条 / 带数字 / 带动画：那是另一个未读角标，会把「回来能查到」
+   * 变成「又被催了一遍」。用户要的只是扫一眼发现「刚才有东西跑完了」。
+   */
+  finished?: FinishedState | null;
+  /**
+   * 多灯模式下这一盏的组名。`null` = 主灯看全局。
+   * 组灯只认自己那组的回执，否则每盏灯都亮同一个点，点失去了指向。
+   */
+  groupFilter?: string | null;
   /**
    * 演示 / 预览模式：**只画，不动真东西**。
    *
@@ -293,6 +306,8 @@ export function SignalLamp({
   approvals,
   onDecide,
   lastDoneMs,
+  finished,
+  groupFilter = null,
   preview = false,
   previewPassThrough = false,
 }: Props) {
@@ -308,6 +323,16 @@ export function SignalLamp({
   const foldLabel = settings.fold_label;
   const m = useMessages();
   const lang = useLang();
+  // 完成回执：这盏灯上有没有还没看过的完成。演示 / 预览里不画 —— 那是这台机器的
+  // 真实未读，不是「灯长什么样」。组灯只看自己那组，主灯看全局；`groupFilter`
+  // 为 "" 的假组（空格）走全局分支。
+  //
+  // 它是**灯级**事实，不是组的属性：回执里的组往往已经从灯上消失，而那正是
+  // 它要回答的场景。所以下面只挂在最后一块牌上（含没有会话时的占位牌），
+  // 不按组名逐块挂 —— 否则多组完成就变成绩分板，和「不数条数」冲突。
+  const finishedMark = !preview && (
+    groupFilter ? groupHasFinished(finished, groupFilter) : hasAnyFinished(finished)
+  );
   // 穿透也能从托盘和全局快捷键改，所以订阅而不是读一次 —— 配了「穿透」角灯的
   // 那一刻必须立刻跟着变。**牌上那枚常驻的 ban 角标已经删掉了**（0.6.4）：现在
   // 它只是四角里可选的一枚灯，用户没挂就不显示；状态本身仍能进托盘菜单和右键菜单。
@@ -760,22 +785,23 @@ export function SignalLamp({
     // 每个角先过自己的 trigger，再过这枚灯自己的事实：说「现在别亮」时连
     // 无条件亮的 `state` 那枚也得消失。0.6.5 之前四角共用一个 gate。
     //
-    // **占位牌（`name` 为空）不挂**：它不对应任何真实的组，也就没有「置顶 /
-    // 静音 / 沉默多久」可言 —— 挂上去的每一枚都会是假的。
-    const corners =
-      group.name === ""
-        ? []
-        : cornerLights(
-            settings.sign_lights,
-            {
-              pinned,
-              muted: settings.muted_groups.includes(group.name),
-              staleProgress: group.stale_progress,
-              // 全局事实：开着穿透时每块牌都挂这一枚（如果那一角配了它）。
-              passThrough,
-            },
-            lightCtx,
-          );
+    // **占位牌（`name` 为空）不挂其它角灯**：它不对应任何真实的组，也就没有
+    // 「置顶 / 静音 / 沉默多久」可言 —— 挂上去的每一枚都会是假的。唯一例外是
+    // `finished`：它是灯级事实，而「一组都没有、刚才那个跑完了」正是它最该
+    // 出现的场景（见上面 `finishedMark` 的注释）。它只在最后一块牌上出现，
+    // 占位牌天然就是那块牌。
+    const corners = cornerLights(
+      settings.sign_lights,
+      {
+        pinned,
+        muted: settings.muted_groups.includes(group.name),
+        staleProgress: group.stale_progress,
+        // 全局事实：开着穿透时每块牌都挂这一枚（如果那一角配了它）。
+        passThrough,
+        finished: finishedMark && index === rows.length - 1,
+      },
+      lightCtx,
+    ).filter((corner) => group.name !== "" || corner.kind === "finished");
     // 折叠内容的四档只改「灯珠旁边那一个词」，灯珠本身一模一样。
     // `name` 走和展开牌同一个 `labelOf`（自定义显示名 / 模板都在里面）；占位牌
     // 没有真实组名，就不写字。`index` 是这一帧可见行从 1 开始的序号。

@@ -9,6 +9,7 @@ import { useSettings } from "../lib/useSettings";
 import { signalLabel } from "../lib/signals";
 import type { Approval, DenyReason } from "../lib/useApprovals";
 import type { Snapshot } from "../lib/types";
+import type { FinishedState, FinishedRow } from "../lib/finished";
 import { buildInbox, dirName, formatAge, type InboxRow } from "../lib/inboxRows";
 import { labelPrefOf } from "../lib/lampSort";
 import { requestSettingsTab } from "../lib/settingsIntent";
@@ -33,6 +34,9 @@ interface Props {
     reason?: DenyReason,
     custom?: string,
   ) => void;
+  /** 完成回执。画成收件箱最后一段「最近完成」，点开面板即视为已读。 */
+  finished: FinishedState | null;
+  onFinishedAck: () => void;
 }
 
 /** 面板的两个页签。窗口只有一个，页签切换靠这一格 state —— 组件常驻不销毁，
@@ -103,11 +107,13 @@ function stop(event: React.MouseEvent) {
  * 数据仍然只有三个来源：`useSignal` 的快照（会话）、`useApprovals` 的登记表
  * （待审批）和 `useCallMe` 的拉取状态（留言）。组件本身不轮询、不另开 IPC。
  */
-export function InboxWindow({ snapshot, approvals, decide }: Props) {
+export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedAck }: Props) {
   const m = useMessages();
   const lang = useLang();
   const settings = useSettings();
   const [tab, setTab] = useState<PanelTab>("inbox");
+  const tabRef = useRef<PanelTab>(tab);
+  tabRef.current = tab;
   // 开发者面板能把窗口打开在指定页签。静态窗口的 webview 常驻，事件先于 show()
   // 发出也不会丢（见 lib.rs::dev_open_inbox）。只认两个已知值，免得外部乱传
   // 把面板切进一个没有对应视图的状态。
@@ -205,13 +211,19 @@ export function InboxWindow({ snapshot, approvals, decide }: Props) {
         })
         .catch((err) => console.error(`监听 ${event} 失败`, err));
     };
-    on(SHOWN_EVENT, computeAway);
+    on(SHOWN_EVENT, () => {
+      computeAway();
+      // 点开收件箱的「收件箱」页即视为看过完成回执。在「留言」页时不清 ——
+      // 那不是回执列表，用户在那里没机会看到这些内容。ref 而非闭包捕获 tab，
+      // 免得每次切页签都重订阅这两个事件。
+      if (tabRef.current === "inbox") onFinishedAck();
+    });
     on(HIDDEN_EVENT, () => writeLastSeen(Date.now()));
     return () => {
       disposed = true;
       offs.forEach((off) => off());
     };
-  }, [computeAway]);
+  }, [computeAway, onFinishedAck]);
 
   // 整个应用退出时收件箱可能还开着、收不到 hidden —— 卸载时补写一次基准，
   // 免得下次启动把「应用关着的那段时间」也算成离开。
@@ -730,6 +742,34 @@ export function InboxWindow({ snapshot, approvals, decide }: Props) {
   };
 
   /**
+   * 完成回执的一行。它和上面那些 `InboxRow` 不是一回事：那些是「现在还在的会话」，
+   * 这一行是「已经结束、从灯上消失的会话」—— 数据来自事件流水，不在快照里。
+   * 复用 `inbox-row` 的版式（同一列宽、同样的元信息排布），但不接审批、不进键盘
+   * 路径：它是给人回头查的，不是给人立刻处理的。
+   */
+  const renderFinishedRow = (row: FinishedRow) => (
+    <div key={`f:${row.session}`} className="inbox-row" data-state="done" title={row.cwd || undefined}>
+      <span className="inbox-dot" aria-hidden />
+      <div className="inbox-body">
+        <div className="inbox-line">
+          <span className="inbox-name">{row.group || row.session}</span>
+          <span className="inbox-age">{m.inbox.done}</span>
+        </div>
+        <div className="inbox-meta">
+          {row.machine && <span className="inbox-machine">{row.machine}</span>}
+          {row.agent && <span className="inbox-agent">{row.agent}</span>}
+          {row.cwd && (
+            <span className="inbox-dir" title={row.cwd}>
+              {dirName(row.cwd)}
+            </span>
+          )}
+        </div>
+        {row.message && <div className="inbox-message">{row.message}</div>}
+      </div>
+    </div>
+  );
+
+  /**
    * 一段。`tone="need"` 只把这一段的底板抬一档、标题提亮 —— 不加左边框、不加色条：
    * 那是被否掉过的样子，而这里要的只是「先看这一段」。
    */
@@ -862,9 +902,10 @@ export function InboxWindow({ snapshot, approvals, decide }: Props) {
           )}
 
           <div className="inbox-scroll">
-            {all.length === 0 ? (
+            {all.length === 0 && !(finished?.enabled && finished.rows.length > 0) ? (
               /* 空态要给下一步。只写「现在没事」的话，第一次打开的人拿到的是一句
-                 「所以呢」—— 而这里恰好是他最可能什么都不懂的时候。 */
+                 「所以呢」—— 而这里恰好是他最可能什么都不懂的时候。
+                 有完成回执时不算空：那正是「刚才有东西跑完了」的那一段。 */
               <div className="inbox-empty">
                 <div className="inbox-empty-title">{m.inbox.emptyTitle}</div>
                 <div className="inbox-empty-hint">{m.inbox.emptyHint}</div>
@@ -891,6 +932,20 @@ export function InboxWindow({ snapshot, approvals, decide }: Props) {
                 {section(m.inbox.running, model.running)}
                 {section(m.inbox.done, model.done)}
                 {section(m.inbox.quiet, model.quiet)}
+                {/* 完成回执放在最末：它是「回头查」的，不抢上面「现在要处理」的
+                    位置。开关关着 / 没有未读时不画这一段，收件箱看起来和以前一样。 */}
+                {finished?.enabled && finished.rows.length > 0 && (
+                  <section className="inbox-section" data-tone="finished">
+                    <h2
+                      className="inbox-section-title"
+                      title={m.inbox.recentlyDoneHint}
+                    >
+                      {m.inbox.recentlyDone}
+                      <span className="inbox-section-count">{finished.rows.length}</span>
+                    </h2>
+                    {finished.rows.map(renderFinishedRow)}
+                  </section>
+                )}
               </>
             )}
           </div>

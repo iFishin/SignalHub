@@ -570,7 +570,7 @@ fn parse_source(raw: &str) -> Result<String, Failure> {
 
 /// 没声明 `--source` 时按名字推。**这是推断，所以它只是缺省值**：`--source` 永远优先。
 ///
-/// 推的是「这个名字是不是我们那 10 家」：是就按智能体算，否则按自定义算。手写
+/// 推的是「这个名字是不是我们那 11 家」：是就按智能体算，否则按自定义算。手写
 /// `signalhub report` 的两种常见情形（给某家没有一键接入的智能体补一条上报 / 自己的
 /// 脚本报进度）正好被这条规则分开，而分错的后果只是「接入」页里那一行落在别的组，
 /// 补一句 `--source` 就能改。
@@ -2303,7 +2303,7 @@ mod tests {
         assert!(err.message.contains("custom"), "错误里要写清认哪几个: {}", err.message);
     }
 
-    /// 没声明 `--source` 时按名字推：我们那 10 家（含简称）算智能体，其余算自定义。
+    /// 没声明 `--source` 时按名字推：我们那 11 家（含简称）算智能体，其余算自定义。
     #[test]
     fn the_source_is_inferred_from_the_agent_name() {
         assert_eq!(inferred_source(Some("claude-code")), "agent");

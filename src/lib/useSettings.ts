@@ -46,7 +46,10 @@ export type SignCorner =
   | "pinned"
   | "muted"
   | "stale"
-  | "passthrough";
+  | "passthrough"
+  // 最近完成：条件灯，没有未读回执时整个不画。和 Rust 的 SignCorner::Finished
+  // 是同一个键（serde lowercase），两端都要加。
+  | "finished";
 
 /** 六个灯位里的一个：画成什么样 + 凭什么亮 + 闪不闪。 */
 export interface EdgeSlot {
@@ -421,6 +424,10 @@ export interface Settings {
    * Rust 侧 `config::NOTIFY_STATES` 是同一份集合。
    */
   notify_when: string[];
+  /** 完成回执：灯角的静态小点 + 收件箱的「最近完成」。只留痕，不提醒。 */
+  finished_mark: boolean;
+  /** 完成回执保留多久（小时）。默认 24，上限跟事件流水一样是 30 天。 */
+  finished_ttl_hours: number;
   /** 出站钩子。 */
   hooks: Hook[];
   /**
@@ -642,6 +649,9 @@ export const DEFAULTS: Settings = {
   // 和 Rust 的 `config::DEFAULT_NOTIFY_STATES` 必须一致：这里是「加这个开关之前
   // 的行为」，也是界面上 ↺ 要回到的那三个。
   notify_when: ["permission", "attention", "error"],
+  // 完成回执默认开：它只是灯角一枚静态点，不会弹通知或闪
+  finished_mark: true,
+  finished_ttl_hours: 24,
   hooks: [],
   devices: [],
   approve_tools: false,
@@ -658,11 +668,13 @@ export const DEFAULTS: Settings = {
   // 字体 / 间距同样等于「加这两个字段之前」的样子
   sign_font: "system",
   sign_gap: "standard",
-  // 六个灯位默认全关 / 全空、触发全常亮，合起来等于「加这些字段之前」
+  // 六个灯位：上下两条边和另外三角默认全关 / 全空，等于「加这些字段之前」。
+  // 第一格挂默认那枚「最近完成」—— 它是条件灯，没有回执时不画，所以不会让
+  // 升级上来的用户忽然看到牌角多出一颗点。和 Rust 的 SignLights::default 同步。
   sign_lights: {
     top: { kind: "off", trigger: "always", blink: false },
     bottom: { kind: "off", trigger: "always", blink: false },
-    tl: { kind: "empty", trigger: "always", blink: false },
+    tl: { kind: "finished", trigger: "always", blink: false },
     tr: { kind: "empty", trigger: "always", blink: false },
     br: { kind: "empty", trigger: "always", blink: false },
     bl: { kind: "empty", trigger: "always", blink: false },

@@ -566,7 +566,13 @@ export interface Messages {
   cornerPos: { tl: string; tr: string; br: string; bl: string };
   /** 每枚角灯能表达什么。`empty` = 不挂。 */
   cornerKind: Record<
-    "empty" | "state" | "pinned" | "muted" | "stale" | "passthrough",
+    | "empty"
+    | "state"
+    | "pinned"
+    | "muted"
+    | "stale"
+    | "passthrough"
+    | "finished",
     string
   >;
   /** 外观页「边框光」这一节：六个独立灯位共用三把尺子，所以放一起。 */
@@ -684,6 +690,10 @@ export interface Messages {
   silenceTimeouts: string;
   silenceTimeoutsHint: string;
   silenceTimeoutsMore: string;
+  finishedMark: string;
+  finishedMarkHint: string;
+  finishedTtl: string;
+  finishedTtlHours: (hours: number) => string;
   ttlDone: string;
   ttlWorking: string;
   ttlThinking: string;
@@ -873,6 +883,8 @@ export interface Messages {
   agentSwitchCommand: string;
   /** 已接入时的接入方式说明（只在 Claude Code 那一行显示） */
   agentModeHttp: string;
+  /** DeepSeek Harness 的前置条件：官方不内置这套 hook，要用户自己挂桥接插件 */
+  deepseekHarnessHint: string;
   /** 从灯上审批：那个开关 */
   approveTools: string;
   approveToolsHint: string;
@@ -1363,6 +1375,9 @@ export interface Messages {
     need: string;
     running: string;
     done: string;
+    /** 完成回执：会话已从灯上消失、但还没看过的完成。 */
+    recentlyDone: string;
+    recentlyDoneHint: string;
     quiet: string;
     emptyTitle: string;
     emptyHint: string;
@@ -1951,6 +1966,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       muted: "静音",
       stale: "沉默进度",
       passthrough: "点击穿透",
+      finished: "最近完成",
     },
     frameLight: "边框光",
     frameLightHint:
@@ -2067,6 +2083,11 @@ export const MESSAGES: Record<Lang, Messages> = {
       "智能体不出声之后，这块牌还会在灯上待多久。调大它，「还在干活」就不容易被误判成「沉默」；代价是真正崩掉的智能体晚一点被发现。改动只在下一次上报时生效。",
     silenceTimeoutsMore:
       "其余状态（空闲 / 需要关注 / 需要授权 / 出错）在「外观 → 逐个状态覆盖」里单独调。",
+    finishedMark: "完成回执小点",
+    finishedMarkHint:
+      "会话完成后即使灯牌已经消失，灯角也留一枚静态小点、收件箱里留一行「最近完成」，回来还能查到刚才那个跑完了没。只留痕、不提醒：不弹通知、不闪、不计数。点开收件箱即标为已读。",
+    finishedTtl: "回执保留时长",
+    finishedTtlHours: (hours) => `${hours} 小时`,
     ttlDone: "任务完成后保持",
     ttlWorking: "干活时的静默容忍",
     ttlThinking: "思考时的静默容忍",
@@ -2247,6 +2268,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     agentSwitchHttp: "改用 HTTP",
     agentSwitchCommand: "改用命令",
     agentModeHttp: "接入方式 HTTP：不需要那条命令存在，所以「命令不在 PATH 上」这类失败不存在。代价：开了「允许局域网访问」时这个端点会关掉。",
+    deepseekHarnessHint:
+      "DeepSeek Harness 本身不带这类 hook：先装官方桥接插件 dsh-hooks-claude-code，在 profile 的 cordis.patch.yml 里把 configPath 指到 ~/.dsh/hooks.json，再重启 dsh。上面的按钮只负责写这份 hooks.json，不会改你的 YAML。",
     approveTools: "从灯上审批",
     approveToolsHint:
       "Claude Code 每次要问你批准某个工具调用时，把那个确认框搬到灯上：灯上弹一条气泡，点「允许」或「拒绝」。这是唯一会改变智能体行为的开关 —— 开着的时候它会**等你**（最多 45 秒），没人点就交回终端里的确认框。命令全文只出现在本机这个窗口里，状态上报仍然只有那个短词。",
@@ -2728,6 +2751,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       need: "需要你",
       running: "运行中",
       done: "刚刚完成",
+      recentlyDone: "最近完成",
+      recentlyDoneHint: "这些会话已经结束、从灯上消失，点开收件箱即标为已读",
       quiet: "空闲 / 沉默",
       emptyTitle: "现在没有需要你处理的事",
       emptyHint: "智能体在跑的时候这里会安静；有授权、出错或完成时会出现在这里。",
@@ -3289,6 +3314,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       muted: "Muted",
       stale: "Silence left",
       passthrough: "Click-through",
+      finished: "Recently finished",
     },
     frameLight: "Frame light",
     frameLightHint:
@@ -3408,6 +3434,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       "How long a sign stays on the lamp after the agent goes quiet. Raise it and a long task is less likely to be mistaken for silence; the cost is that a genuinely crashed agent is noticed later. Changes apply from the next report.",
     silenceTimeoutsMore:
       "The other states (idle / attention / permission / error) are set individually under Look → Per-state overrides.",
+    finishedMark: "Finished-session mark",
+    finishedMarkHint:
+      "When a session finishes and its sign disappears, leave a small static dot on the lamp and a Recent finished row in the inbox, so you can still check what completed while you were away. It only records, never reminds: no notification, no blinking, no count. Opening the inbox marks them read.",
+    finishedTtl: "Keep receipts for",
+    finishedTtlHours: (hours) => `${hours} h`,
     ttlDone: "Keep after finishing",
     ttlWorking: "Silence while working",
     ttlThinking: "Silence while thinking",
@@ -3589,6 +3620,8 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     agentSwitchHttp: "Switch to HTTP",
     agentSwitchCommand: "Switch to command",
     agentModeHttp: "Mode: HTTP. No command has to exist, so \"the command is not on PATH\" cannot happen. The trade-off: this endpoint is switched off while \"Allow LAN access\" is on.",
+    deepseekHarnessHint:
+      "DeepSeek Harness has no built-in hooks of this kind: install the official bridge plugin dsh-hooks-claude-code, point configPath in your profile's cordis.patch.yml at ~/.dsh/hooks.json, then restart dsh. The button above only writes that hooks.json — your YAML is left alone.",
     approveTools: "Approve from the lamp",
     approveToolsHint:
       "When Claude Code wants to ask you to approve a tool call, the confirmation box moves onto the lamp: a bubble appears, and you click Allow or Deny. This is the only switch that changes how the agent behaves — while it is on, the agent **waits for you** (up to 45 seconds); if nobody answers, the question goes back to the terminal. The full command appears only in this local window; what gets reported is still just the short phrase.",
@@ -4081,6 +4114,8 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       need: "Needs you",
       running: "Running",
       done: "Just finished",
+      recentlyDone: "Recently finished",
+      recentlyDoneHint: "These sessions ended and left the lamp. Opening the inbox marks them read.",
       quiet: "Idle / quiet",
       emptyTitle: "Nothing needs you right now",
       emptyHint:

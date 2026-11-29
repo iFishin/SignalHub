@@ -25,7 +25,12 @@ import { SIGNALS } from "./types";
 
 const withSettings = (patch: Partial<Settings>): Settings => ({ ...DEFAULTS, ...patch });
 
-/** 六槽骨架：只替换用得着的那几个槽，其余保持默认（不亮 / 不挂 / 常亮）。 */
+/**
+ * 六槽骨架：只替换用得着的那几个槽，其余保持默认（不亮 / 不挂 / 常亮）。
+ *
+ * 第一格默认是「最近完成」，但它还要 `facts.finished` 成立才画；下面这些
+ * 夹具都没给这个事实，所以默认那一枚不会混进断言里。
+ */
 const lights = (patch: Partial<SignLights>): SignLights => ({
   ...DEFAULTS.sign_lights,
   ...patch,
@@ -265,7 +270,8 @@ describe("lampVars", () => {
    * 牌间距倍率推给 CSS。**它是外观里唯一影响窗口几何的一项**：Rust 的
    * `window_size` 用 `SignGap::px` 算同一个值，两边倍率必须一致（见 `SIGN_GAP_MULT`）。
    *
-   * 默认必须是 1 —— 写成别的值，升级上来的人灯就变高 / 变矮了。
+   * `standard` 必须是 1 —— 它是基准（size/4）的恒等档；基准本身收紧过一次，
+   * 但三档倍率不能乱动，否则 CSS 与 Rust 的窗口高度就分叉了。
    */
   it("carries the sign gap multiplier and defaults to identity", () => {
     const vars = (gap: Settings["sign_gap"]) =>
@@ -408,11 +414,38 @@ describe("cornerLights", () => {
     expect(lit).toEqual([{ pos: "bl", kind: "state", blink: false }]);
   });
 
-  /** 默认设置六槽全空 —— 加这个功能之前，边框光是全关的。 */
-  it("draws nothing with the default settings", () => {
+  /**
+   * 默认只有第一格挂了「最近完成」，而它是条件灯：没回执时整个不画。
+   * 其余五槽和两条边仍是全关 / 全空 —— 加灯位功能之前的样子。
+   */
+  it("draws nothing with the default settings when no receipt is pending", () => {
     expect(cornerLights(DEFAULTS.sign_lights, facts)).toEqual([]);
     expect(edgeLightKinds(DEFAULTS.sign_lights)).toEqual({ top: "off", bottom: "off" });
   });
+
+  /**
+   * 完成回执是灯级事实：挂在最后一块牌上，和组名无关。它只有「有 / 没有」两态，
+   * 所以判据就是一个 boolean，不数条数、不看是哪一组。
+   */
+  it("lights the finished corner only when a receipt is pending", () => {
+    // 把默认那一格清空，单独验 br 上挂的这枚，免得断言里混进默认灯
+    const oneSlot = lights({
+      tl: { kind: "empty", trigger: "always", blink: false },
+      br: { kind: "finished", trigger: "always", blink: false },
+    });
+    expect(cornerLights(oneSlot, { ...facts, finished: true })).toEqual([
+      { pos: "br", kind: "finished", blink: false },
+    ]);
+    expect(cornerLights(oneSlot, facts)).toEqual([]);
+
+    // 默认那一格同样遵守开关：没回执时不画，有了才画
+    const noFacts = { pinned: false, muted: false, staleProgress: null };
+    expect(cornerLights(DEFAULTS.sign_lights, noFacts)).toEqual([]);
+    expect(cornerLights(DEFAULTS.sign_lights, { ...noFacts, finished: true })).toEqual([
+      { pos: "tl", kind: "finished", blink: false },
+    ]);
+  });
+
 
   /** 返回顺序固定按「顺时针从左上」—— 面板里的排列和灯上的位置用同一套。 */
   it("returns the corners in clockwise order", () => {
@@ -562,7 +595,11 @@ describe("lightOn", () => {
       expect(lightOn(DEFAULTS.sign_lights[id].trigger, ctx("offline", true))).toBe(true);
     }
     expect(DEFAULTS.sign_lights.top.kind).toBe("off");
-    expect(DEFAULTS.sign_lights.tl.kind).toBe("empty");
+    // 第一格默认挂「最近完成」，其余三角全空。它是条件灯，所以默认牌面不变。
+    expect(DEFAULTS.sign_lights.tl.kind).toBe("finished");
+    for (const pos of ["tr", "br", "bl"] as const) {
+      expect(DEFAULTS.sign_lights[pos].kind).toBe("empty");
+    }
   });
 
   /** 0.6.4 新增的五档：边灯和角灯都能按状态 / 时段 / 牌面事实来亮。 */
@@ -750,8 +787,8 @@ describe("边灯 / 角灯的闪烁", () => {
 
 /**
  * 折叠几何的四个 CSS 变量是 `config::folded_size` 的另一处真值。这里逐档核对
- * 「格宽 / 格高 / 点距」的算法，尤其是取整方向：Rust 先算整数 `size*3/2` 再乘
- * 倍率、最后向上取整，少一个 floor 就会在奇数 size 下高出 1px。
+ * 「格宽 / 格高 / 点距」的算法，尤其是取整方向：Rust 先把 `size*1.3` 向上取整
+ * 再乘倍率、最后再向上取整，少一个 ceil 就会在奇数 size 下矮 1px、被窗口裁掉。
  */
 describe("折叠几何变量", () => {
   const vars = (patch: Partial<Settings>) =>
@@ -775,8 +812,8 @@ describe("折叠几何变量", () => {
       expect(FOLD_WIDTH_MULT[label]).toBe(mult);
       const v = vars({ size: 22, fold_label: label });
       expect(v["--fold-cell-w"]).toBe(`${label === "none" ? 22 : Math.ceil(22 * mult)}px`);
-      // 带文字时格高 = 一块单行牌（22 × 3/2 = 33）
-      expect(v["--fold-cell-h"]).toBe(label === "none" ? "22px" : "33px");
+      // 带文字时格高 = 一块单行牌（22 × 1.3 = 28.6 → 29）
+      expect(v["--fold-cell-h"]).toBe(label === "none" ? "22px" : "29px");
     }
   });
 
@@ -788,7 +825,7 @@ describe("折叠几何变量", () => {
       sign_h_mult: 1.2,
     });
     expect(v["--fold-cell-w"]).toBe(`${Math.ceil(21 * 4 * 1.3)}px`);
-    expect(v["--fold-cell-h"]).toBe(`${Math.ceil(Math.floor((21 * 3) / 2) * 1.2)}px`);
+    expect(v["--fold-cell-h"]).toBe(`${Math.ceil(Math.ceil((21 * 13) / 10) * 1.2)}px`);
     expect(v["--fold-gap"]).toBe("7px");
   });
 

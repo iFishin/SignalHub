@@ -8,6 +8,7 @@ mod collect;
 mod devices;
 mod diagnose;
 mod events;
+mod finished;
 mod geometry;
 mod hookmap;
 mod inbox;
@@ -2063,6 +2064,23 @@ async fn probe_machine(id: String, url: String, token: String) -> remote::Health
     })
 }
 
+/// 完成回执的拉取。数据源是事件流水（只读）+ 已读水位（只读），所以这里也是
+/// 纯读：点开收件箱时前端另调 `ack_finished` 推进水位，再拉一次刷新。
+#[tauri::command]
+fn get_finished(settings: tauri::State<'_, SharedSettings>) -> Result<finished::FinishedState, String> {
+    let (enabled, ttl_hours) = {
+        let guard = settings.lock_or_recover();
+        (guard.finished_mark, guard.finished_ttl_hours)
+    };
+    finished::state(enabled, ttl_hours)
+}
+
+/// 点开收件箱 / 用户明确点「知道了」时推进已读水位。
+#[tauri::command]
+fn ack_finished() -> Result<u64, String> {
+    finished::ack()
+}
+
 /// 「Call Me」页的初始 / 对账拉取。**只读**：轮询线程是唯一写入方（见 `callme.rs`）。
 #[tauri::command]
 fn get_callme(state: tauri::State<'_, callme::SharedCallMe>) -> callme::CallMeState {
@@ -3522,6 +3540,8 @@ pub fn run() {
             set_collector,
             list_machines,
             probe_machine,
+            get_finished,
+            ack_finished,
             get_callme,
             callme_probe,
             callme_add_source,

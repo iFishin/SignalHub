@@ -25,7 +25,7 @@ use crate::hooks::{self, Agent, InstallKind};
 pub struct CustomAgent {
     /// 上报用的名字，也是 CLI 的 `--agent` 值（`my-agent`）。
     ///
-    /// 归一化成小写 + 连字符，且**不许和内置的十家重名** —— 重名会让「这盏灯是谁
+    /// 归一化成小写 + 连字符，且**不许和内置的十一家重名** —— 重名会让「这盏灯是谁
     /// 亮的」永远说不清。
     pub id: String,
     /// 界面上显示的名字（`My Agent`）。

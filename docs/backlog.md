@@ -80,7 +80,7 @@ D2（ntfy / Bark 预设）已作为**转发 preset** 落地（`plan-hub-round2.m
 
 ### 1.4 灯与接入的长尾
 
-- **更多 agent 适配器**：内置 10 家。Droid(Factory) / Qwen Code / iFlow 是「留给下一轮，本轮不猜」（`plan-hub-round2.md:79-82`）；**VS Code 系（Cline / Roo / Continue / Windsurf / Kilo）接不了**，见 §4。
+- **更多 agent 适配器**：内置 11 家（DeepSeek Harness 要另挂官方桥接插件，见架构文档 §3.35.30）。Droid(Factory) / Qwen Code / iFlow 是「留给下一轮，本轮不猜」（`plan-hub-round2.md:79-82`）；**VS Code 系（Cline / Roo / Continue / Windsurf / Kilo）接不了**，见 §4。
 - **语义化自由 resize**（拖了就记住）：`plan-lamp-expansion.md:150-157`，「只在用户真要这个手感时做」。
 - **P3-5 折叠态悬停出牌面**：同上 `:289`，「复杂度中等，排最后」。
 - **只读面板改长连接**：现为 1 秒轮询（`plan-approval.md:176`）。文档**没有**写过「不做 SSE / WebSocket」，只写了「不另起推送通道」，所以这条是「现状」而非明确欠账，别当成被承诺过的功能。

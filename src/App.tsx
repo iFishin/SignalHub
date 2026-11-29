@@ -11,6 +11,7 @@ import { useTheme } from "./lib/theme";
 import { usePalettePush } from "./lib/palettes";
 import { useLocalClock } from "./lib/useLocalClock";
 import { useApprovals } from "./lib/useApprovals";
+import { useFinished } from "./lib/useFinished";
 import { useLangPush } from "./lib/i18n";
 import { inTauri, windowGroup, windowKind } from "./lib/env";
 import { perGroupActive } from "./lib/lampLayout";
@@ -73,6 +74,10 @@ export default function App() {
   // 等着你点的审批（从灯上审批）。**两个窗口都会订阅**，但只有灯窗会画 ——
   // 设置窗读它是为了那个开关旁边能说「现在有一条在等」。
   const { approvals, decide } = useApprovals();
+  // 完成回执和审批一样，三个窗口都读同一份：灯上挂静态小点，收件箱里画成一段。
+  // **ack 只在收件箱窗口调**（见 InboxWindow 的 shown 事件），但 Rust 的水位是
+  // 全局的，下一拍刷新三个窗口都会看到小点消失。
+  const finished = useFinished(snapshot);
 
   if (windowKind() === "demo") {
     return <DemoWindow />;
@@ -92,7 +97,15 @@ export default function App() {
   // **审批走同一个 `decide`**，不另开一条 IPC —— 「看不全不给放行」那条规则在
   // Rust 的登记表里，任何入口都得经过它。
   if (windowKind() === "inbox") {
-    return <InboxWindow snapshot={snapshot} approvals={approvals} decide={decide} />;
+    return (
+      <InboxWindow
+        snapshot={snapshot}
+        approvals={approvals}
+        decide={decide}
+        finished={finished.state}
+        onFinishedAck={finished.ack}
+      />
+    );
   }
 
 
@@ -125,6 +138,9 @@ export default function App() {
       // 「刚完成」只在**主灯**上说：这份记忆是全局的（谁最后完成的算谁），
       // 组灯拿它去报「刚完成」就成了替别的组宣布消息。
       lastDoneMs={myGroup === null ? snapshot.last_done_ms : 0}
+      // 完成回执：组灯只看自己那组，主灯（含无分组用法）看全局有没有未读。
+      finished={finished.state}
+      groupFilter={myGroup}
     />
   );
 }

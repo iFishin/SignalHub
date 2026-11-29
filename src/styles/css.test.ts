@@ -84,7 +84,8 @@ describe("样式表", () => {
       // 0.6.7：多组共享一块板。少了这层，就会退回「几张独立卡片 + 11px 断口」，
       // 而 CSS 不报错、只是看着散。
       ".sign-board {",
-      ".sign-board > .sign:not(:last-child)", // 行距消化在每行底部，窗口高度公式不动
+      "row-gap: var(--row-gap", // 行距是牌之间的缝，不是非末行自己长高
+      ".sign-board > .sign:not(:first-child)", // 非首块上移半个行距，文字才在视觉区域里居中
       "--mark-stack-h", // 行尾四格竖排一列
       // 0.6.7：折叠形态两轴。少了 `.fold-board` 或格宽变量，「折叠内容」
       // 四档里后三档会静默退化成裸点，窗口却仍按窄板尺寸开着。
@@ -117,10 +118,10 @@ describe("样式表", () => {
     const cornerRule = /\.sign-corner\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
     expect(cornerRule, "lamp.css 里找不到角灯的基础规则").not.toBe("");
     expect(cornerRule).not.toContain("border-radius: 50%");
-    // 角灯列不能再减一次行距。行距是上下各半加进 padding 的，行中心没动；
-    // 再减一次会让非末行整列偏上半个行距（22px 档 5.5px），一块两行的牌看起来
-    // 就是「上面那枚浮在行的上半截、下面那枚居中」。只有一行时没有行距，
-    // 所以这个偏差一直没被发现 —— 去掉它不报错，只是角灯又歪。
+    // 角灯列不能再减一次行距。行距现在是板的 row-gap，不进牌的盒子；
+    // 再减一次会让整列偏上半个行距（22px 档 5.5px），看起来就是「灯浮在行的
+    // 上半截」。只有一行时没有行距，所以这个偏差一直没被发现 —— 去掉它不报错，
+    // 只是角灯又歪。
     expect(cornerRule).not.toContain("row-pad");
     // 刻线必须**水平居中**：`left/right: 0` + `margin-inline: auto`，按整牌的宽算。
     // 它原先是 `left: calc(var(--size) * 0.36)` —— 那是**文字**的左边距，当初只是

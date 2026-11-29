@@ -42,11 +42,11 @@
  *
  * 几何必须和 Rust 的 config.rs 严格对齐：
  *   牌宽     = size × 7 × 宽倍率         (sign_width)
- *   牌高     = size × 3/2 × 高倍率（一行）(sign_height(size, false, h))
- *            = size × 5/2 × 高倍率（两行）(sign_height(size, true, h))
- *   行距     = size / 2 × 间距倍率      (window_size 里的 gap；1.0 = 原样)
- *              ↑ 0.6.7 起由 `.sign-board` 消化成每行底部留白，不再是两张卡之间
- *                露出桌面的空隙；总高公式仍是 stacked + gap×(N−1) + 28。
+ *   牌高     = size × 1.3 × 高倍率（一行）(sign_height(size, false, h))
+ *            = size × 1.9 × 高倍率（两行）(sign_height(size, true, h))
+ *   行距     = size / 4 × 间距倍率      (window_size 里的 gap；1.0 = 默认)
+ *              ↑ 由 `.sign-board` 的 row-gap 承担：牌等高、缝归缝，底色仍是板
+ *                自己的（不会露出桌面）；总高仍是 stacked + gap×(N−1) + 28。
  *   折叠格径 = size（只有灯）           (fold_cell_size)
  *   折叠格宽 = size × 2.4 / 3.5 / 4（序号 / 状态 / 组名）× 宽倍率
  *              ↑ 这是**窗口的容量上限**：按「这一档最多能写几个字」留位。
@@ -156,9 +156,8 @@ body,
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* 展开态的行距搬到 `.sign-board` 里去了 —— 它现在是每行自己的底部留白，
-     而不是根上两张卡之间露出桌面的空隙。折叠态下面那条规则仍然按 `size / 3`
-     排点（它和 `collapsed_window_size` 才是两处真值）。 */
+  /* 展开态的行距由 `.sign-board` 的 row-gap 承担（牌等高、缝归缝）。折叠态下面
+     那条规则仍然按 `size / 3` 排点（它和 `collapsed_window_size` 才是两处真值）。 */
   gap: 0;
   cursor: grab;
   /* 拖窗口时不要顺手选中文本，也不要触发原生文本拖拽 */
@@ -510,9 +509,9 @@ body,
  *
  * 多个组不再各画一张圆角卡片，而是共享一个外框：`.sign-board` 负责描边 / 圆角 /
  * 裁切与底色，里面的 `.sign` 是它的行。**几何一个像素没改**：以前「牌间距」是
- * 窗口里两张卡之间的透明空隙，现在把它消化成每行自己的底部留白（行画在板的
- * 底色上，所以留白处也是牌面），窗口总高仍是 `stacked + gap×(N−1) + 28` ——
- * `config.rs::window_size` 和 `SignGap::px` 一个字都不用动。
+ * 板内的 `row-gap`（缝仍是板的底色，不露出桌面），窗口总高仍是
+ * `stacked + gap×(N−1) + 28` —— `config.rs::window_size` 和 `SignGap::px`
+ * 一个字都不用动。每块 `.sign` 因此等高：行距不再让非末行比末行高出一截。
  *
  * **只有一行时不留白、不画行间线**，外观和 0.6.6 逐像素一致：默认 `group_by`
  * 就是一块牌，不能为了多组让最常见的那种用法变样。
@@ -521,6 +520,12 @@ body,
  */
 .sign-board {
   box-sizing: border-box;
+  /* 行距是**牌与牌之间的缝**，不是某一块牌的高度。0.6.7 曾把它塞进非末行的
+     盒子（高度 + gap、上下各半 padding），总高没错、窗口也没变，但视觉上
+     「第一块牌比第二块高 11px」——两块都在执行、都是双行时尤其突兀。
+     改用 flex 的 row-gap 后每块牌等高，缝归缝，`stacked + gap×(N−1)` 不变。 */
+  --row-gap: calc(var(--size) / 4 * var(--sign-gap, 1));
+  row-gap: var(--row-gap, 0px);
   /* **按内容宽，不是 100%**。真窗口里两者等价（窗口宽 = 牌宽 + `LAMP_MARGIN`，
      所以 100% 恰好就是一块牌的宽），但设置页的预览把 `.lamp-root` 放进一块
      宽画布里 —— 100% 会把整块板拉成一面墙、行却还停在 154px，右边留一片空的
@@ -542,29 +547,24 @@ body,
   position: relative;
 }
 
-/* 行距 = 每行底部多出来的一段留白。**最后一行不加**，于是 N 行总共只多
-   `gap × (N−1)`，和 Rust 的窗口高度公式逐像素对齐。两行消息牌同理。 */
-.sign-board > .sign:not(:last-child) {
-  height: calc(
-    var(--size) * 3 / 2 * var(--sign-h-mult, 1) + var(--row-gap, 0px)
-  );
-  /* 上下各半，内容仍居中在整行里 —— 全压在下面会让字看着偏上、留一大块空。
-     也正因为是对称的，行中心没被行距推走：绝对定位的行尾四格不需要再减一次
-     行距（那正是它原来偏上半个行距的原因，见 `.sign-corner`）。 */
-  padding-top: calc(var(--row-gap, 0px) / 2);
-  padding-bottom: calc(var(--row-gap, 0px) / 2);
-}
-
-.sign-board > .sign:not(:last-child)[data-has-message="true"] {
-  height: calc(
-    var(--size) * 5 / 2 * var(--sign-h-mult, 1) + var(--row-gap, 0px)
-  );
-}
-
 /* 行间只用一条 1px 细线，不另起一圈框。`border-bottom` 落在行的盒内
    （`box-sizing: border-box`、行高固定），所以不撑高任何东西。 */
 .sign-board > .sign:not(:last-child) {
   border-bottom: 1px solid var(--sign-line);
+}
+
+/* 行距在**线下方**（线画在前一块牌的盒底，gap 是牌与牌之间的缝）。所以非首
+   块的文字到上一条线是 `gap + 牌内留白`、到下一条线（或板底）只有 `牌内留白`
+   —— 看着就是「下面的框上方空一大截」。让**所有非首块**的内容上移半个行距，
+   文字就在「线↔线」「线↔板底」里居中。首块不用动：它的上下边界是板顶和线，
+   都在同一个牌盒里，本来就对称。用 padding-bottom 而不是 transform ——
+   `border-box` 下盒子高度不变，窗口几何和 Rust 一个像素都不差；单块牌没有
+   gap，不能补偿，用 `:only-child` 清零。 */
+.sign-board > .sign:not(:first-child) {
+  padding-bottom: var(--row-gap, 0px);
+}
+.sign-board > .sign:only-child {
+  padding-bottom: 0;
 }
 
 /* 行自己不再画外框：圆角、描边、裁切都在板上。方角的行被板的 `overflow`
@@ -578,14 +578,13 @@ body,
 /* ---- 一行的几何 ---------------------------------------------------------- */
 
 .sign {
-  --row-gap: calc(var(--size) / 2 * var(--sign-gap, 1));
   box-sizing: border-box;
   /* 牌尾那几枚小动作绝对定位挂在这儿 —— **绝不能参与 flex 布局**：牌的宽高是
      Rust（`config.rs::sign_width` / `sign_height`）和这里算出的同一个值，多一个
      参与布局的子元素就会让两边分叉，然后被 `overflow: hidden` 裁掉。 */
   position: relative;
   width: calc(var(--size) * 7 * var(--sign-w-mult, 1));
-  height: calc(var(--size) * 3 / 2 * var(--sign-h-mult, 1));
+  height: calc(var(--size) * 13 / 10 * var(--sign-h-mult, 1));
   flex: none;
   display: flex;
   align-items: center;
@@ -707,7 +706,7 @@ body,
    注意这个属性必须和 Rust 的 sign_heights 算出同一个真假值：用户把「消息」
    那段关掉之后牌永远是单行，两边不一致就会裁掉最后一块牌。 */
 .sign[data-has-message="true"] {
-  height: calc(var(--size) * 5 / 2 * var(--sign-h-mult, 1));
+  height: calc(var(--size) * 19 / 10 * var(--sign-h-mult, 1));
 }
 
 /* ---- 视觉分量：谁在等我 -------------------------------------------------- */
@@ -800,6 +799,12 @@ body,
 .sign-body {
   flex: 1;
   min-width: 0;
+  /* 两行（组名 / 消息）之间留一道极窄的缝。原来两行靠 line-height 自然叠，
+     在收紧后的牌里显得挤成一坨；0.05×size（22px 档约 1px）够把两行分开，
+     又不会把内容撑到 Rust 算的牌高之外。单行牌只有一个子元素，gap 不生效。 */
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--size) * 0.05);
 }
 
 /* 牌上原来有一块「右上角动作区」（`.sign-actions` / `.sign-action`），悬停时出现
@@ -1022,12 +1027,11 @@ body,
    只挂一两枚时它们仍待在自己那一格 —— 读起来就是「指示灯列里亮了两格」，
    而不是四个散点。一律 `border-radius: 1px` 的方角，形状上和灯珠彻底分开。
 
-   **不要再减一次行距。** 行距（`.sign-board > .sign:not(:last-child)`）是上下
-   各分一半加进 padding 的，行中心因此没动 —— 这里若再减掉一次，非末行的整列
-   就会**整体偏上行距的一半**（22px 档 5.5px），和末行对不上；一块两行的牌看起来
-   就是「上面那枚浮在行的上半截、下面那枚居中」。0.6.7 之前一直这样，因为一行
-   （只有末行）时没有行距，看不出来。绝对定位的 `100%` 量的是 padding box，
-   本来就已经是居中所需的那个高度。 */
+   **这个 `top` 公式里不要再减行距。** 行距是板的 `row-gap`，不进牌的盒子 ——
+   在这里减会让**所有**行都偏上半个行距（0.6.7 的老 bug）。下面非首块那条
+   `margin-top` 是另一回事：只补偿行距在线下方的那半格，让文字与角灯在
+   「线↔线」「线↔板底」里居中，首块保持原样。绝对定位的 `100%` 量的是
+   padding box，本来就是牌内居中所需的高度。 */
 .sign-corner {
   position: absolute;
   box-sizing: border-box;
@@ -1042,6 +1046,17 @@ body,
   opacity: var(--blink-a);
   /* 它只负责「看」：行上按下要能拖窗口，右键要能弹组菜单 */
   pointer-events: none;
+}
+
+/* 角灯列跟着非首块的内容一起上移半个行距（见上面 padding-bottom 那段）。
+   它是绝对定位、`top` 量的是 padding box，padding 的变化不会带动它 —— 不补
+   的话文字挪了、角灯没挪，读起来就是「灯浮在行的上半截」。用 margin-top
+   叠加在原有 top 公式上，不改那个已经去掉 `--row-pad` 的居中公式。 */
+.sign-board > .sign:not(:first-child) > .sign-corner {
+  margin-top: calc(var(--row-gap, 0px) / -2);
+}
+.sign-board > .sign:only-child > .sign-corner {
+  margin-top: 0;
 }
 
 .sign-corner[data-pos="tl"] { --mark-i: 0; }
@@ -1095,6 +1110,20 @@ body,
   width: 2px;
   margin-left: calc((var(--mark-d) - 2px) / 2);
   background: var(--sign-muted);
+}
+
+/* 最近完成：**近白小方点**，尺寸取满格、不缩成横条或竖条 —— 它既不是某一组的
+   属性（置顶 / 沉默），也不是窗口此刻的状态（穿透），而是「有东西等你去查」。
+   刻意只有「有 / 没有」两态：不数条数、不闪、不跟状态色走。做成计数徽章或呼吸
+   灯就把「回来能查到」变成「又被催了一遍」，而用户要的恰恰是前者。
+
+   颜色压到 `--sign-muted`：它该被余光扫到，但不该比状态色和灯珠抢眼。
+   0.6.10 曾在牌外的 14px 留白里放一枚 3px 圆点，读者反馈「跑在状态灯外面」——
+   搬进这枚角灯之后它回到底盘的行尾四格里，和其它微记号共用一套几何。 */
+.sign-corner[data-kind="finished"] {
+  background: var(--sign-muted);
+  --blink-a: calc(var(--light-a) * 0.72);
+  opacity: var(--blink-a);
 }
 
 /* ---- 闪烁（0.6.6）--------------------------------------------------------

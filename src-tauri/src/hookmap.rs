@@ -146,7 +146,9 @@ const _: () = assert!(IN_TOOL_TTL_MS >= 15 * 60 * 1000 && IN_TOOL_TTL_MS <= 60 *
 pub fn in_tool_ttl_ms(agent: &str, payload: &Value) -> Option<u64> {
     let event = event_name(payload)?;
     let started = match agent {
-        "claude-code" | "csc" | "codex" | "goose" | "workbuddy" => event == "PreToolUse",
+        "claude-code" | "csc" | "codex" | "goose" | "workbuddy" | "deepseek-harness" => {
+            event == "PreToolUse"
+        }
         // Gemini 用 BeforeTool / AfterTool
         "gemini" => event == "BeforeTool",
         // Cursor 是 camelCase；`beforeShellExecution` 同样意味着一段长命令开始了
@@ -171,6 +173,10 @@ pub fn map_event(agent: &str, payload: &Value) -> Option<Action> {
         // WorkBuddy 同理：官方 hooks 文档里的事件名与 stdin 字段和 Claude Code 一致，
         // 所以直接复用 —— 单独抄一份只会多一处会漂移的真值。
         "workbuddy" => map_claude(event, payload),
+        // DeepSeek Harness 的官方桥接把 Claude Code 风格的 payload 原样送到 stdin
+        // （hook_event_name / session_id / cwd / tool_name 都一样），所以直接复用。
+        // 它只发 7 个事件，map_claude 里多出来的那几条永远不会走到，无需另写一张表。
+        "deepseek-harness" => map_claude(event, payload),
         "codex" => map_codex(event),
         "cursor" => map_cursor(event, payload),
         "gemini" => map_gemini(event),
@@ -609,7 +615,7 @@ mod in_tool_ttl_tests {
     use super::*;
     use serde_json::json;
 
-    /// 五家命令式接入的「工具开始」事件名各不相同，但都该拿到那一档长 TTL。
+    /// 各家命令式接入的「工具开始」事件名各不相同，但都该拿到那一档长 TTL。
     #[test]
     fn every_agents_tool_start_gets_the_long_ttl() {
         for (agent, event) in [
@@ -617,6 +623,7 @@ mod in_tool_ttl_tests {
             ("csc", "PreToolUse"),
             ("codex", "PreToolUse"),
             ("goose", "PreToolUse"),
+            ("deepseek-harness", "PreToolUse"),
             ("gemini", "BeforeTool"),
             ("cursor", "preToolUse"),
             ("cursor", "beforeShellExecution"),
@@ -786,5 +793,38 @@ mod approval_detail_tests {
         );
         let big = json!({ "blob": "y".repeat(DETAIL_MAX * 3) });
         assert!(approval_detail("mcp__memory__create", &big, None).1);
+    }
+}
+
+#[cfg(test)]
+mod deepseek_harness_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 官方桥接实际会发的那几个事件都得认出来 —— 少一个就会出现「已接入、
+    /// 有回执、灯却没变化」这种最难查的静默失效。
+    #[test]
+    fn the_bridge_events_map_to_states() {
+        for (event, want) in [
+            ("SessionStart", "idle"),
+            ("UserPromptSubmit", "thinking"),
+            ("PreToolUse", "working"),
+            ("PostToolUse", "working"),
+            ("Stop", "done"),
+            ("SubagentStart", "thinking"),
+        ] {
+            let payload = json!({ "hook_event_name": event, "session_id": "s-1" });
+            assert_eq!(
+                map_event("deepseek-harness", &payload).map(|action| match action {
+                    Action::Report(state) => state,
+                    Action::Clear => "clear",
+                }),
+                Some(want),
+                "{event}"
+            );
+        }
+        // 和 Claude Code 家族保持一致：SubagentStop 只装不映射（它不发状态）
+        let payload = json!({ "hook_event_name": "SubagentStop", "session_id": "s-1" });
+        assert!(map_event("deepseek-harness", &payload).is_none());
     }
 }

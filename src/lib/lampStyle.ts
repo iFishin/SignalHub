@@ -310,9 +310,10 @@ export const SIGN_OPACITY_MIN = 65;
  *
  * **外观里唯一影响窗口几何的一项**：牌竖着叠，间距变大窗口就变高，所以
  * `config.rs::window_size` 必须用同一个倍率算总高（那边是 `SignGap::px`）。
- * 两处真值：这里给 CSS 的 `--sign-gap`（`lamp.css` 里 `.sign` 的 `--row-gap`），
- * Rust 那边给窗口尺寸。`standard` 是 1.0 = 恒等，默认档不许改变任何现有几何。
- * 0.6.7 起它是「板内每行的底部留白」，不再是 `.lamp-root` 的 flex gap。
+ * 两处真值：这里给 CSS 的 `--sign-gap`（`lamp.css` 里 `.sign-board` 的 `--row-gap`），
+ * Rust 那边给窗口尺寸。三档倍率固定 0.5 / 1 / 2，`standard` 是 1.0 —— 基准是
+ * `size / 4`（22px 档 5.5px；原先 size/2=11px，因线到下一块牌文字太空而收紧）。
+ * 行距是 `.sign-board` 的 flex row-gap —— 牌等高，缝归缝。
  */
 export const SIGN_GAP_MULT: Record<SignGap, number> = {
   tight: 0.5,
@@ -369,6 +370,13 @@ export interface CornerFacts {
    * 老调用方不给也没关系（那一枚就按「条件不成立」不画）。
    */
   passThrough?: boolean;
+  /**
+   * 这盏灯上还有没看过的完成回执（**灯级**事实，不是组的属性）。
+   *
+   * 回执里的组往往已经从灯上消失，而那正是这枚灯要回答的场景；所以判据不能
+   * 挂在组名上。可选是为了让设置页的静态预览也画得出这枚灯。
+   */
+  finished?: boolean;
 }
 
 export interface CornerLight {
@@ -438,6 +446,7 @@ export function cornerLights(
     // 穿透是全局状态：开着的时候**每块牌**都挂，不是只挂第一块。它和 pinned /
     // muted 一样是「条件不成立就不画」，所以没开穿透时牌上连一个空心方都没有。
     if (kind === "passthrough" && facts.passThrough !== true) continue;
+    if (kind === "finished" && facts.finished !== true) continue;
     out.push({ pos, kind, blink: slot.blink });
   }
   return out;
@@ -613,7 +622,8 @@ export function lampVars(settings: Settings): React.CSSProperties {
     ? Math.ceil(settings.size * FOLD_WIDTH_MULT[foldLabel] * settings.sign_w_mult)
     : settings.size;
   const cellH = hasFoldText
-    ? Math.ceil(Math.floor((settings.size * 3) / 2) * settings.sign_h_mult)
+    // 和 `config::sign_height` 同构：先把 1.3×size 向上取整，再乘高倍率取整。
+    ? Math.ceil(Math.ceil((settings.size * 13) / 10) * settings.sign_h_mult)
     : settings.size;
   style["--fold-cell-w"] = `${cellW}px`;
   style["--fold-cell-h"] = `${cellH}px`;
