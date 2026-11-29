@@ -511,12 +511,12 @@ fn show_persistent(app: &tauri::AppHandle, title: &str, body: &str, sound: bool)
     {
         // 和插件 desktop.rs 的判据一致：安装版才设 AUMID，dev 目录不设。
         // 不设的话 notify-rust 会退回 PowerShell 的身份，通知来源就不对了。
-        if let Ok(exe) = tauri::utils::platform::current_exe() {
-            if let Some(dir) = exe.parent().and_then(|p| p.to_str()) {
-                if !dir.ends_with("target/debug") && !dir.ends_with("target/release") {
-                    notification.app_id(&app.config().identifier);
-                }
-            }
+        if let Ok(exe) = tauri::utils::platform::current_exe()
+            && let Some(dir) = exe.parent().and_then(|p| p.to_str())
+            && !dir.ends_with("target/debug")
+            && !dir.ends_with("target/release")
+        {
+            notification.app_id(&app.config().identifier);
         }
     }
 
