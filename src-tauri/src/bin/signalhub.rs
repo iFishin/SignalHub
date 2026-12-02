@@ -62,6 +62,13 @@ mod receipts;
 #[path = "../diagnose.rs"]
 mod diagnose;
 
+// 只读扫描：反向查主目录里装了哪些智能体，给未知名目录一份预设草稿。
+// 和 diagnose 一样只做展示，不写任何配置 —— 放在 CLI 侧共用，app 的接入页
+// 将来要加「扫描本机」按钮时也调这一份，不另写一套判据。
+#[allow(dead_code)]
+#[path = "../discover.rs"]
+mod discover;
+
 // hook payload → 状态的映射表，和 app 侧的 HTTP 接入共用同一份（见 hookmap.rs 顶部）。
 #[allow(dead_code)]
 #[path = "../hookmap.rs"]
@@ -178,6 +185,8 @@ struct Flags {
     message: Option<String>,
     ttl_ms: Option<u64>,
     json: bool,
+    /// `discover` 专用：扫哪个目录，默认主目录。
+    discover_root: Option<String>,
     dry_run: bool,
     /// `install hooks`：用 **HTTP 方式**接入（不需要命令，目前只有 Claude Code）。
     http: bool,
@@ -243,6 +252,7 @@ impl Flags {
                     })?);
                 }
                 "--json" => flags.json = true,
+                "--root" => flags.discover_root = Some(take_value(args, &mut index, "--root")?),
                 "--dry-run" => flags.dry_run = true,
                 "--http" => flags.http = true,
                 "--approve" => {
@@ -380,6 +390,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         // `rest` 是**子命令之后**的位置参数，所以 `diagnose opencode` 里智能体在
         // `rest[0]`（不像 `install hooks <agent>` 那样在第 1 位）
         "diagnose" => run_diagnose(rest.first().map(String::as_str)),
+        "discover" => run_discover(&flags),
         "add-agent" => add_agent(&flags),
         state => {
             if !rest.is_empty() {
@@ -974,6 +985,54 @@ fn run_diagnose(agent: Option<&str>) -> Result<(), Failure> {
         None => None,
     };
     print!("{}", diagnose::text(&receipts::Receipts::load(), filter));
+    Ok(())
+}
+
+/// 只读扫描本机装了哪些智能体。`--json` 给脚本用，否则给一段可复制的文本。
+///
+/// 这里从不写配置：`discover` 的回答是「你可以执行什么」，不是「我已经替你做了什么」。
+fn run_discover(flags: &Flags) -> Result<(), Failure> {
+    use std::path::PathBuf;
+
+    let root = match flags.discover_root.as_deref() {
+        Some(raw) => PathBuf::from(raw),
+        None => config::home_dir().ok_or_else(|| Failure::other(t().home_dir_missing.to_string()))?,
+    };
+    let report = discover::scan(&root);
+
+    if flags.json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into()));
+        return Ok(());
+    }
+
+    println!("{}", fill(t().discover_root, &[&report.root]));
+    println!("\n{}", t().discover_builtin_title);
+    for item in report.builtins.iter().filter(|b| b.interesting()) {
+        let line = match item.status.as_str() {
+            "both" => fill(t().discover_builtin_full, &[&item.name]),
+            "marker_only" => fill(t().discover_builtin_marker_only, &[&item.name]),
+            "command_only" => fill(t().discover_builtin_command_only, &[&item.name]),
+            _ => fill(t().discover_builtin_none, &[&item.name]),
+        };
+        println!("{line}");
+    }
+
+    println!("\n{}", t().discover_candidate_title);
+    if report.candidates.is_empty() {
+        println!("{}", t().discover_empty);
+    }
+    for item in &report.candidates {
+        let markers = item.markers.join(", ");
+        println!(
+            "{}",
+            fill(
+                t().discover_candidate_confidence,
+                &[&item.dir, &markers, &item.family_guess, &item.confidence.to_string()],
+            )
+        );
+        println!("{}", fill(t().discover_candidate_command, &[&item.command]));
+    }
+    println!("\n{}", t().discover_hint);
     Ok(())
 }
 

@@ -161,6 +161,20 @@ pub struct CliText {
     /// 两个 `{}`：动词、目标（文件名 / 命令名 / 主机名）
     pub tool_doing: &'static str,
 
+    // ---- discover（只读扫描）----
+    pub home_dir_missing: &'static str,
+    pub discover_root: &'static str,
+    pub discover_builtin_title: &'static str,
+    pub discover_builtin_full: &'static str,
+    pub discover_builtin_marker_only: &'static str,
+    pub discover_builtin_command_only: &'static str,
+    pub discover_builtin_none: &'static str,
+    pub discover_candidate_title: &'static str,
+    pub discover_candidate_confidence: &'static str,
+    pub discover_candidate_command: &'static str,
+    pub discover_empty: &'static str,
+    pub discover_hint: &'static str,
+
     // ---- 帮助 ----
     /// 两个 `{}`：版本号、智能体名单
     pub help: &'static str,
@@ -265,6 +279,19 @@ pub const ZH: CliText = CliText {
     tool_v_net: "访问",
     tool_doing: "{} {}",
 
+    home_dir_missing: "找不到用户主目录，用 --root 指定要扫描的目录",
+    discover_root: "扫描目录: {}",
+    discover_builtin_title: "== 内置预设 ==",
+    discover_builtin_full: "{} — 完整安装（目录和命令都在）",
+    discover_builtin_marker_only: "{} — 半安装：目录在、命令不在 PATH",
+    discover_builtin_command_only: "{} — 半安装：命令在 PATH、目录不在",
+    discover_builtin_none: "{} — 未检测到",
+    discover_candidate_title: "== 未内置的候选目录（猜测，需人工确认）==",
+    discover_candidate_confidence: "{} — 标志 {}，家族猜测 {}（置信度 {}%）",
+    discover_candidate_command: "   命令草稿: {}",
+    discover_empty: "没找到候选目录。",
+    discover_hint: "只扫描、不写入。命令草稿只是建议，确认后再自己执行。",
+
     help: "\
 signalhub {} —— 桌面悬浮状态灯的上报客户端
 
@@ -284,6 +311,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
                                      要应用在跑；见 README「从灯上审批」）
   signalhub uninstall hooks <智能体> 移除本工具写进去的 hook
   signalhub diagnose [智能体]        打印一段排查文本（接不上时先跑它）
+  signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体，给出未知名目录的预设草稿
   signalhub add-agent [选项]         校验并追加一条自定义智能体预设（不覆盖已有条目）
 
 状态:
@@ -442,6 +470,19 @@ pub const EN: CliText = CliText {
     tool_v_net: "Fetching",
     tool_doing: "{} {}",
 
+    home_dir_missing: "Cannot find the home directory; pass --root to choose one",
+    discover_root: "Scanning: {}",
+    discover_builtin_title: "== Built-in presets ==",
+    discover_builtin_full: "{} — fully installed (directory and command both present)",
+    discover_builtin_marker_only: "{} — partial: directory present, command not on PATH",
+    discover_builtin_command_only: "{} — partial: command on PATH, directory absent",
+    discover_builtin_none: "{} — not detected",
+    discover_candidate_title: "== Unknown candidate directories (guesses, verify manually) ==",
+    discover_candidate_confidence: "{} — markers {}, family guess {} (confidence {}%)",
+    discover_candidate_command: "   Draft command: {}",
+    discover_empty: "No candidate directories found.",
+    discover_hint: "Scan only; nothing is written. Draft commands are suggestions — verify before running.",
+
     help: "\
 signalhub {} — reporting client for the desktop status lamp
 
@@ -462,6 +503,7 @@ Usage:
                                      (implies --http; see README)
   signalhub uninstall hooks <agent>  Remove the hooks this tool wrote
   signalhub diagnose [agent]         Print a troubleshooting block (run this first)
+  signalhub discover [--json] [--root <dir>]  Read-only scan of installed agents, with preset drafts for unknown dirs
   signalhub add-agent [options]      Validate and append a custom agent preset
 
 States:
@@ -681,6 +723,18 @@ mod tests {
             ("run_spawn_failed", t.run_spawn_failed),
             ("run_wait_failed", t.run_wait_failed),
             ("run_wait_thread_died", t.run_wait_thread_died),
+            ("home_dir_missing", t.home_dir_missing),
+            ("discover_root", t.discover_root),
+            ("discover_builtin_title", t.discover_builtin_title),
+            ("discover_builtin_full", t.discover_builtin_full),
+            ("discover_builtin_marker_only", t.discover_builtin_marker_only),
+            ("discover_builtin_command_only", t.discover_builtin_command_only),
+            ("discover_builtin_none", t.discover_builtin_none),
+            ("discover_candidate_title", t.discover_candidate_title),
+            ("discover_candidate_confidence", t.discover_candidate_confidence),
+            ("discover_candidate_command", t.discover_candidate_command),
+            ("discover_empty", t.discover_empty),
+            ("discover_hint", t.discover_hint),
             ("read_stdin_failed", t.read_stdin_failed),
             ("stdin_not_json", t.stdin_not_json),
             ("hook_failed", t.hook_failed),

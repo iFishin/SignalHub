@@ -267,6 +267,23 @@ pub fn detect(agent: Agent) -> bool {
     detect_at(marker.as_deref(), agent.command_names())
 }
 
+/// 痕迹目录在不在，`root` 版（`discover --root` 用）。
+/// 和 [`detect`] 共用 `marker_dir()`，`detect_at` 的「宁可宽松」判据才不会分叉。
+pub fn detect_root_marker(root: &Path, agent: Agent) -> bool {
+    root.join(agent.marker_dir()).is_dir()
+}
+
+/// 痕迹目录的绝对路径，`root` 版。用来判断某个候选目录是否已被内置预设认领。
+pub fn detect_root_marker_path(root: &Path, agent: Agent) -> Option<PathBuf> {
+    let path = root.join(agent.marker_dir());
+    path.is_dir().then_some(path)
+}
+
+/// PATH 上有没有这家命令。和 [`detect`] 共用 `command_names()`。
+pub fn detect_root_command(agent: Agent) -> bool {
+    agent.command_names().iter().any(|name| on_path(name).is_some())
+}
+
 /// [`detect`] 的路径版：给它痕迹目录和命令名，它说有没有。
 ///
 /// 自定义预设没有 `Agent` 可变，走这条 —— 两处共用一份判据，「宁可宽松」那条

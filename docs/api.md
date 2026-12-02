@@ -342,6 +342,8 @@ signalhub on | off                           monitor 的简写
 signalhub run [选项] -- <命令>               把一条命令包起来上报（见 §4.13）
 signalhub install hooks <agent>              写入智能体 hook 配置
 signalhub uninstall hooks <agent>            移除本工具写进去的 hook
+signalhub diagnose [智能体]                  打印一段排查文本（接不上时先跑它）
+signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体（§4.19）
 signalhub add-agent [选项]                   校验并追加一条自定义预设（§4.18）
 ```
 
@@ -1359,6 +1361,28 @@ hook），也不接收 token，只指向 `~/.signalhub/token`。
 **它做不到什么：** 事件名是另一套、或者 hook 写在 YAML 里的智能体，这个文件帮不上
 忙 —— 那需要一个新的 `Agent` 变体（新的 `events()` 与 `map_event`），是代码不是配置。
 `signalhub run` 那条路（§4.13）对这类智能体仍然可用，而且不需要知道它的 hook 格式。
+
+### 4.19 只读发现（`signalhub discover`）
+
+`signalhub discover [--json] [--root <目录>]` 回答「这台机器上装了什么」——
+和 `diagnose` 的**方向相反**：diagnose 从预设出发查每一家，discover 还补了从目录
+反查的一半。输出两类结果：
+
+- **内置预设的命中**：`both`（目录+命令都在，完整安装）/ `marker_only`（目录在、
+  命令不在 PATH）/ `command_only`（反之）/ `none`（不输出）。半安装是最常困惑的状态：
+  东西明明装了，灯却不亮。
+- **未内置的候选目录**：主目录下含 `settings.json` / `hooks.json` / `plugins` /
+  `extensions` / `agents` 之一的隐藏目录，每条给家族猜测 + 置信度 + 一条可直接复制的
+  `signalhub add-agent ...` 命令草稿。
+
+**只读是硬约束**：不装 hook、不改 `agents.json`、不跟随符号链接、不读任何文件
+内容（只看目录名与标志文件是否存在）。跳过 `.ssh` / `.aws` / `.gnupg` / `.kube` /
+`.docker` / `.config/gh` 等敏感目录。家族猜测只是猜测，置信度明示给用户，决定权
+在他手上 —— 一个自动写配置的「发现」比不发现更危险。
+
+`--json` 给脚本用，字段是 `{ root, builtins: [...], candidates: [...] }`；不加则输出
+中英双语随界面语言走的文本。`--root` 可指向任意目录，默认用户主目录；便携安装 / WSL
+里扫不到（主目录布局不同），需在文档里写明。
 
 ---
 
