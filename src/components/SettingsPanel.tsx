@@ -3026,7 +3026,14 @@ export function SettingsPanel({ snapshot }: Props) {
                   {/* 窄面板里挤成一行会把 id 压没，所以状态/来源单独放上行 */}
                   <div className="session-body">
                     <div className="session-line">
-                      <span className="id mono">{session.id}</span>
+                      {/* 有会话标题就显示标题：同目录开多个会话时，一串 UUID 谁也
+                          认不出。id 仍在悬停提示和右侧复制按钮里。 */}
+                      <span
+                        className={`id${session.name ? "" : " mono"}`}
+                        title={session.name ? `${session.name} — ${session.id}` : session.id}
+                      >
+                        {session.name || session.id}
+                      </span>
                       <span className="meta">
                         {signalLabel(lang, session.state)}
                         {session.agent ? ` · ${session.agent}` : ""}

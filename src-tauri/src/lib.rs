@@ -27,6 +27,7 @@ mod remote;
 mod rules;
 mod server;
 mod shortcuts;
+mod session_titles;
 mod shell;
 mod stage;
 mod state;
@@ -239,6 +240,7 @@ fn set_state(
         // 「调试上报」不是智能体报的，是应用自己注入的：归到自定义那一组
         source: Some("custom".into()),
         cwd: None,
+        name: None,
         message,
         ttl_ms: None,
         pid: None,
@@ -283,6 +285,7 @@ fn send_test_report(
         agent: Some("test".into()),
         source: Some("custom".into()),
         cwd: None,
+        name: None,
         message: None,
         ttl_ms: Some(TEST_REPORT_TTL_MS),
         pid: None,
@@ -322,6 +325,7 @@ fn dev_report(
         agent: Some("dev".into()),
         source: Some("custom".into()),
         cwd: None,
+        name: None,
         message,
         ttl_ms: ttl_ms.map(|ms| ms.min(MAX_DEV_TTL_MS)),
         pid: None,
@@ -2484,6 +2488,7 @@ async fn try_agent(app: tauri::AppHandle, agent: String) -> Result<ProbeOutcome,
             agent: Some("test".into()),
             source: Some("custom".into()),
             cwd: None,
+            name: None,
             message: None,
             // 短停留：试出来的东西不该在灯上赖着
             ttl_ms: Some(PROBE_TTL_MS),
@@ -3700,6 +3705,7 @@ pub fn run() {
                     receipts: app.state::<SharedReceipts>().inner().clone(),
                     lang: app.state::<SharedLang>().inner().clone(),
                     approvals: app.state::<approvals::SharedApprovals>().inner().clone(),
+                    titles: Arc::new(session_titles::SharedTitleCache::default()),
                 },
                 token,
             );
@@ -3941,6 +3947,7 @@ mod tests {
                 agent: Some("test".into()),
                 source: None,
                 cwd: None,
+                name: None,
                 message: None,
                 ttl_ms: Some(TEST_REPORT_TTL_MS),
                 pid: None,

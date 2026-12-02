@@ -243,6 +243,7 @@ mod tests {
             state,
             agent: Some("claude-code".to_string()),
             cwd: Some("/work/signalhub".to_string()),
+            name: None,
             message: Some(message.to_string()),
             age_ms: 0,
             stale_progress: None,

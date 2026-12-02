@@ -84,7 +84,10 @@ export function labelPrefOf(
 
 /** 拼标题的原料。只从**快照自带的会话**里取，不另造一份服务端字段。 */
 export interface LabelParts {
-  /** 会话 / 项目名：工作目录的末段。 */
+  /**
+   * 会话名：优先用会话上报的标题（用户在智能体里改的名字），没有才落到
+   * 工作目录末段。同目录开多个会话时，只有标题能把它们分开。
+   */
   session: string | null;
   /** 上报方给的 `agent`。 */
   agent: string | null;
@@ -114,9 +117,12 @@ export function labelParts(group: GroupView): LabelParts | null {
   const session = group.sessions.find((item) => item.id === group.name);
   if (!session) return null;
   const agent = session.agent?.trim() || null;
+  const title = session.name?.trim() || null;
   const project = session.cwd ? projectName(session.cwd) || null : null;
-  if (!agent && !project) return null;
-  return { session: project, agent, group: group.name };
+  // 标题优先：用户既然在智能体里改了名，牌上就该显示那个名字。
+  const name = title ?? project;
+  if (!agent && !name) return null;
+  return { session: name, agent, group: group.name };
 }
 
 /** 自定义模板里的占位符。只认这三个，写错了就原样留着（用户能看见自己写错了）。 */

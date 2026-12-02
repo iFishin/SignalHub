@@ -208,6 +208,7 @@ function sessionGroup(
   agent: string | null,
   cwd: string | null,
   defaultLabel: string | null = "SignalHub · workbuddy",
+  name: string | null = null,
 ): GroupView {
   return {
     ...group(id, defaultLabel),
@@ -217,6 +218,7 @@ function sessionGroup(
         state: "working",
         agent,
         cwd,
+        name,
         message: null,
         age_ms: 0,
         stale_progress: null,
@@ -286,6 +288,38 @@ describe("会话标题（默认不拼智能体名）", () => {
     expect(labelParts(sessionGroup("id", "ci", "/Users/me/code/SignalHub/"))?.session).toBe(
       "SignalHub",
     );
+  });
+
+  /**
+   * 会话上报名（智能体里的会话标题）替代项目名那一格。
+   *
+   * 同一个目录开两个会话时，项目名完全一样 —— 只有标题能把它们分开，这正是
+   * 「会话名不同步」的原始诉求。空白标题当作没报，别把牌画成一片空白。
+   */
+  it("会话标题压过项目名，空白标题回落项目名", () => {
+    const named = sessionGroup(
+      "0191f0aa",
+      "workbuddy",
+      "/Users/me/code/SignalHub",
+      "SignalHub · workbuddy",
+      "修登录",
+    );
+    expect(labelParts(named)).toEqual({
+      session: "修登录",
+      agent: "workbuddy",
+      group: "0191f0aa",
+    });
+    expect(composeLabel(named, pref)).toBe("修登录");
+    expect(composeLabel(named, { mode: "custom", template: "{session} · {agent}" })).toBe(
+      "修登录 · workbuddy",
+    );
+    // with_agent 走 default_label，服务端已经把标题拼进去了，这里不该再动
+    expect(composeLabel(named, { mode: "with_agent", template: "" })).toBe(
+      "SignalHub · workbuddy",
+    );
+
+    const blank = sessionGroup("0191f0aa", "workbuddy", "/x/y", null, "   ");
+    expect(labelParts(blank)?.session).toBe("y");
   });
 });
 

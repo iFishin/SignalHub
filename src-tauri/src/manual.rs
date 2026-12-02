@@ -157,6 +157,7 @@ fn request(lang: Lang, state: Signal, message: String, ttl_ms: Option<u32>) -> R
         // 所以照实写。
         source: Some("custom".to_string()),
         cwd: None,
+        name: None,
         message: Some(message),
         ttl_ms: ttl_ms.map(u64::from),
         pid: None,
@@ -313,6 +314,7 @@ fn group_request(lang: Lang, group: &str, state: Signal) -> Report {
         agent: Some(AGENT.to_string()),
         source: Some("custom".to_string()),
         cwd: None,
+        name: None,
         message: Some(lang::text(lang).manual_set.to_string()),
         ttl_ms: Some(u64::from(LONG_TTL_MS)),
         pid: None,

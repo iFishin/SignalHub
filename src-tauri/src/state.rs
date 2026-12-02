@@ -273,6 +273,10 @@ pub struct Report {
     /// `deny_unknown_fields`），而认不出来的一律落到「自定义」那一组。
     pub source: Option<String>,
     pub cwd: Option<String>,
+    /// 会话标题。内置 agent 从 transcript 里读（见 `session_titles.rs`），
+    /// 外部上报方也可以直接带。没带就沿用上一次的（不回落成 `cwd · agent`，
+    /// 否则每次工具事件都可能闪一下名字）。
+    pub name: Option<String>,
     pub message: Option<String>,
     pub ttl_ms: Option<u64>,
     /// 上报方（智能体）的进程号。**可选，只有内置集成会带。**
@@ -305,6 +309,7 @@ impl Report {
             agent: None,
             source: None,
             cwd: None,
+            name: None,
             message: None,
             ttl_ms: None,
             pid: None,
@@ -361,6 +366,8 @@ struct Session {
     state: Signal,
     agent: Option<String>,
     cwd: Option<String>,
+    /// 会话标题，见 [`Report::name`]。
+    name: Option<String>,
     message: Option<String>,
     /// 单调时钟，用于 TTL 判定。每个状态都有 TTL，所以这里必定有值。
     expires_at: Instant,
@@ -380,6 +387,8 @@ pub struct SessionView {
     pub state: Signal,
     pub agent: Option<String>,
     pub cwd: Option<String>,
+    /// 会话标题（用户改的优先）。前端 `labelOf` 在用户手动名之下用它。
+    pub name: Option<String>,
     pub message: Option<String>,
     pub age_ms: u64,
     /// 仅 `stale` 会话有值：距被删除还剩多少宽限期，1.0 = 刚转 stale，0.0 = 即将消失。
@@ -488,8 +497,8 @@ struct Visible {
     aggregate: Signal,
     paused: bool,
     message: Option<String>,
-    /// 带上组名 —— 一个会话换组会改变牌的分组，那是可见变化
-    sessions: Vec<(String, String, Signal)>,
+    /// 带上组名和标题 —— 换组会改变牌的分组，改名要即时反映到牌上，都是可见变化。
+    sessions: Vec<(String, String, Signal, Option<String>)>,
     /// 每个会话的静默进度档位。跨档才算变化 —— 理由见上面那段。
     progress: Vec<(String, u8)>,
 }
@@ -604,9 +613,11 @@ impl Store {
 
         let prev = self.sessions.get(&session);
 
-        // agent / cwd 是身份信息，沿用上一次；message 是事件细节，每次替换。
+        // agent / cwd / name 是身份信息，沿用上一次；message 是事件细节，每次替换。
         let agent = req.agent.or_else(|| prev.and_then(|s| s.agent.clone()));
         let cwd = req.cwd.or_else(|| prev.and_then(|s| s.cwd.clone()));
+        // 名字同理：不是每次事件都从 transcript 读，读不到时也不抹掉已记住的。
+        let name = req.name.or_else(|| prev.and_then(|s| s.name.clone()));
         // 进程号只在**这次带了**的时候更新：HTTP 审批钩子、手写 curl 都不带它，
         // 那些上报不该把已经记住的进程号抹掉。
         let pid = effective_pid(req.pid).or_else(|| prev.and_then(|s| s.pid));
@@ -659,6 +670,7 @@ impl Store {
                 state,
                 agent,
                 cwd,
+                name,
                 message,
                 expires_at,
                 since,
@@ -1066,6 +1078,7 @@ impl Store {
                 state: s.state,
                 agent: s.agent.clone(),
                 cwd: s.cwd.clone(),
+                name: s.name.clone(),
                 message: s.message.clone(),
                 // duration_since 而非 saturating_duration_since：后者对 SystemTime
                 // 尚未稳定。自定义时钟回拨时 unwrap_or_default 退化成 0，可接受。
@@ -1087,16 +1100,24 @@ impl Store {
     ///
     /// 右键菜单的「移除此会话」要用它：菜单项 id 只能带固定的动作前缀（会话 id
     /// 可以是任意字符串），完整 id 放在后缀里；标签只用于让人认出是哪一条。
-    /// 标签取法和灯上的 `session_label()` 一致 —— 项目末段 · 智能体，缺哪个用哪个。
+    /// 标签取法和灯上的 `session_label()` 一致 —— 标题 / 项目末段 · 智能体，
+    /// 缺哪个用哪个。这里是**另一份**实现（会话可能在组里，组名不等于 id），
+    /// 所以标题那一级也要照抄，否则灯上是「修登录」、菜单里还是项目名。
     pub fn session_labels_in(&self, group: &str) -> Vec<(String, String)> {
         let now = Instant::now();
         self.views_in(group, now)
             .into_iter()
             .map(|view| {
+                let title = view
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty());
                 let project = view.cwd.as_deref().map(crate::config::project_name);
-                let label = match (project, view.agent.as_deref()) {
-                    (Some(project), Some(agent)) => format!("{project} · {agent}"),
-                    (Some(project), None) => project,
+                let head = title.map(str::to_string).or(project);
+                let label = match (head, view.agent.as_deref()) {
+                    (Some(head), Some(agent)) => format!("{head} · {agent}"),
+                    (Some(head), None) => head,
                     (None, Some(agent)) => agent.to_string(),
                     (None, None) => view.id.clone(),
                 };
@@ -1182,10 +1203,10 @@ impl Store {
     ///
     /// `now` 是必需的：静默进度依赖它（见 `Visible::progress`）。
     fn visible(&self, now: Instant) -> Visible {
-        let mut sessions: Vec<(String, String, Signal)> = self
+        let mut sessions: Vec<(String, String, Signal, Option<String>)> = self
             .sessions
             .iter()
-            .map(|(k, s)| (k.clone(), s.group.clone(), s.state))
+            .map(|(k, s)| (k.clone(), s.group.clone(), s.state, s.name.clone()))
             .collect();
         // 按会话名排序即可得到规范顺序（会话名唯一），无需 Signal 实现 Ord
         sessions.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1245,8 +1266,8 @@ impl Store {
 /// 显式给了 `group`、或者按目录分组时，组名是用户或路径给的字符串，不会恰好等于
 /// 一个会话 id。这里就靠这条判据区分，不需要额外的标志位。
 ///
-/// `agent` / `cwd` 都拿不到时返回 `None`，前端退回原始组名 —— 那时能显示的只有
-/// 那个 id，不好读，但总比编一个假的强。
+/// `name` / `agent` / `cwd` 都拿不到时返回 `None`，前端退回原始组名 —— 那时能
+/// 显示的只有那个 id，不好读，但总比编一个假的强。
 fn session_label(name: &str, sessions: &[SessionView]) -> Option<String> {
     let session = sessions.iter().find(|s| s.id == name)?;
     let agent = session
@@ -1254,16 +1275,26 @@ fn session_label(name: &str, sessions: &[SessionView]) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|a| !a.is_empty());
+    // 会话自己报上来的标题最贴切（用户在 agent 工具里改过名的就是这个）。
+    // 用户手动改的组名在更上层 `group_meta` 里，仍然优先于这里。
+    let title = session
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
     let project = session
         .cwd
         .as_deref()
         .map(crate::config::project_name)
         .filter(|p| !p.is_empty());
 
-    match (agent, project) {
-        (Some(agent), Some(project)) => Some(format!("{project} · {agent}")),
-        (Some(agent), None) => Some(agent.to_string()),
-        (None, Some(project)) => Some(project),
+    // 标题替代的是「项目名」那一段，智能体名照旧缀在后面 —— `default_label` 是
+    // 收件箱 / 转发摘要 / Web 面板用的全名，那里多一个智能体名是有用信息。
+    let head = title.map(str::to_string).or(project);
+    match (head, agent) {
+        (Some(head), Some(agent)) => Some(format!("{head} · {agent}")),
+        (Some(head), None) => Some(head),
+        (None, Some(agent)) => Some(agent.to_string()),
         (None, None) => None,
     }
 }
@@ -1435,6 +1466,7 @@ mod tests {
             state: Signal::Working,
             agent: agent.map(str::to_string),
             cwd: cwd.map(str::to_string),
+            name: None,
             message: None,
             age_ms: 0,
             stale_progress: None,
@@ -1461,6 +1493,56 @@ mod tests {
             session_label("9f3c1a2e", &s).as_deref(),
             Some("SignalHub · claude-code")
         );
+    }
+
+    /// 会话报了标题就用它替代项目名：同一个目录开两个窗口时，只有标题分得开。
+    /// 智能体名照旧缀在后面 —— `default_label` 是收件箱 / 转发摘要用的全名。
+    #[test]
+    fn a_session_group_prefers_the_reported_title() {
+        let mut s = session("9f3c1a2e", Some("claude-code"), Some("/code/SignalHub"));
+        s.name = Some("修登录".into());
+        assert_eq!(
+            session_label("9f3c1a2e", &[s.clone()]).as_deref(),
+            Some("修登录 · claude-code")
+        );
+
+        // 空白标题当作没报，不能把项目名也顶掉
+        s.name = Some("   ".into());
+        assert_eq!(
+            session_label("9f3c1a2e", &[s]).as_deref(),
+            Some("SignalHub · claude-code")
+        );
+    }
+
+    /// 标题是身份信息：这次事件没带（读 transcript 失败、或对端老版本不发）时
+    /// 要沿用上一次记住的，不能把牌上的名字抹回去。
+    #[test]
+    fn a_missing_name_does_not_erase_the_remembered_one() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        let mut first = Report::new(Signal::Working);
+        first.session = Some("a".into());
+        first.name = Some("修登录".into());
+        let ttl = ttl_of(first.state, first.ttl_ms);
+        s.apply(t, first, ttl);
+
+        let mut second = Report::new(Signal::Thinking);
+        second.session = Some("a".into());
+        let ttl = ttl_of(second.state, second.ttl_ms);
+        s.apply(t, second, ttl);
+
+        assert_eq!(
+            sessions(&s.snapshot())[0].name.as_deref(),
+            Some("修登录"),
+            "后续事件没带名字，不等于名字没了"
+        );
+
+        // 显式带新名字要能换掉旧的
+        let mut third = Report::new(Signal::Thinking);
+        third.session = Some("a".into());
+        third.name = Some("改个名".into());
+        let ttl = ttl_of(third.state, third.ttl_ms);
+        s.apply(t, third, ttl);
+        assert_eq!(sessions(&s.snapshot())[0].name.as_deref(), Some("改个名"));
     }
 
     /// **组名不是会话 id 的组一律不动** —— 它们是显式 `group` 给的、或按目录分出来的，

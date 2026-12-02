@@ -757,6 +757,7 @@ mod tests {
             state,
             agent: None,
             cwd: cwd.map(str::to_string),
+            name: None,
             message: message.map(str::to_string),
             age_ms: 0,
             stale_progress: None,

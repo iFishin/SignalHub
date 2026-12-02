@@ -74,6 +74,12 @@ mod discover;
 #[path = "../hookmap.rs"]
 mod hookmap;
 
+// 会话标题从 transcript 里读（hook payload 不带名字）。CLI 是短命进程，
+// 一次调用只读一次，不需要缓存，但读法和服务端共用同一份实现。
+#[allow(dead_code)]
+#[path = "../session_titles.rs"]
+mod session_titles;
+
 // Windows 上「沿父进程链找智能体」的那一段。纯函数部分在所有平台都编译（好让
 // 单测在开发机上跑），真正调 ToolHelp API 的那段是 `#[cfg(windows)]`。
 // 只挂在这个二进制里：app 侧不需要找 pid，挂过去只会换来一片 dead_code。
@@ -83,7 +89,7 @@ mod win_pid;
 
 use hookmap::{
     clip, cwd_of, event_name, in_tool_ttl_ms, map_event, session_id, tool_target, tool_verb,
-    Action, Verb, TOOL_NAME_MAX,
+    transcript_path, Action, Verb, TOOL_NAME_MAX,
 };
 
 // CLI 自己的文案（中英各一份）。**故意不挂进 `lib.rs` 的模块树**：只有这个二进制
@@ -1221,6 +1227,13 @@ fn hook_body(
     if let Some(cwd) = cwd_of(payload) {
         body["cwd"] = json!(cwd);
     }
+    // 会话标题不在 payload 里，从 transcript 读；读不到就不写这个键，
+    // 服务端会沿用上一次的名字（不闪回 cwd · agent）。
+    if let Some(title) = transcript_path(payload)
+        .and_then(|path| session_titles::read_once(&std::path::PathBuf::from(path)))
+    {
+        body["name"] = json!(title);
+    }
     if let Some(summary) = tool_summary(text, payload) {
         body["message"] = json!(summary);
     }
@@ -2191,6 +2204,55 @@ mod tests {
         let stop = json!({"hook_event_name": "Stop", "session_id": "s-1"});
         let body = hook_body(&cli_text::ZH, "done", "s-1", ("codex", "codex"), &stop, &flags, None);
         assert!(body.get("ttl_ms").is_none(), "{body}");
+    }
+
+    /// 会话标题从 `transcript_path` 指向的 jsonl 里读，用户改过的压过 AI 起的；
+    /// 没带 transcript 的家（Goose / 插件式三家）**不写这个键** —— 服务端会沿用
+    /// 上一次的名字，写个空串反而会把它抹掉。
+    #[test]
+    fn a_transcript_title_rides_along_in_the_body() {
+        let path = std::env::temp_dir().join(format!(
+            "sh-cli-title-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "{\"type\":\"ai-title\",\"aiTitle\":\"AI 起的名字\"}\n\
+             {\"type\":\"custom-title\",\"customTitle\":\"用户改的名字\"}\n",
+        )
+        .unwrap();
+
+        let payload = json!({
+            "hook_event_name": "Stop",
+            "session_id": "s-1",
+            "transcript_path": path.to_string_lossy(),
+        });
+        let flags = Flags::default();
+        let body = hook_body(
+            &cli_text::ZH,
+            "done",
+            "s-1",
+            ("claude-code", "claude-code"),
+            &payload,
+            &flags,
+            None,
+        );
+        let report: state::Report =
+            serde_json::from_value(body).expect("服务端应能解析 hook 构造的请求体");
+        assert_eq!(report.name.as_deref(), Some("用户改的名字"));
+        let _ = std::fs::remove_file(&path);
+
+        let plain = json!({"hook_event_name": "Stop", "session_id": "s-1"});
+        let body = hook_body(
+            &cli_text::ZH,
+            "done",
+            "s-1",
+            ("goose", "goose"),
+            &plain,
+            &flags,
+            None,
+        );
+        assert!(body.get("name").is_none(), "{body}");
     }
 
     /// 不传 `--group` 时这个键**根本不出现**，而不是发一个空串。

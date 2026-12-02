@@ -262,6 +262,9 @@ struct PeerSession {
     agent: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    /// 对端会话的标题。`#[serde(default)]`：老版本对端不发这个字段，仍能解析。
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     message: Option<String>,
 }
@@ -354,6 +357,7 @@ fn apply_peer(
                 agent: session.agent.clone(),
                 source: None,
                 cwd: session.cwd.clone(),
+                name: session.name.clone(),
                 message: session.message.clone(),
                 ttl_ms: None,
                 pid: None,
@@ -504,6 +508,7 @@ fn off_report(session: &str) -> Report {
         agent: None,
         source: None,
         cwd: None,
+        name: None,
         message: None,
         ttl_ms: None,
         pid: None,
@@ -524,6 +529,7 @@ fn down_report(session: &str, machine: &str, error: &str) -> Report {
         agent: None,
         source: None,
         cwd: None,
+        name: None,
         message: Some(format!("连不上 · {error}")),
         ttl_ms: None,
         pid: None,
@@ -658,6 +664,7 @@ mod tests {
                         state: "permission".into(),
                         agent: Some("claude-code".into()),
                         cwd: Some("/home/me/app".into()),
+                        name: Some("修登录".into()),
                         message: Some("要不要允许 rm -rf".into()),
                     },
                     // 对端自己也是 hub：它快照里的远程会话必须被丢掉
@@ -684,6 +691,8 @@ mod tests {
         // 牌上读作「机器 · 组」，而不是「mac-mini/ci」
         assert_eq!(group.default_label.as_deref(), Some("mac-mini · ci"));
         assert_eq!(group.sessions[0].machine.as_deref(), Some("mac-mini"));
+        // 对端会话的标题原样带过来：远端窗口也能在灯上认出来
+        assert_eq!(group.sessions[0].name.as_deref(), Some("修登录"));
     }
 
     /// 清掉一台机器只清它自己的会话 —— 别的机器和本机的都留着。

@@ -556,6 +556,7 @@ fn request(
         // 「系统」那一类（见 B1）。
         source: Some("system".to_string()),
         cwd: None,
+        name: None,
         message: Some(message.to_string()),
         ttl_ms: ttl_ms.map(u64::from),
         pid: None,

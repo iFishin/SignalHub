@@ -51,6 +51,11 @@ export interface SessionView {
   state: SignalState;
   agent: string | null;
   cwd: string | null;
+  /**
+   * 会话标题。内置智能体从 transcript 里读用户改的名字（见 Rust `session_titles.rs`），
+   * 外部上报方也可以直接带。缺省表示没拿到，不是「名字就是空」。
+   */
+  name?: string | null;
   message: string | null;
   age_ms: number;
   /**

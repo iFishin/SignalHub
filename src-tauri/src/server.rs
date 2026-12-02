@@ -37,6 +37,9 @@ struct Ctx {
     /// 等用户点的那些审批（见 `approvals.rs`）。**和 `store` 一样是共享的同一份** ——
     /// 灯上那个气泡读的就是它。
     approvals: Arc<crate::approvals::Registry>,
+    /// 会话标题缓存（见 `session_titles.rs`）。hook 每次工具调用都走这条路，
+    /// 缓存必须跨请求复用，否则每个事件都要重新读一遍 transcript 尾部。
+    titles: Arc<crate::session_titles::SharedTitleCache>,
     token: String,
     started: Instant,
 }
@@ -59,6 +62,9 @@ pub struct Shared {
     pub lang: Arc<crate::lang::LocalLang>,
     /// 审批端点和灯上那个气泡共用同一份登记表
     pub approvals: Arc<crate::approvals::Registry>,
+    /// 会话标题缓存：hook 每次工具调用都走，标题从 transcript 尾部读，
+    /// 按 (路径, mtime, size) 缓存，避免反复读几 MB 的文件。
+    pub titles: Arc<crate::session_titles::SharedTitleCache>,
 }
 
 /// 绑定并开始服务。返回后不阻塞调用方。
@@ -86,6 +92,7 @@ pub fn spawn(notify: Notifier, shared: Shared, token: String) {
         bind: shared.bind.clone(),
         lang: shared.lang,
         approvals: shared.approvals,
+        titles: shared.titles,
         token,
         started: Instant::now(),
     };
@@ -454,6 +461,12 @@ fn apply_hook(ctx: &Ctx, agent: &str, payload: &Value) -> Option<(String, String
                 // 所以不用上报方声明 —— 这里比 CLI 更清楚它是什么。
                 source: Some("agent".to_string()),
                 cwd: crate::hookmap::cwd_of(payload),
+                // 会话标题不在 hook payload 里，要从 transcript 文件读。用户改过名的
+                // 是 `custom-title`，AI 起的是 `ai-title`；读不到就留 None，状态机
+                // 会沿用上一次的名字，不会闪回 `cwd · agent`。
+                name: crate::hookmap::transcript_path(payload).and_then(|path| {
+                    ctx.titles.title(&std::path::PathBuf::from(path))
+                }),
                 message: hook_message(ctx, payload),
                 // HTTP 式接入**永远没有进程号**（它连命令行都没有），所以正是
                 // `in_tool_ttl_ms` 要照顾的那一半：工具一开始跑就给足停留时长，
@@ -590,6 +603,7 @@ async fn approve_request(
             agent: Some(agent.clone()),
             source: Some("agent".to_string()),
             cwd,
+            name: None,
             message: hook_message(&ctx, &payload),
             ttl_ms: None,
             pid: None,
@@ -620,6 +634,7 @@ async fn approve_request(
                 agent: Some(agent.clone()),
                 source: Some("agent".to_string()),
                 cwd: None,
+                name: None,
                 message: None,
                 ttl_ms: None,
                 pid: None,
@@ -1042,6 +1057,7 @@ mod tests {
             // 审批登记表：单测里不挂回调（`on_change` 的调用点是 `lib.rs`），
             // 所以这里和 `notify` 不一样 —— 没有 app 也能测
             approvals: Arc::new(crate::approvals::Registry::default()),
+            titles: Arc::new(crate::session_titles::SharedTitleCache::default()),
             token: "s3cret".to_string(),
             started: Instant::now(),
         };

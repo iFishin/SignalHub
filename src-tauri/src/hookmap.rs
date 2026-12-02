@@ -309,6 +309,17 @@ pub fn session_id(payload: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// 会话记录文件。Claude Code / Codex / Cursor / Gemini 的 hook payload 都带这个
+/// 字段（见 `docs/api.md`），会话标题（用户改的 `custom-title` / AI 生成的
+/// `ai-title`）就写在里面。没带的家（Goose / 插件式三家）返回 None，名字同步
+/// 对它们自动降级为「沿用 cwd · agent 拼名」。
+pub fn transcript_path(payload: &Value) -> Option<String> {
+    payload["transcript_path"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+}
+
 /// Claude Code / Codex 用 `cwd`；Cursor 给的是 `workspace_roots` 数组。
 /// 各家 payload 里「当前工作目录」的字段名不同，做宽容匹配：
 /// Claude Code / Codex / Gemini / Cursor 用 `cwd`，**Goose 用 `working_dir`**，

@@ -2311,6 +2311,27 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **两处真值**：`config.rs::Settings::persistent_sessions` 与 `useSettings.ts::DEFAULTS.persistent_sessions`（往返测试已设成非默认值）；i18n 三处（类型 / zh / en）。新增测试钉住「空名单全常驻 / 有名单只认名单内 / 通告不常驻 / target_for 带 session id」。
 
+### 3.35.35 会话名同步：名字不在 hook payload 里，在 transcript 里（issue #29）
+
+用户抱怨的点是「在智能体里改了会话名，灯上还是 `项目名 · 智能体`」。查了 11 家接入的 hook payload，**没有一家带会话名**；但 Claude Code / Codex / Cursor / Gemini 都带 `transcript_path`，标题就写在那个 jsonl 里：
+
+```
+{"type":"custom-title","customTitle":"修登录"}   ← 用户改的
+{"type":"ai-title","aiTitle":"排查登录失败"}     ← 智能体自动起的
+```
+
+于是新增 `session_titles.rs`：**只读、有界、带缓存**地从 transcript 取标题，`custom-title` 压过 `ai-title`。不新增任何配置项 —— 用户既然在工具里改了名，牌上就该显示它；手动组名（`group_meta`）仍然压过这里，那是更高一级的显式意愿。
+
+**读两个区域，不是只读尾部**：改名会往文件末尾追加，但第一条 `ai-title` 写在**第 2 行**。拿真实的 8 MB transcript 验过 —— 只读尾部 8 KB 什么都读不到。所以先读尾部 8 KB（最近的改名），没找到再读开头 64 KB。两段都用 `Read::take` 截断，绝不整读文件；缓存键是 `(路径, mtime, size)`，文件一变就重读，改完名下一次 hook 生效。
+
+**数据链路**：`hookmap::transcript_path()` 宽容取路径 → `server.rs::apply_hook` 走共享缓存（`Ctx.titles`），CLI 的 `hook_body` 走 `read_once`（短命进程，缓存没意义）→ `Report.name` → `Session.name`。`apply_tagged` 里 `name` 是**身份信息**，和 agent / cwd 一样沿用上一次：这次事件读不到标题（文件被清、对端老版本不发）时不能把已记住的名字抹掉。读不到就**不发这个键**，不是发空串。
+
+**显示三级不变，只换了原料**：用户手动组名 > 会话标题 > `项目名 · 智能体`。前端 `labelParts` 用 `name` 填 `session` 那一格（空白串当没报，回落项目名），所以默认的「只显示会话名」和 `{session}` 模板都自动跟着变。Rust 侧两处也同步：`session_label`（`default_label`，收件箱 / 转发摘要 / Web 面板用的全名，标题替代项目名、**智能体名照旧缀在后面**）、`session_labels_in`（右键菜单标签，另一份重复逻辑，不同步就会出现「灯上是修登录、菜单里是项目名」）。
+
+`Visible.sessions` 元组补上标题：改名要立刻推到窗口，否则得等下一次状态变化才刷新。远程会话也带名字（`PeerSession.name` 加 `#[serde(default)]`，老对端不发也能解析），远端窗口在本机灯上一样认得出。
+
+**只有那四家能同步**：Goose 与插件式三家没有 `transcript_path`，自动降级为原来的拼名，不做假数据。CLI 侧 `read_once` 在 lib 构建里没有调用点，用逐项 `#[allow(dead_code)]` 注明原因（CLI 用 `#[path]` 引入本文件）。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置

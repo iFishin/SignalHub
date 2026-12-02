@@ -176,6 +176,7 @@ mod tests {
             state,
             agent: agent.map(str::to_string),
             cwd: None,
+            name: None,
             message: None,
             age_ms: 0,
             stale_progress: None,

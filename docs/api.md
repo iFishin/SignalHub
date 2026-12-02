@@ -110,6 +110,7 @@ Authorization: Bearer <token>
   "agent":   "claude-code",
   "source":  "agent",
   "cwd":     "/Users/me/proj",
+  "name":    "修登录",
   "message": "Bash: npm test",
   "ttl_ms":  300000,
   "pid":     48231
@@ -124,6 +125,7 @@ Authorization: Bearer <token>
 | `agent` | string | | `"unknown"` | 上报方名字，用于 UI 归因（接入页的「最近上报」也按它记） |
 | `source` | string | | `"agent"` | **信号源类型**：`agent` / `system` / `custom`。只影响「接入」页怎么分组（AI 智能体 / 系统 / 自定义），**不参与任何状态决策**。见 §2.3.1 |
 | `cwd` | string | | `null` | 项目路径，UI 显示成项目名 |
+| `name` | string | | `null` | **会话标题**，牌上优先用它（替代项目名）。内置接入不用你给 —— 从智能体的 `transcript_path` 里读用户改的会话名，见 §4.14。不传 = 沿用上一次记住的，不是「把名字清空」 |
 | `message` | string | | `null` | 牌上显示的一行说明。**走 `signalhub hook` 时不用你给** —— 工具事件会自动生成一句，见 §4.14 |
 | `ttl_ms` | number | | 按状态默认 | 覆盖默认过期时间；长任务显式传大值。**优先级最高** —— 用户可以在设置里改每个状态的停留时长，但显式传的值仍然压过它 |
 | `pid` | number | | `null` | 上报方进程号。**一般不用传**，内置接入自动带上（见下）。服务端用它区分「只是没上报」和「进程真的没了」：进程还在 → 超时只续期、**保持最后的工作状态**（长任务不会被降成空闲）；进程没了 → 立刻删掉这个会话。Unix 用 `kill(pid, 0)`、Windows 用 `OpenProcess` + `WaitForSingleObject`，两个平台都生效 |
@@ -183,6 +185,7 @@ signalhub working --source system --agent backup-watch --group backup
           "state": "permission",
           "agent": "claude-code",
           "cwd": "/Users/me/proj",
+          "name": "修登录",
           "message": "需要批准: rm -rf build",
           "age_ms": 4200,
           "stale_progress": null
@@ -962,6 +965,27 @@ PreToolUse  tool_name=Bash  tool_input={command: "cargo test --all"}
 只带一个的话，牌上那行会在两步之间闪一下空。
 
 要自己给一句话，仍然用 `--message`；命令行上显式给的**优先于**自动生成的这句。
+
+#### 会话标题（`name`）
+
+**hook payload 里没有会话名** —— 11 家接入里没有一家带。但 Claude Code / Codex /
+Cursor / Gemini 的 payload 带 `transcript_path`，标题就写在那个 jsonl 里：
+
+```
+{"type":"custom-title","customTitle":"修登录"}    ← 用户在智能体里改的名字
+{"type":"ai-title","aiTitle":"排查登录失败"}      ← 智能体自动起的
+```
+
+取 `custom-title` 优先，没有才用 `ai-title`，都没有就不发 `name` 这个键（服务端
+沿用上一次记住的，**不是把名字清空**）。
+
+读取是**有界**的：先读尾部 8 KB（改名是往末尾追加），没找到再读开头 64 KB
+（第一条 `ai-title` 写在文件第 2 行左右；只读尾部会漏掉「开局起好名、之后没再改」
+的会话 —— 实测一个 8 MB 的 transcript 就是这样）。按 `(路径, mtime, size)` 缓存，
+文件一变就重读，所以改完名下一次 hook 就生效，不必重启任何东西。
+
+只有那四家有 `transcript_path`；Goose 与插件式三家（§4.15）没有，名字自动降级为
+`cwd · agent` 拼名。外部上报方想自己给标题，直接在请求体里传 `name` 即可。
 
 ### 4.15 插件式接入（opencode / Pi / Hermes）
 
