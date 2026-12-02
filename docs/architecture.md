@@ -2311,6 +2311,10 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **两处真值**：`config.rs::Settings::persistent_sessions` 与 `useSettings.ts::DEFAULTS.persistent_sessions`（往返测试已设成非默认值）；i18n 三处（类型 / zh / en）。新增测试钉住「空名单全常驻 / 有名单只认名单内 / 通告不常驻 / target_for 带 session id」。
 
+**踩过的坑（CI 连红两次）**：`show()` 里「读设置 + 判断常驻」那段一开始整个包在 `#[cfg(any(windows, all(unix, not(target_os = "macos"))))]` 里，macOS 编译不到它。本地 `cargo test` / `clippy` 全绿，CI 的 Linux / Windows 一编译就 `E0716`：`app.state()` 返回的是**临时 `State` 守卫**，`lock_or_recover()` 借的是它，语句一结束守卫就释放。连 trait 的 `use` 也跟着 cfg 掉，macOS 上连方法都解析不到，所以整段从未被编译过。
+
+修法不是补一行 `let` 就完事，而是把这段挪进 `wants_persistent_now()` 并**在所有平台编译**：cfg 只包住真正平台独有的那一句 `show_persistent`。判据写在这里 —— **cfg 里只放平台独有的 API 调用，不要放借用 / 锁 / 状态计算**，否则开发机上永远看不到这类错误。修完专门把写法改回一行验证过：macOS 上现在会直接报同一个 `E0716`，防线是有效的。
+
 ### 3.35.35 会话名同步：名字不在 hook payload 里，在 transcript 里（issue #29）
 
 用户抱怨的点是「在智能体里改了会话名，灯上还是 `项目名 · 智能体`」。查了 11 家接入的 hook payload，**没有一家带会话名**；但 Claude Code / Codex / Cursor / Gemini 都带 `transcript_path`，标题就写在那个 jsonl 里：

@@ -7,7 +7,8 @@
 //! 只有最外面那层 `send` 碰 `AppHandle`（测试里造不出来）。
 
 use crate::config::Settings;
-#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+// 不再按平台 cfg：`wants_persistent_now` 在所有平台都编译（见那里的说明），
+// 所以这个 trait 在 macOS 上也有使用者。
 use crate::PoisonRecover;
 use crate::state::{SessionView, Signal, Snapshot};
 use std::sync::Mutex;
@@ -452,7 +453,6 @@ pub fn send_timer(app: &tauri::AppHandle, title: &str, body: &str, sound: bool) 
 ///    变成一闪而过。一旦勾了任意会话，列表就收窄到这几条。
 ///
 /// **只决定「同一条通知怎么停留」**，不碰「要不要弹 / 弹谁 / 静音 / 提醒链」。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn wants_persistent(
     action_type: Option<&str>,
     setting: bool,
@@ -463,6 +463,31 @@ fn wants_persistent(
         && action_type == Some(ACTION_TYPE_ID)
         && (allowed.is_empty()
             || session.is_some_and(|id| allowed.iter().any(|name| name == id)))
+}
+
+/// 去 app 里读当前设置，回答「这条通知该不该常驻」。
+///
+/// **这段故意不放进 `#[cfg(not(target_os = "macos"))]`**：macOS 上虽然用不到
+/// `show_persistent`，但「从 `app.state()` 取设置」这段借用逻辑必须**在开发机上
+/// 也被编译到**。之前它整个塞在 cfg 里，本地 `cargo test` / `clippy` 全绿，
+/// CI 的 Linux / Windows 一编译就报 E0716（`State` 是临时守卫，锁借它，语句结束
+/// 即失效）。cfg 只该包住真正平台独有的那一句 `show_persistent`。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn wants_persistent_now(
+    app: &tauri::AppHandle,
+    action_type: Option<&str>,
+    session: Option<&str>,
+) -> bool {
+    // `app.state()` 返回临时 `State` 守卫，必须先绑到局部变量：直接写成
+    // `app.state::<T>().lock_or_recover()` 会让锁的借用随临时值一起失效。
+    let shared = app.state::<crate::SharedSettings>();
+    let settings = shared.lock_or_recover();
+    wants_persistent(
+        action_type,
+        settings.notify_persistent,
+        session,
+        &settings.persistent_sessions,
+    )
 }
 
 /// 通知的统一出口：标题 + 正文 + 可选的提示音和动作类型，再 show。
@@ -481,18 +506,9 @@ fn show(
     session: Option<&str>,
 ) {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-    {
-        let settings = app.state::<crate::SharedSettings>().lock_or_recover();
-        if wants_persistent(
-            action_type,
-            settings.notify_persistent,
-            session,
-            &settings.persistent_sessions,
-        ) {
-            drop(settings);
-            show_persistent(app, title, body, sound);
-            return;
-        }
+    if wants_persistent_now(app, action_type, session) {
+        show_persistent(app, title, body, sound);
+        return;
     }
     #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     let _ = session; // macOS 不走常驻分支，参数只是为了签名统一
