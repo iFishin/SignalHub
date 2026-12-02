@@ -1083,6 +1083,28 @@ impl Store {
         views
     }
 
+    /// 某组里的会话，`(完整 id, 人读标签)` 列表，按优先级排序。
+    ///
+    /// 右键菜单的「移除此会话」要用它：菜单项 id 只能带固定的动作前缀（会话 id
+    /// 可以是任意字符串），完整 id 放在后缀里；标签只用于让人认出是哪一条。
+    /// 标签取法和灯上的 `session_label()` 一致 —— 项目末段 · 智能体，缺哪个用哪个。
+    pub fn session_labels_in(&self, group: &str) -> Vec<(String, String)> {
+        let now = Instant::now();
+        self.views_in(group, now)
+            .into_iter()
+            .map(|view| {
+                let project = view.cwd.as_deref().map(crate::config::project_name);
+                let label = match (project, view.agent.as_deref()) {
+                    (Some(project), Some(agent)) => format!("{project} · {agent}"),
+                    (Some(project), None) => project,
+                    (None, Some(agent)) => agent.to_string(),
+                    (None, None) => view.id.clone(),
+                };
+                (view.id, label)
+            })
+            .collect()
+    }
+
     fn is_manual(&self, session: &Session) -> bool {
         self.manual_sessions.contains(&session.id)
     }
@@ -2132,6 +2154,54 @@ mod tests {
         // 删掉最后一个会话，就没有任何会话在报了
         assert_eq!(s.remove_session("a", t), (true, true));
         assert_eq!(s.aggregate(), Signal::Offline);
+    }
+
+    /// 临时移除 = 从内存表删掉；同 id 下次上报必须原样回来（issue #27）。
+    /// 这是「移除此会话」菜单项的语义：拿掉不等于永久忽略。
+    #[test]
+    fn a_removed_session_comes_back_on_the_next_report() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        rep(&mut s, t, "hook-1", Signal::Working);
+        assert_eq!(s.aggregate(), Signal::Working);
+
+        // 移除后灯灭
+        assert_eq!(s.remove_session("hook-1", t), (true, true));
+        assert!(sessions(&s.snapshot()).is_empty());
+        assert_eq!(s.aggregate(), Signal::Offline);
+
+        // 任意状态的上报都让它回来，状态用新上报的（不是记着旧的）
+        rep(&mut s, t, "hook-1", Signal::Done);
+        let view = sessions(&s.snapshot());
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, "hook-1");
+        assert_eq!(view[0].state, Signal::Done);
+    }
+
+    /// 菜单用的组会话列表：带上人读标签，且按优先级排序（和灯上一致）。
+    #[test]
+    fn session_labels_in_group_are_sorted_and_labelled() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        let labelled = |state: Signal, session: &str, agent: &str, cwd: &str| {
+            let mut req = Report::new(state);
+            req.session = Some(session.to_string());
+            req.group = Some("g".to_string());
+            req.agent = Some(agent.to_string());
+            req.cwd = Some(cwd.to_string());
+            req
+        };
+        for req in [
+            labelled(Signal::Working, "s1", "claude", "/proj/alpha"),
+            labelled(Signal::Idle, "s2", "codex", "/proj/beta"),
+        ] {
+            let ttl = ttl_of(req.state, req.ttl_ms);
+            s.apply(t, req, ttl);
+        }
+        let labels = s.session_labels_in("g");
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].0, "s1", "working 排在 idle 前");
+        assert_eq!(labels[0].1, "alpha · claude");
+        assert_eq!(labels[1].1, "beta · codex");
+        assert!(s.session_labels_in("other").is_empty());
     }
 
     /// 清组只动那一个组：别的组的会话必须原样留着

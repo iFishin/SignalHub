@@ -2277,6 +2277,22 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **真机待验**：这枚角灯在行尾格里是否真的「扫得到但不抢眼」、收件箱「最近完成」段的排布，需要在 `npm run tauri dev` 里看实际观感；Agent 环境只验过数据与类型。
 
+### 3.35.32 `signalhub discover`：从目录反查装了什么（issue #26）
+
+`diagnose` 是「从预设出发查每一家」，`discover` 补的是反过来的那一半 —— 主目录里躺着的未知名目录（`.roo` / `.copilot`）到底是不是智能体。它只输出两类结果：内置预设的完整 / 半安装 / 未检测到，和未知名隐藏目录的家族猜测 + 置信度 + 可复制的 `add-agent` 命令草稿。
+
+**只读是硬约束**：不装 hook、不改 `agents.json`、不跟随符号链接、不读任何文件内容（只看目录名与标志文件是否存在），跳过 `.ssh` / `.aws` / `.gnupg` / `.kube` / `.docker` / `.config/gh` 等敏感目录。一个「发现」命令如果自动写配置，比不发现更危险 —— 它会在用户不知情时改掉他没碰过的文件。家族猜测只是猜测，置信度明写给用户，决定权始终在他手上。
+
+实现放在 `discover.rs`，由 CLI 用 `#[path]` 编进自己的二进制（和 `cli_text.rs` 同模式，不挂进 app 的模块树，免得 app 侧一片 dead_code）。痕迹/命令判据抽成 `hooks::detect_root_marker[_path]` / `detect_root_command`，和 `detect()` 共用同一份 `marker_dir()` / `command_names()` —— 两处判据一旦分叉，discover 说「装了」而接入页说「没装」，用户会彻底糊涂。`--json` 给脚本，`--root` 可指定目录；文案走 `CliText` 中英两份。本轮只做了 CLI；接入页的「扫描本机」按钮需要另加 IPC，留作后续，届时直接调 `discover::scan`，不另写判据。
+
+### 3.35.33 右键「移除此会话」：临时拿掉，下次上报自己回来（issue #27）
+
+灯牌悬浮窗按**窗口尺寸即内容尺寸**的约束不放常驻按钮（2026-11-10 已撤掉行尾的 ×），所以「临时移除某个会话」的入口只在右键菜单里。后端不需要新状态：`clear_session` → `Store::remove_session` 就是从内存表删一条，下一次同 id 上报经 `apply_tagged` 的 `insert` 原样重建 —— 这正是「临时移除」要的语义，不是「永久忽略」。
+
+菜单项 id 用固定前缀 `group:remove-session:` + **完整会话 id** 后缀（会话 id 是任意字符串，编进固定 id 要做转义；`strip_prefix` 无损拿回，和 `MANUAL_PREFIX` 同思路）。单会话组直接一项；多会话组做成子菜单，每项标签取 `project · agent`（`Store::session_labels_in`，和灯上 `session_label()` 同一取法），让人认出移除哪一条。`Target` 仍只存组名 —— 不需要为会话再开一份状态。
+
+**不新增隐藏名单**：`hidden_groups` 是组级、持久化、只影响渲染，且从不自动恢复，和「临时移除 + 新上报恢复」语义冲突。恢复判据是**任意合法状态的新上报**（`off` 是清除指令不算），和 `reporting_again_clears_stale` 的既有定义一致。移除不落盘，重启无痕。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置

@@ -25,6 +25,12 @@ pub struct Target(pub Mutex<Option<String>>);
 const HIDE: &str = "group:hide";
 const MUTE: &str = "group:mute";
 const CLEAR: &str = "group:clear";
+/// 「移除此会话」：单会话组直接一项，多会话组做成子菜单，id 前缀后面接完整会话 id。
+///
+/// 和 `MANUAL_PREFIX` 同一个道理：会话 id 是任意字符串，编进固定 id 会要做转义；
+/// 用前缀 + 原样后缀，`strip_prefix` 就能无损拿回来。这些 id 是动态的，每次弹菜单
+/// 重建（和手动状态子菜单一样），不会和固定 id 撞。
+const REMOVE_PREFIX: &str = "group:remove-session:";
 const TOGGLE: &str = "group:toggle";
 const SETTINGS: &str = "group:settings";
 const OPEN_DIR: &str = "group:open-dir";
@@ -113,13 +119,14 @@ pub fn show(app: &AppHandle, window: &WebviewWindow, group: &str, why: &[String]
     // **空闲 / 已完成 / 沉默的组不给推迟**：它们本来就不催人，按下之后唯一的
     // 效果是把一块本来就安静的牌再画淡一点 —— 一个动作看不出效果，就等于没有。
     // 反过来，已经推迟过的组永远可点：那时这一项是**撤销**，任何状态下都该能用。
-    let (snoozed, can_snooze) = {
+    let (snoozed, can_snooze, sessions) = {
         let store = app.state::<crate::SharedStore>();
         let guard = store.lock().expect("state store poisoned");
         let snoozed = guard
             .snooze_until(group)
             .is_some_and(|until| until > std::time::SystemTime::now());
-        (snoozed, snoozed || is_active(guard.group_state(group)))
+        let sessions = guard.session_labels_in(group);
+        (snoozed, snoozed || is_active(guard.group_state(group)), sessions)
     };
 
     // 「打开项目目录」——目录取该组 winner 会话的 `cwd`。没有（或已经不是目录）就
@@ -216,6 +223,49 @@ pub fn show(app: &AppHandle, window: &WebviewWindow, group: &str, why: &[String]
         Some(PredefinedMenuItem::separator(app).map_err(menu_err)?)
     };
 
+    // 「移除此会话」：临时把一条会话从灯上拿掉，下次它上报会自己回来（见
+    // `Store::remove_session`）。这是用户明确要的能力 —— 常驻窗口上不放常驻按钮
+    // （几何约束），所以入口只在右键菜单里。
+    //
+    // 单会话组直接一项；多会话组给子菜单，按优先级列出每个会话，让人认出移除哪个。
+    // 会话 id 放在菜单项 id 的后缀里（见 `REMOVE_PREFIX`），不另存一份状态。
+    let remove_single = if sessions.len() == 1 {
+        Some(
+            MenuItem::with_id(
+                app,
+                format!("{REMOVE_PREFIX}{}", sessions[0].0),
+                t.menu_remove_session,
+                true,
+                None::<&str>,
+            )
+            .map_err(menu_err)?,
+        )
+    } else {
+        None
+    };
+    // 子菜单项必须活到 `show` 结束（和上面 `manual_items` 一样）—— `Submenu`
+    // 持有的是构造时那批引用，提前 drop 会悬空。
+    let remove_children_items = if sessions.len() > 1 {
+        sessions
+            .iter()
+            .map(|(id, label)| {
+                MenuItem::with_id(app, format!("{REMOVE_PREFIX}{id}"), label, true, None::<&str>)
+                    .map_err(menu_err)
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    } else {
+        Vec::new()
+    };
+    let remove_children_refs: Vec<&dyn IsMenuItem<tauri::Wry>> = remove_children_items
+        .iter()
+        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
+        .collect();
+    let remove_submenu = if sessions.len() > 1 {
+        Some(Submenu::with_items(app, t.menu_remove_session, true, &remove_children_refs).map_err(menu_err)?)
+    } else {
+        None
+    };
+
     // **按顺序 push，不用下标 insert。** 原来「全部归位」是 `items.insert(6, &reset)`
     // 硬插在「折叠」前面 —— 一旦在这个数组顶上加了任何东西（比如上面那两行解释），
     // 那个 6 就指向别的项了。顺序本来就是一件可以读出来的事，别用魔数表达。
@@ -235,6 +285,12 @@ pub fn show(app: &AppHandle, window: &WebviewWindow, group: &str, why: &[String]
     items.push(&hide);
     items.push(&mute);
     items.push(&clear);
+    if let Some(item) = &remove_single {
+        items.push(item);
+    }
+    if let Some(submenu) = &remove_submenu {
+        items.push(submenu);
+    }
     // 和通用菜单同一个判据（`has_group_lamps`）：只问「现在有没有组灯」，不问
     // 设置里写的是什么布局（超过 MAX_LAMPS 会回落单灯，那时设置仍是「每组分灯」
     // 却无灯可归）。id 用 `RESET` 而不是 `LAMP_RESET`，理由见那个常量的注释。
@@ -361,6 +417,7 @@ pub fn handle(app: &AppHandle, id: &str) -> bool {
         id,
         OPEN_DIR | RENAME | HIDE | MUTE | CLEAR | TOGGLE | SETTINGS | RESET | SNOOZE
     ) && manual_state_for(id).is_none()
+        && !id.starts_with(REMOVE_PREFIX)
     {
         // 托盘菜单那些 id（quit / toggle / …）也走这条路，不是我们的就放行
         return false;
@@ -399,6 +456,15 @@ pub fn handle(app: &AppHandle, id: &str) -> bool {
     // 手动设状态：用户点的是哪一盏，就设哪一组（见 `manual::set_group`）
     if let Some(state) = manual_state_for(id) {
         crate::manual::set_group(app, &group, state);
+        return true;
+    }
+
+    // 移除此会话：id 后缀就是完整会话 id。走和设置页 / HTTP DELETE 同一个
+    // `clear_session` —— 从内存表删掉，下次同 id 上报会自动回来。
+    if let Some(session) = id.strip_prefix(REMOVE_PREFIX) {
+        if !session.is_empty() {
+            crate::clear_session(app.clone(), session.to_string());
+        }
         return true;
     }
 

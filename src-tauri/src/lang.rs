@@ -135,6 +135,8 @@ pub struct NativeText {
     pub menu_mute: &'static str,
     pub menu_unmute: &'static str,
     pub menu_clear: &'static str,
+    /// 「移除此会话」：临时从灯上拿掉一条会话，下次它上报会自己回来。
+    pub menu_remove_session: &'static str,
     /// 「推迟 15 分钟」：牌上不再催，状态一点不改（见 `Store::snooze`）。
     /// 时长必须和 `SNOOZE_MS` 一致 —— 菜单是唯一能说明到底多久的地方。
     pub menu_snooze: &'static str,
@@ -307,6 +309,7 @@ static ZH: NativeText = NativeText {
     menu_mute: "静音该组",
     menu_unmute: "取消静音该组",
     menu_clear: "清除该组的状态",
+    menu_remove_session: "移除此会话（下次上报会回来）",
     menu_snooze: "推迟 15 分钟",
     menu_unsnooze: "取消推迟",
     menu_collapse: "折叠成灯",
@@ -357,6 +360,7 @@ static EN: NativeText = NativeText {
     menu_mute: "Mute this group",
     menu_unmute: "Unmute this group",
     menu_clear: "Clear this group's state",
+    menu_remove_session: "Remove this session (returns on next report)",
     menu_snooze: "Snooze for 15 min",
     menu_unsnooze: "Cancel snooze",
     menu_collapse: "Collapse to lights",
@@ -460,6 +464,7 @@ mod tests {
             en.menu_mute,
             en.menu_unmute,
             en.menu_clear,
+            en.menu_remove_session,
             en.menu_snooze,
             en.menu_unsnooze,
             en.menu_collapse,
