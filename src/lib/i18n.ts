@@ -1192,6 +1192,13 @@ export interface Messages {
   sessionCopyId: string;
   sessionCopied: string;
   sessionOpenDir: string;
+  /** 会话页行尾：把这条会话加入/移出「重要会话」白名单 */
+  sessionMarkImportant: string;
+  sessionUnmarkImportant: string;
+  persistentSessionsTitle: string;
+  persistentSessionsHint: string;
+  persistentSessionsCount: (n: number) => string;
+  persistentSessionsRemove: (id: string) => string;
   sessionClearAll: string;
   sessionClearAllConfirm: (n: number) => string;
   sessionClearAllDone: (n: number) => string;
@@ -2112,7 +2119,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     soundWithNotify: "通知带提示音",
     notifyPersistent: "重要告警常驻",
     notifyPersistentHint:
-      "等授权、需要注意、出错这几条会一直挂在屏幕上，直到你手动关掉；「已进入穿透模式」这类通告仍会自动消失。默认关。",
+      "等授权、需要注意、出错这几条会一直挂在屏幕上，直到你手动关掉；「已进入穿透模式」这类通告仍会自动消失。默认关。没指定重要会话时所有告警都常驻；想只留几条，去「会话」页点会话行尾的铃铛。",
     notifyPersistentMac:
       "macOS 不允许应用决定通知的停留方式：横幅会自动消失，只有你在系统设置里把 SignalHub 的通知样式改成「提醒」，它才会一直挂着到手动关闭。可以点下面的按钮直接过去改。",
     openNotificationSettings: "打开系统通知设置",
@@ -2595,6 +2602,13 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     sessionCopyId: "复制会话 ID",
     sessionCopied: "已复制",
     sessionOpenDir: "打开工作目录",
+    sessionMarkImportant: "设为重要会话（只让它的通知常驻）",
+    sessionUnmarkImportant: "取消重要会话",
+    persistentSessionsTitle: "重要会话",
+    persistentSessionsHint:
+      "没指定时所有告警都常驻；在这里移除任意一条后，就只剩名单里的会话常驻。离线的会话也能从这里移除。",
+    persistentSessionsCount: (n) => `${n} 条`,
+    persistentSessionsRemove: (id) => `移除重要会话 ${id}`,
     sessionClearAll: "清空全部会话",
     sessionClearAllConfirm: (n) => `确认清空 ${n} 个会话`,
     sessionClearAllDone: (n) => `已清空 ${n} 个会话`,
@@ -3463,7 +3477,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     soundWithNotify: "Sound with notification",
     notifyPersistent: "Keep important alerts on screen",
     notifyPersistentHint:
-      "Approval, attention and error alerts stay on screen until you dismiss them; notices like “pass-through is on” still disappear on their own. Off by default.",
+      "Approval, attention and error alerts stay on screen until you dismiss them; notices like “pass-through is on” still disappear on their own. Off by default. With no important sessions picked, every alert stays; to keep just a few, use the bell on a session row in the Sessions page.",
     notifyPersistentMac:
       "macOS does not let an app decide how long a notification stays: banners disappear on their own. Only if you set SignalHub's alert style to “Alert” in System Settings will it stay until dismissed. The button below takes you there.",
     openNotificationSettings: "Open notification settings",
@@ -3950,6 +3964,13 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     sessionCopyId: "Copy session ID",
     sessionCopied: "Copied",
     sessionOpenDir: "Open working directory",
+    sessionMarkImportant: "Mark as important (only its alerts stay on screen)",
+    sessionUnmarkImportant: "Remove from important sessions",
+    persistentSessionsTitle: "Important sessions",
+    persistentSessionsHint:
+      "With none picked, every alert stays; remove a session here and only those on the list stay. Offline sessions can be removed here too.",
+    persistentSessionsCount: (n) => `${n}`,
+    persistentSessionsRemove: (id) => `Remove important session ${id}`,
     sessionClearAll: "Clear all sessions",
     sessionClearAllConfirm: (n) => `Clear ${n} session${n === 1 ? "" : "s"}?`,
     sessionClearAllDone: (n) => `Cleared ${n} session${n === 1 ? "" : "s"}`,

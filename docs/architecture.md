@@ -2293,6 +2293,24 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **不新增隐藏名单**：`hidden_groups` 是组级、持久化、只影响渲染，且从不自动恢复，和「临时移除 + 新上报恢复」语义冲突。恢复判据是**任意合法状态的新上报**（`off` 是清除指令不算），和 `reporting_again_clears_stale` 的既有定义一致。移除不落盘，重启无痕。
 
+### 3.35.34 重要会话白名单：常驻从「全部」收窄到「指定几条」（issue #28）
+
+`notify_persistent` 原本是全局布尔：一打开，**所有**会话的告警都常驻，用户只想盯两三条时很烦。新增 `Settings::persistent_sessions: Vec<String>`（会话 id，复用 `normalize_groups` 去重排序），把常驻判据收窄：
+
+```
+常驻 = notify_persistent && 状态告警 && (名单为空 || 胜出会话 id 在名单里)
+```
+
+**空名单 = 维持旧行为（全部常驻）**，这点必须守住：升级时若突然让老用户的重要通知变成一闪而过，等于把「升级」变成「功能消失」。一旦在会话页点了任意一条会话行尾的铃铛，名单就收窄到这几条。
+
+`AlertTarget` 补 `session: Option<String>`，`target_for()` 从 `alerting_session()` 取胜出会话 id —— 必须在**发通知那一刻**记下来，和 cwd / group 同理：按钮回调时状态早变了，现算会指到别的会话。`show()` 多收一个 session 参数；`send_message` / `send_timer` 传 `None`，所以通告和定时器即使开关开着也永不常驻。
+
+**改动严格限制在常驻分流这一处**：不碰 `alerting_aggregate` / `Gate::observe` / `spawn_reminders` / `is_muted`。未列入名单的告警仍弹普通通知（不是「不提醒」），静音 / 勿扰 / 状态过滤 / 重复提醒链全部照旧。macOS 不编译 `show_persistent`，名单在那平台只是配置，开关说明继续显示系统设置入口。
+
+**UI 两处**：会话页行尾铃铛（已标记的那枚常亮，用 `hover` 底 + `fg` 字 + 500 字重，和左栏选中态同一套扁平语言）；会话页顶部白名单整览，允许移除**离线**会话的标记 —— 会话离线后行尾铃铛会消失，没有这个入口用户就取消不了一个已不在的会话。提醒页的开关说明同步点出这条路。
+
+**两处真值**：`config.rs::Settings::persistent_sessions` 与 `useSettings.ts::DEFAULTS.persistent_sessions`（往返测试已设成非默认值）；i18n 三处（类型 / zh / en）。新增测试钉住「空名单全常驻 / 有名单只认名单内 / 通告不常驻 / target_for 带 session id」。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置

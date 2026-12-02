@@ -1873,6 +1873,16 @@ pub struct Settings {
     ///
     /// 默认关：改的是通知的停留方式，不该在升级时突然改变所有人的观感。
     pub notify_persistent: bool,
+    /// 「重要会话」白名单：只有这些会话的告警才常驻（在 `notify_persistent` 打开时）。
+    ///
+    /// **空 = 维持旧行为（所有会话都常驻）**：升级时不能突然让老用户的重要通知
+    /// 全部变成一闪而过 —— 那是把「升级」变成「功能消失」。用户一旦在会话页
+    /// 勾了任意一个会话，列表就收窄到这几条。
+    ///
+    /// 键是完整会话 id（远程会话带 `m:<machine>:` 前缀，见 `remote::session_id`），
+    /// 和 `group_meta` 在 `group_by=session` 时的键同一形态。复用 `normalize_groups`
+    /// 去空白 / 去重 / 排序。
+    pub persistent_sessions: Vec<String>,
     /// 哪些状态变化时弹系统通知 —— `notify` 总开关之下的**一层过滤**。
     ///
     /// 默认就是加这个字段之前的行为（`DEFAULT_NOTIFY_STATES`），所以从旧版本
@@ -2462,6 +2472,7 @@ impl Default for Settings {
             quiet: true,
             notify: true,
             notify_persistent: false,
+            persistent_sessions: Vec::new(),
             notify_when: default_notify_when(),
             // 完成回执默认开：它只在灯角留一枚静态点，不弹通知、不闪、不计数
             finished_mark: true,
@@ -2616,6 +2627,7 @@ impl Settings {
         // 一次「我该不该显示 / 我该不该吵」），脏数据留在里面就每次都要重新规整。
         self.hidden_groups = normalize_groups(self.hidden_groups);
         self.muted_groups = normalize_groups(self.muted_groups);
+        self.persistent_sessions = normalize_groups(self.persistent_sessions);
         // 空白串等于「不转发」，归一成 None，免得每次转发都白试一次
         self.webhook_url = self
             .webhook_url
@@ -3351,6 +3363,8 @@ mod tests {
             notify: false,
             // 非默认（默认 false）：漏了这个字段的话往返测试看不出来
             notify_persistent: true,
+            // 非默认（默认空）：重要会话白名单同样要参与往返
+            persistent_sessions: vec!["s1".into(), "m:host:s2".into()],
             // 非默认（默认 0）：有界穿透的档位同样要参与往返
             pass_through_auto_off_min: 15,
             // 完成回执两项都设成非默认值：漏了字段的话往返测试看不出来

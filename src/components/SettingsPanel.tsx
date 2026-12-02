@@ -3037,6 +3037,38 @@ export function SettingsPanel({ snapshot }: Props) {
                   </div>
                   {full && (
                     <>
+                      {/* 重要会话：只让这几条的通知常驻（在「提醒 → 重要告警
+                          常驻」打开时）。空名单是升级兼容的「全部常驻」，一旦
+                          勾了任意一条就收窄到名单里的会话。按钮只在会话页出现，
+                          状态页保持紧凑。 */}
+                      <button
+                        type="button"
+                        className={
+                          settings.persistent_sessions.includes(session.id)
+                            ? "btn btn-tiny session-action is-important"
+                            : "btn btn-tiny session-action"
+                        }
+                        title={
+                          settings.persistent_sessions.includes(session.id)
+                            ? m.sessionUnmarkImportant
+                            : m.sessionMarkImportant
+                        }
+                        aria-label={
+                          settings.persistent_sessions.includes(session.id)
+                            ? m.sessionUnmarkImportant
+                            : m.sessionMarkImportant
+                        }
+                        aria-pressed={settings.persistent_sessions.includes(session.id)}
+                        onClick={() => {
+                          const current = settings.persistent_sessions;
+                          const next = current.includes(session.id)
+                            ? current.filter((id) => id !== session.id)
+                            : [...current, session.id];
+                          patch({ persistent_sessions: next });
+                        }}
+                      >
+                        <Icon name="bell" size={12} />
+                      </button>
                       <button
                         type="button"
                         className="btn btn-tiny session-action"
@@ -4387,6 +4419,40 @@ export function SettingsPanel({ snapshot }: Props) {
               </div>
               <p className="hint">{clearAllNotice || m.sessionClearAllHint}</p>
             </div>
+
+            {/* 重要会话白名单要能在这里整览和移除：被标记的会话离线后，行尾那枚
+                铃铛就跟着消失了，不给一个入口的话用户没法取消一个已经不在的会话。
+                空名单是升级兼容的「全部常驻」，这里如实说明。 */}
+            {settings.persistent_sessions.length > 0 && (
+              <div className="section">
+                <div className="row">
+                  <span>{m.persistentSessionsTitle}</span>
+                  <span className="meta">{m.persistentSessionsCount(settings.persistent_sessions.length)}</span>
+                </div>
+                <p className="hint">{m.persistentSessionsHint}</p>
+                <div className="chips chips-tight">
+                  {settings.persistent_sessions.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="chip"
+                      title={m.persistentSessionsRemove(id)}
+                      aria-label={m.persistentSessionsRemove(id)}
+                      onClick={() =>
+                        patch({
+                          persistent_sessions: settings.persistent_sessions.filter(
+                            (item) => item !== id,
+                          ),
+                        })
+                      }
+                    >
+                      <span className="mono">{id}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {renderSessionGroups(true)}
             {renderGroupDisplay()}

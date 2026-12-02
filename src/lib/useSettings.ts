@@ -415,6 +415,13 @@ export interface Settings {
    */
   notify_persistent: boolean;
   /**
+   * 重要会话白名单：`notify_persistent` 打开时，只有这些会话的告警常驻。
+   *
+   * **空数组 = 维持旧行为（所有会话都常驻）**，升级时不能让老用户的重要通知
+   * 突然变成一闪而过。会话页行尾的「设为重要」按钮往这里加 id。
+   */
+  persistent_sessions: string[];
+  /**
    * 哪些状态变化时弹系统通知 —— `notify` 总开关之下的一层过滤。
    *
    * **空数组 = 一条都不弹**，和 `hooks[].when` 的「空 = 不过滤」刻意不同：那里
@@ -646,6 +653,7 @@ export const DEFAULTS: Settings = {
   quiet: true,
   notify: true,
   notify_persistent: false,
+  persistent_sessions: [],
   // 和 Rust 的 `config::DEFAULT_NOTIFY_STATES` 必须一致：这里是「加这个开关之前
   // 的行为」，也是界面上 ↺ 要回到的那三个。
   notify_when: ["permission", "attention", "error"],

@@ -340,6 +340,9 @@ pub struct AlertTarget {
     pub cwd: Option<String>,
     /// 它所属的组。「静音该组」用它。
     pub group: String,
+    /// 决定这条通知的会话 id。「常驻白名单」用它 —— 一定要在发通知那一刻
+    /// 记下来（和 cwd/group 同理）：按钮回调时状态早变了，现算会指到别的会话。
+    pub session: Option<String>,
 }
 
 #[derive(Default)]
@@ -361,6 +364,7 @@ fn target_for(snapshot: &Snapshot, muted: &[String]) -> AlertTarget {
         Some((group, session)) => AlertTarget {
             cwd: session.cwd.clone(),
             group: group.to_string(),
+            session: Some(session.id.clone()),
         },
         // 没有会话时不该走到这里（没会话的聚合是 Offline，不是紧急状态），
         // 但真走到了就留一个空目标：按钮点下去什么也不做，比作用到别处强。
@@ -418,14 +422,16 @@ fn send_alert(
     let lang = crate::current_lang(app);
     let title = crate::lang::signal_label(lang, alerting_aggregate(snapshot, muted));
     // 记下这条通知说的是谁：按钮回调时状态可能已经变了，见 AlertTarget 的说明
-    app.state::<LastAlert>().set(target_for(snapshot, muted));
-    show(app, title, &body, sound, Some(ACTION_TYPE_ID));
+    let target = target_for(snapshot, muted);
+    let session = target.session.clone();
+    app.state::<LastAlert>().set(target);
+    show(app, title, &body, sound, Some(ACTION_TYPE_ID), session.as_deref());
 }
 
 /// 发一条自定义文案的通知。状态通知之外的通告用它（例如「已进入穿透模式」）。
 /// 这类通告**不是**告警，固定静音，也没有动作按钮。
 pub fn send_message(app: &tauri::AppHandle, title: &str, body: &str) {
-    show(app, title, body, false, None);
+    show(app, title, body, false, None, None);
 }
 
 /// 用户自己设的定时器到点（目前只有专注倒计时）。
@@ -434,16 +440,29 @@ pub fn send_message(app: &tauri::AppHandle, title: &str, body: &str) {
 /// 设的倒计时到点却悄无声息，等于没提醒。也不走告警那条路：那条要一个快照、会记
 /// 「这条通知说的是哪一组」、还带动作按钮，而定时器没有「哪一组」。
 pub fn send_timer(app: &tauri::AppHandle, title: &str, body: &str, sound: bool) {
-    show(app, title, body, sound, None);
+    show(app, title, body, sound, None, None);
 }
 
 /// 该不该把这条通知发成常驻的。**只有状态告警有这个待遇**。
 ///
-/// 抽成纯函数是为了钉住「通告和定时器不受影响」—— 用户开常驻是想盯着「需要
-/// 你处理」的那几条，不是让「已进入穿透模式」也钉在屏幕上。
+/// 抽成纯函数是为了钉住两件事：
+/// 1. 通告和定时器不受影响 —— 用户开常驻是想盯「需要你处理」的那几条，不是让
+///    「已进入穿透模式」也钉在屏幕上；
+/// 2. 白名单为空 = 维持旧行为（全部常驻）—— 升级不该让老用户的重要通知突然
+///    变成一闪而过。一旦勾了任意会话，列表就收窄到这几条。
+///
+/// **只决定「同一条通知怎么停留」**，不碰「要不要弹 / 弹谁 / 静音 / 提醒链」。
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn wants_persistent(action_type: Option<&str>, setting: bool) -> bool {
-    setting && action_type == Some(ACTION_TYPE_ID)
+fn wants_persistent(
+    action_type: Option<&str>,
+    setting: bool,
+    session: Option<&str>,
+    allowed: &[String],
+) -> bool {
+    setting
+        && action_type == Some(ACTION_TYPE_ID)
+        && (allowed.is_empty()
+            || session.is_some_and(|id| allowed.iter().any(|name| name == id)))
 }
 
 /// 通知的统一出口：标题 + 正文 + 可选的提示音和动作类型，再 show。
@@ -459,12 +478,24 @@ fn show(
     body: &str,
     sound: bool,
     action_type: Option<&str>,
+    session: Option<&str>,
 ) {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-    if wants_persistent(action_type, app.state::<crate::SharedSettings>().lock_or_recover().notify_persistent) {
-        show_persistent(app, title, body, sound);
-        return;
+    {
+        let settings = app.state::<crate::SharedSettings>().lock_or_recover();
+        if wants_persistent(
+            action_type,
+            settings.notify_persistent,
+            session,
+            &settings.persistent_sessions,
+        ) {
+            drop(settings);
+            show_persistent(app, title, body, sound);
+            return;
+        }
     }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+    let _ = session; // macOS 不走常驻分支，参数只是为了签名统一
 
     let mut builder = app.notification().builder().title(title).body(body);
     if let Some(name) = sound_name(sound) {
@@ -864,11 +895,11 @@ mod tests {
 
         assert_eq!(
             target_for(&snapshot, &[]),
-            AlertTarget { cwd: Some("/srv/work".into()), group: "work".into() }
+            AlertTarget { cwd: Some("/srv/work".into()), group: "work".into(), session: Some("a".into()) }
         );
         assert_eq!(
             target_for(&snapshot, &["work".into()]),
-            AlertTarget { cwd: Some("/srv/ci".into()), group: "ci".into() },
+            AlertTarget { cwd: Some("/srv/ci".into()), group: "ci".into(), session: Some("b".into()) },
             "静音掉最高的那一组后，目标要跟着落到剩下的那一路"
         );
     }
@@ -1338,6 +1369,7 @@ mod tests {
             AlertTarget {
                 cwd: Some("/Users/me/proj".into()),
                 group: DEFAULT_GROUP.into(),
+                session: Some("agent-1".into()),
             }
         );
     }
@@ -1384,10 +1416,47 @@ mod tests {
     /// 模式」那种消息钉在屏幕上。
     #[test]
     fn persistent_applies_only_to_status_alerts() {
-        assert!(!wants_persistent(Some(ACTION_TYPE_ID), false));
-        assert!(wants_persistent(Some(ACTION_TYPE_ID), true));
-        assert!(!wants_persistent(None, true));
-        assert!(!wants_persistent(Some("other.type"), true));
+        let none: &[String] = &[];
+        assert!(!wants_persistent(Some(ACTION_TYPE_ID), false, Some("s1"), none));
+        assert!(wants_persistent(Some(ACTION_TYPE_ID), true, Some("s1"), none));
+        assert!(!wants_persistent(None, true, Some("s1"), none));
+        assert!(!wants_persistent(Some("other.type"), true, Some("s1"), none));
+    }
+
+    /// 白名单收窄后，只有名单里的会话常驻；空名单维持旧行为（全部常驻）。
+    #[test]
+    fn persistent_whitelist_narrows_to_named_sessions() {
+        let allowed = vec!["s1".to_string(), "m:host:s2".to_string()];
+        // 空名单 = 升级兼容：任何会话都常驻
+        assert!(wants_persistent(Some(ACTION_TYPE_ID), true, Some("any"), &[]));
+        assert!(wants_persistent(Some(ACTION_TYPE_ID), true, None, &[]));
+        // 有名单后：在里面的常驻，不在里面的不常驻
+        assert!(wants_persistent(Some(ACTION_TYPE_ID), true, Some("s1"), &allowed));
+        assert!(wants_persistent(Some(ACTION_TYPE_ID), true, Some("m:host:s2"), &allowed));
+        assert!(!wants_persistent(Some(ACTION_TYPE_ID), true, Some("s3"), &allowed));
+        assert!(!wants_persistent(Some(ACTION_TYPE_ID), true, None, &allowed));
+        // 通告即使白名单里有对应 id 也不常驻（action_type 优先）
+        assert!(!wants_persistent(None, true, Some("s1"), &allowed));
+        // 名单只在开关打开时生效
+        assert!(!wants_persistent(Some(ACTION_TYPE_ID), false, Some("s1"), &allowed));
+    }
+
+    /// target_for 要把胜出会话的 id 记下来，按钮回调和常驻判据都靠它。
+    #[test]
+    fn target_for_carries_the_winning_session_id() {
+        let (s, t) = (crate::state::Store::default(), std::time::Instant::now());
+        // 用最小的 Report 造一条会话
+        let mut req = crate::state::Report::new(crate::state::Signal::Permission);
+        req.session = Some("the-session".into());
+        req.group = Some("g".into());
+        req.cwd = Some("/proj".into());
+        let ttl = crate::state::state_ttl(req.state, req.ttl_ms, &crate::config::Settings::default());
+        let mut s = s;
+        s.apply(t, req, ttl);
+        let snapshot = s.snapshot();
+        let target = target_for(&snapshot, &[]);
+        assert_eq!(target.session.as_deref(), Some("the-session"));
+        assert_eq!(target.group, "g");
     }
 
     #[test]

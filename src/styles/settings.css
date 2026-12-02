@@ -1590,6 +1590,17 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   pointer-events: auto;
 }
 
+/* 已标为「重要」的那枚常亮 —— 它表达的是一条会话的持久属性，不能只在悬停时
+   才看得到。选中态沿用设置面板的统一语言：浅灰底 + 正文字色 + 500 字重，
+   不加色条、不加高亮、不加图标描边（那些都被否掉过）。 */
+.session-action.is-important {
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--hover);
+  color: var(--fg);
+  font-weight: 500;
+}
+
 .session .message {
   overflow: hidden;
   color: var(--muted);
