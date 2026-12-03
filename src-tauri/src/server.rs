@@ -470,7 +470,7 @@ fn apply_hook(ctx: &Ctx, agent: &str, payload: &Value) -> Option<(String, String
                 message: hook_message(ctx, payload),
                 // HTTP 式接入**永远没有进程号**（它连命令行都没有），所以正是
                 // `in_tool_ttl_ms` 要照顾的那一半：工具一开始跑就给足停留时长，
-                // 免得一次超过 5 分钟的构建把灯转成「沉默」（issue #23）。
+                // 免得一次超过 3 分钟的构建把灯转成「沉默」（issue #23）。
                 ttl_ms: crate::hookmap::in_tool_ttl_ms(agent, payload),
                 pid: None,
                 machine: None,
@@ -1908,9 +1908,9 @@ mod tests {
 
     /// 没到期的记录要按**「原本那一刻起算」**补，而不是从现在重新起算。
     ///
-    /// 这条是重放的语义核心：一条四分钟前的 `working`（TTL 五分钟）补进来之后
-    /// 应该**只剩一分钟**，而不是又拿到完整五分钟 —— 后者会让一块本该消失的牌
-    /// 在灯上多待四分钟。
+    /// 这条是重放的语义核心：一条三分钟前的 `working`（TTL 三分钟）根本进不来，
+    /// 而一分钟前的那条应该**只剩两分钟**，不是又拿到完整三分钟 —— 后者会让一块
+    /// 本该消失的牌在灯上多待两分钟。
     #[test]
     fn a_replay_keeps_the_remaining_life_of_a_record() {
         let (ctx, _notifications, _settings, _bind, _receipts) = test_ctx();
@@ -1918,7 +1918,7 @@ mod tests {
         spool::append_at(
             &path,
             &spool::Spooled {
-                at_ms: spool::now_ms() - 4 * 60 * 1000,
+                at_ms: spool::now_ms() - 60 * 1000,
                 op: spool::SpoolOp::Report {
                     body: serde_json::json!({ "state": "working", "session": "a" }),
                 },
@@ -1930,10 +1930,10 @@ mod tests {
 
         let mut store = ctx.store.lock().unwrap();
         assert_eq!(store.snapshot().aggregate, Signal::Working);
-        // 这条记录是 4 分钟前写的，所以它的剩余寿命 = 默认 TTL - 4 分钟。
-        // 从默认值推而不是写死 90 秒：`working` 的默认从 300 秒放宽到 600 秒后，
-        // 90 秒早就不够了（那正是这条测试当初失败的原因）。
-        let remaining = Signal::Working.default_ttl() - Duration::from_secs(4 * 60);
+        // 这条记录是 1 分钟前写的，所以它的剩余寿命 = 默认 TTL - 1 分钟。
+        // 从默认值推而不是写死秒数：`working` 的默认值改过几次（300 → 600 → 180），
+        // 写死的数字每次都得跟着改，而它测的本来是「剩余寿命怎么算」。
+        let remaining = Signal::Working.default_ttl() - Duration::from_secs(60);
         assert!(!store.expire(Instant::now() + remaining - Duration::from_secs(5)));
         assert!(store.expire(Instant::now() + remaining + Duration::from_secs(5)));
     }

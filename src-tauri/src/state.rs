@@ -24,6 +24,26 @@ const STALE_GRACE: Duration = Duration::from_secs(30 * 60);
 /// 进程死没死由 [`Store::refresh_liveness`] 每一跳的探活决定。
 const LIVENESS_RECHECK: Duration = Duration::from_secs(60);
 
+/// 一帧上报的 TTL 到了这个长度，就当作**长任务帧**：工具正在跑，跑完之前不会
+/// 再有事件（`PreToolUse` 就是这件事的声明，见 `hookmap::in_tool_ttl_ms`）。
+///
+/// **探活续期只给长任务帧**。早先的规则是「进程活着就一直保持最后的状态」，
+/// 那在长构建上是对的，但代价被后来的一类现象暴露了：一次 API 请求超时 / 智能体
+/// 卡在重试里，进程还活着、却一个事件都不再发，灯于是**无限期**显示「执行中」——
+/// 用户在界面上看到的和真实发生的完全对不上，而设置里的「静默容忍」对它一点
+/// 作用都没有（探活根本不看 TTL）。现在普通的工作态到点就转 `stale`（「沉默」），
+/// 长任务靠这一帧自带的 30 分钟 TTL 续命 —— 两种情形终于分开了。
+pub const LONG_TASK_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// 长任务帧在自带 TTL 之外**最多还能续多久**。
+///
+/// 续期本身是为了盖住「工具跑得比 30 分钟还久」，但它不能是无限的：进程僵死
+/// （窗口还在、事件循环挂住）时 pid 照样「活着」，没有这条上限就会退回
+/// 「永远显示执行中」。一次构建/测试超过一小时已经不常见，60 分钟是
+/// 「足够宽容」和「别撒谎太久」之间的线：超过就转 `stale`，用户至少知道
+/// 这盏灯已经一小时没听到动静了。
+const RENEW_GRACE: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Signal {
@@ -160,24 +180,25 @@ impl Signal {
             // 于是「刚才那个任务完成了吗」这个问题反而答不上来。3 分钟足够看一眼，
             // 又不至于让一块绿牌赖着不走；想更久可以在「行为 → 静默超时」里调。
             Signal::Done => Duration::from_secs(180),
-            // 「推理中」和「执行中」的静默期要**给得很宽**。
+            // 「推理中」和「执行中」的静默期要**明显长于一次事件间隔**，但也不能
+            // 长到「卡住了还装作在干活」。
             //
             // 钩子挂在**事件**上（`UserPromptSubmit` → thinking、`PreToolUse` →
-            // working…），而模型思考、或者跑一个没有工具调用的长回复时，**一个
-            // 事件都不触发**。早先这两个分别是 60s / 90s，于是一次超过一分半的
-            // 思考就会让灯显示「沉默」，再过五分钟干脆变成「没有智能体上报」
-            // —— 智能体明明在干活，灯却当它没了。
+            // working…），所以「模型在思考 / 在写一段长回答」时确实一个事件都没有。
+            // 早先这两个是 60s / 90s，一次稍长的思考就闪成「沉默」；后来一口气
+            // 放宽到 600s，却又把另一头搞坏了：API 超时、智能体卡在重试里时进程
+            // 还活着，灯会一直亮着「执行中」（配合探活续期就是无限期）。
             //
-            // 放宽的代价是「崩溃的智能体」晚一点才被发现。但那时它是转成 `stale`
-            // （「沉默」）而不是消失，用户仍然看得到它 —— 这比「活着的智能体看着
-            // 像死了」轻得多。
-            // **`working` 从 300 秒放宽到 600 秒。** 5 分钟对一次长构建 / 一轮长
-            // 分析太短：`PreToolUse` 的 30 分钟只盖得住「工具正在跑」，而工具结束
-            // 之后那段长思考没有事件，5 分钟一到灯就报「沉默」—— 用户看到的是
-            // 「它明明还在干活」。10 分钟能盖住绝大多数单轮工作，又把「真崩了」
-            // 的发现延迟控制在可接受范围。
-            Signal::Thinking => Duration::from_secs(600),
-            Signal::Working => Duration::from_secs(600),
+            // 现在的分工：
+            // - **工具正在跑**（`PreToolUse` 那一帧）自带 30 分钟 TTL，并且允许
+            //   探活续期，长构建不会被误判 —— 见 [`LONG_TASK_TTL`]；
+            // - **其余工作态**按这张表到期转 `stale`（「沉默」）。3 分钟够盖住
+            //   一轮工具之后的思考与回答，又让「卡住了」在几分钟内就看得见。
+            //
+            // 用户想让某台机器更宽容，在「行为 → 静默超时」里调；那是真的生效了，
+            // 不再被探活绕过（见 [`Store::refresh_liveness`]）。
+            Signal::Thinking => Duration::from_secs(300),
+            Signal::Working => Duration::from_secs(180),
             Signal::Attention => Duration::from_secs(300),
             Signal::Permission => Duration::from_secs(600),
             Signal::Error => Duration::from_secs(300),
@@ -377,6 +398,12 @@ struct Session {
     /// 上报方进程号。**没有就用不上探活**，到期照旧转 `stale`。
     /// 见 [`Report::pid`] 与 [`Store::refresh_liveness`]。
     pid: Option<u32>,
+    /// 探活到期时**能不能续期**。只有长任务帧（TTL ≥ [`LONG_TASK_TTL`] 的工作态）
+    /// 为 true。见 [`Store::refresh_liveness`] 里那段「进程活着 ≠ 在干活」。
+    renew: bool,
+    /// 续期最多续到这里。长任务也可能僵死，`RENEW_GRACE` 之外一律不再续。
+    /// `renew` 为 false 时它等于 `expires_at`，无人读。
+    renew_until: Instant,
     /// 来自哪台远程机器（见 [`Report::machine`]）。`None` = 本机会话。
     machine: Option<String>,
 }
@@ -629,6 +656,22 @@ impl Store {
             _ => SystemTime::now(),
         };
         let expires_at = now + ttl;
+        // **这一帧到底是不是「长任务」**，只看上报方**显式**给的 TTL：`PreToolUse`
+        // 会给 30 分钟（见 `hookmap::in_tool_ttl_ms`），普通事件不带。
+        //
+        // 刻意不看算好的 `ttl`：那个还可能来自用户在「静默超时」里的设置。用户
+        // 把 `working` 调到 20 分钟，意思是「别太快说它沉默」，不是「进程活着就
+        // 永远别沉默」—— 拿设置去开续期会把这条修正整个绕过去。
+        //
+        // 也不沿用上一次：工具结束后的那一帧（`PostToolUse`）本来就该回到短 TTL，
+        // 它代表「工具跑完了，接下来是模型的事」；此时若再无限续期，就又回到
+        // 「卡住也显示执行中」那个老问题上了。
+        let renew = req
+            .ttl_ms
+            .map(Duration::from_millis)
+            .is_some_and(|explicit| explicit >= LONG_TASK_TTL)
+            && matches!(req.state, Signal::Thinking | Signal::Working);
+        let renew_until = expires_at + RENEW_GRACE;
 
         // 消息流只在**消息真的变了**时记一笔。一轮工具调用里同一条说明会被反复
         // 上报（每次 PreToolUse 都带同一个 message），每次都记就成了噪音。
@@ -675,6 +718,8 @@ impl Store {
                 expires_at,
                 since,
                 pid,
+                renew,
+                renew_until,
                 machine,
             },
         );
@@ -888,12 +933,14 @@ impl Store {
     ///
     /// 1. **进程没了就立刻删。** 不等 TTL：智能体被 `kill -9` 时不会再发
     ///    `SessionEnd`，而灯上还要错 5–10 分钟（再沉默 30 分钟）才消失。
-    /// 2. **进程还在、但 TTL 到了 → 保持最后的状态，只续期。** 长任务（一次跑
-    ///    20 分钟的构建、一段十分钟的推理）在这期间**一个事件都不会触发**；
-    ///    如果因为「多久没说话」就把 `working` 降成 `idle`，灯会在任务还在跑的时候
-    ///    自己安静下去 —— 用户看到的是「跑了几分钟就沉默了」。一轮工作什么时候
-    ///    结束，由智能体自己的结束事件（`Stop` / `agent_end` /
-    ///    `execution.succeeded` …）说了算，不由「沉默时长」说了算。
+    /// 2. **进程还在、且这一帧是长任务 → 续期。** 一次跑 20 分钟的构建在这期间
+    ///    **一个事件都不会触发**；它自带的 30 分钟 TTL 到期后由这里续上。
+    ///
+    /// ⚠️ **进程活着不等于在干活** —— 这是后来才纠正的一条。早先这里对
+    /// `working` / `thinking` 一律续期，于是 API 超时、卡在重试、界面停在那儿
+    /// 不动的会话会**永远**显示「执行中」：探活绕过了 TTL，用户连「静默超时」
+    /// 都调不动它。现在只有长任务帧能续（见 [`LONG_TASK_TTL`]），其余工作态
+    /// 到点老实转 `stale` —— 灯宁可说「它没动静了」，也不要假装还在跑。
     ///
     /// `permission` / `attention` / `error` 是「有人在等」，进程活着**不能**说明
     /// 那件事已经过去了，照旧走沉默那条路（TTL → stale → 宽限期后删除）。
@@ -913,13 +960,18 @@ impl Store {
             if now < session.expires_at || session.state == Signal::Done {
                 continue;
             }
-            // 在这里续期的三档都是「进程活着就还可能继续」的：working / thinking
-            // 的长任务、以及本来就在等指令的 idle。状态本身不动，所以下面不改
-            // 字段，返回的「有没有可见变化」也不会因为它们而变 true。
-            if matches!(
-                session.state,
-                Signal::Thinking | Signal::Working | Signal::Idle
-            ) {
+            // 三档可续期：
+            // - `idle`：「待命」本来就不产生事件，进程活着它就还是待命；
+            // - `thinking` / `working`：**只有长任务帧**，且不超过 `renew_until`
+            //   —— 见上面那段警告与 `RENEW_GRACE`。
+            let extendable = match session.state {
+                Signal::Idle => true,
+                Signal::Thinking | Signal::Working => {
+                    session.renew && now < session.renew_until
+                }
+                _ => false,
+            };
+            if extendable {
                 to_extend.push(id.clone());
             }
         }
@@ -1815,6 +1867,27 @@ mod tests {
         s.apply(t, req, ttl)
     }
 
+    /// 带进程号 + 显式 TTL 的上报。**长任务帧用它**（`PreToolUse` 一帧自带
+    /// 30 分钟，见 `hookmap::in_tool_ttl_ms`）。
+    ///
+    /// `ttl_ms` 也要一起写上：`renew` 只认**显式**声明，光把算好的 TTL 传进来
+    /// 不够 —— 那和「用户在设置里调大了静默容忍」长得一模一样。
+    #[cfg(unix)]
+    fn rep_pid_ttl(
+        s: &mut Store,
+        t: Instant,
+        session: &str,
+        state: Signal,
+        pid: u32,
+        ttl: Duration,
+    ) -> bool {
+        let mut req = Report::new(state);
+        req.session = Some(session.to_string());
+        req.pid = Some(pid);
+        req.ttl_ms = Some(ttl.as_millis() as u64);
+        s.apply(t, req, ttl)
+    }
+
     /// 0 不是进程号（`kill(0, …)` 指的是当前进程组），入库时就该丢掉 ——
     /// 否则下一拍探活会把它当成「进程没了」，会话凭空消失。
     #[test]
@@ -1828,29 +1901,32 @@ mod tests {
         assert!(s.sessions.values().all(|session| session.pid.is_none()));
     }
 
-    /// 进程还活着、只是没上报 → **保持 last state**，不是「空闲」，更不是「沉默」。
-    ///
-    /// 这条是长任务的关键：一次 20 分钟的构建 / 十分钟的推理期间一个 hook 事件
-    /// 都没有；若按「沉默多久」把它降成 idle，灯会在任务还在跑的时候自己暗下去。
-    /// 结束与否由智能体自己的结束事件决定（`Stop` → done、`agent_end` → done …）。
+    /// **长任务帧**（工具正在跑，自带 30 分钟 TTL）可以由探活续期：
+    /// 一次 20 分钟的构建期间一个事件都没有，灯不该自己暗下去。
     #[test]
     #[cfg(unix)]
-    fn a_live_process_keeps_working_through_a_long_task() {
+    fn a_long_task_frame_is_kept_alive_by_the_process() {
         let (mut s, t) = (Store::default(), Instant::now());
-        let mut req = Report::new(Signal::Working);
-        req.session = Some("a".into());
-        req.pid = Some(42);
-        req.message = Some("npm test".into());
-        let ttl = ttl_of(req.state, req.ttl_ms);
-        s.apply(t, req, ttl);
+        let long = crate::hookmap::IN_TOOL_TTL_MS;
+        rep_pid_ttl(
+            &mut s,
+            t,
+            "a",
+            Signal::Working,
+            42,
+            Duration::from_millis(long),
+        );
+        assert!(
+            s.sessions.values().all(|session| session.renew),
+            "30 分钟的 TTL 该被认成长任务"
+        );
 
-        let expired = t + Signal::Working.default_ttl();
+        let expired = t + Duration::from_millis(long);
         // 状态没变 → 不该白白推一帧
         assert!(!s.refresh_liveness(expired, &|pid| pid == 42));
 
         let view = &sessions(&s.snapshot())[0];
-        assert_eq!(view.state, Signal::Working, "长任务不能被降成空闲");
-        assert_eq!(view.message.as_deref(), Some("npm test"), "上一句在跑的东西还成立");
+        assert_eq!(view.state, Signal::Working, "长任务不能被降成沉默");
         assert_eq!(s.aggregate(), Signal::Working);
         assert!(!s.expire(expired), "刚续过期，expire 不该再动它");
 
@@ -1864,17 +1940,94 @@ mod tests {
         assert_eq!(s.aggregate(), Signal::Offline);
     }
 
-    /// 长思考同理：十分钟不出事件也不能降成空闲。
+    /// 长任务也不是无限续期：僵死的进程（窗口还在、事件循环挂住）最多多撑一个
+    /// `RENEW_GRACE`，之后照样转沉默 —— 否则「长任务」会把老问题原样带回来。
     #[test]
     #[cfg(unix)]
-    fn a_live_process_keeps_thinking_through_a_long_reasoning_turn() {
+    fn a_long_task_stops_renewing_after_the_grace() {
         let (mut s, t) = (Store::default(), Instant::now());
-        rep_pid(&mut s, t, "a", Signal::Thinking, 42);
+        let long = Duration::from_millis(crate::hookmap::IN_TOOL_TTL_MS);
+        rep_pid_ttl(&mut s, t, "a", Signal::Working, 42, long);
 
-        let expired = t + Signal::Thinking.default_ttl();
+        // 正常续期一次
+        assert!(!s.refresh_liveness(t + long, &|_| true));
+
+        // 超过 renew_until（自带 TTL + RENEW_GRACE）之后不再续
+        let beyond = t + long + RENEW_GRACE + Duration::from_secs(1);
+        assert!(!s.refresh_liveness(beyond, &|_| true));
+        assert!(s.expire(beyond));
+        assert_eq!(s.aggregate(), Signal::Stale, "僵死的长任务也要说出真相");
+    }
+
+    /// **普通工作态不再被「进程还活着」无限续命。**
+    ///
+    /// 这是这次修正的核心：API 超时 / 卡在重试里的会话，进程确实还在，但它已经
+    /// 不再发事件了 —— 灯必须到点说「它没动静了」，而不是永远显示「执行中」。
+    /// 牌不删（还有宽限期给人看见），只是不再是绿的。
+    #[test]
+    #[cfg(unix)]
+    fn a_quiet_working_session_goes_stale_even_when_the_process_lives() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        rep_pid(&mut s, t, "a", Signal::Working, 42);
+        assert!(
+            s.sessions.values().all(|session| !session.renew),
+            "普通 working 帧不该带续期权"
+        );
+
+        let expired = t + Signal::Working.default_ttl();
+        assert!(!s.refresh_liveness(expired, &|_| true), "它没续期，也就没有变化");
+        assert!(s.expire(expired), "到期该转成沉默");
+        assert_eq!(s.aggregate(), Signal::Stale, "进程活着也要诚实地说它没动静了");
+
+        let views = sessions(&s.snapshot());
+        assert_eq!(views.len(), 1, "沉默的牌要留着，不是凭空消失");
+        assert_eq!(views[0].state, Signal::Stale);
+
+        // 沉默之后又来事件 → 立刻回到真实状态
+        rep_pid(&mut s, expired + Duration::from_secs(1), "a", Signal::Working, 42);
+        assert_eq!(s.aggregate(), Signal::Working);
+    }
+
+    /// 用户把「干活时的静默容忍」调到 20 分钟，只是把**沉默**推迟，不该顺手打开
+    /// 探活续期 —— 否则设置越长，灯越可能在卡住时永远亮着。
+    #[test]
+    #[cfg(unix)]
+    fn a_generous_user_ttl_does_not_turn_on_renewal() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        let mut req = Report::new(Signal::Working);
+        req.session = Some("a".into());
+        req.pid = Some(42);
+        let ttl = Duration::from_secs(20 * 60);
+        // 只有算好的 ttl，没有显式 `ttl_ms` —— 这就是「设置里调大了」的形状。
+        s.apply(t, req, ttl);
+        assert!(s.sessions.values().all(|session| !session.renew));
+
+        let expired = t + ttl;
+        assert!(!s.refresh_liveness(expired, &|_| true));
+        assert!(s.expire(expired));
+        assert_eq!(s.aggregate(), Signal::Stale);
+    }
+
+    /// 思考同理：长推理帧可以续期，普通 `thinking` 到期就是沉默。
+    #[test]
+    #[cfg(unix)]
+    fn a_long_reasoning_frame_is_extended_but_a_quiet_one_is_not() {
+        let (mut s, t) = (Store::default(), Instant::now());
+        let long = Duration::from_millis(crate::hookmap::IN_TOOL_TTL_MS);
+        rep_pid_ttl(&mut s, t, "a", Signal::Thinking, 42, long);
+
+        let expired = t + long;
         assert!(!s.refresh_liveness(expired, &|pid| pid == 42));
-        assert_eq!(s.aggregate(), Signal::Thinking);
         assert!(!s.expire(expired));
+        assert_eq!(s.aggregate(), Signal::Thinking);
+
+        // 同一会话的下一帧回到普通 TTL（工具结束 / 回答开始）→ 续期权收回
+        let later = expired + Duration::from_secs(1);
+        rep_pid(&mut s, later, "a", Signal::Thinking, 42);
+        let gone = later + Signal::Thinking.default_ttl();
+        assert!(!s.refresh_liveness(gone, &|_| true));
+        assert!(s.expire(gone));
+        assert_eq!(s.aggregate(), Signal::Stale);
     }
 
     /// 进程没了就立刻收掉，不用等 TTL —— 被 `kill -9` 的智能体不会再发
@@ -2096,7 +2249,7 @@ mod tests {
     fn a_live_idle_session_outranks_a_stale_one() {
         let (mut s, t) = (Store::default(), Instant::now());
         rep(&mut s, t, "silent", Signal::Working);
-        // idle 晚 10 秒才开始：`working` 和 `idle` 的内置 TTL 现在都是 600 秒，
+        // idle 晚 10 秒才开始：`idle` 的 TTL 是 600 秒、`working` 是 180 秒，
         // 同时开始的话会在同一刻一起过期，测不出「活着的那一路优先」。
         rep(&mut s, t + Duration::from_secs(10), "alive", Signal::Idle);
 
@@ -2158,18 +2311,18 @@ mod tests {
         assert!(serde_json::from_str::<Report>(r#"{"state":"offline"}"#).is_err());
     }
 
-    /// 每个状态都要有 TTL，而且**「忙碌」那两个必须给得足够宽**。
+    /// 每个状态都要有 TTL；「忙碌」那两个要**够长，但不能替不说话的会话编故事**。
     ///
-    /// 这是一条回归测试，起因是一个真实的体验问题：用户看到「智能体正在思考，
-    /// 灯却说没有智能体上报」。根因是钩子挂在**事件**上（`UserPromptSubmit` →
-    /// thinking、`PreToolUse` → working），而模型思考、或跑一个没有工具调用的长
-    /// 回复时**一个事件都不触发** —— 原先这两个是 60s / 90s，一次稍长的思考就让
-    /// 它转沉默、再过五分钟彻底消失。
+    /// 这条测试被改过两次，两次都是因为灯在说谎：
+    /// - 最早 busy 是 60s / 90s，一次稍长的思考就转沉默，用户以为智能体没了；
+    /// - 后来一口气放宽到 600s，并让探活「活着就续期」，反方向坏了：API 超时 /
+    ///   卡在重试里的会话进程确实活着，灯于是永远显示「执行中」。
     ///
-    /// 所以钉的是「不少于 5 分钟」，和早先那条「不超过 2 分钟」的方向**整个反了**
-    /// —— 把旧的那条留在原地，正是这个 bug 能活到今天的原因。
+    /// 现在钉的是**两端**：不短于 2 分钟（一轮工具之后的思考与回答至少这么长），
+    /// 不长于 5 分钟（再长就是在假装它还醒着）。长工具不靠调大这个值 —— 它由
+    /// `PreToolUse` 自带的 30 分钟帧（`hookmap::IN_TOOL_TTL_MS`）单独兜。
     #[test]
-    fn every_state_has_a_ttl_and_the_busy_ones_are_generous() {
+    fn every_state_has_a_ttl_and_the_busy_ones_are_honest() {
         for state in [
             Signal::Offline,
             Signal::Off,
@@ -2186,10 +2339,23 @@ mod tests {
         }
         for busy in [Signal::Thinking, Signal::Working] {
             assert!(
-                busy.default_ttl() >= Duration::from_secs(5 * 60),
-                "{busy:?} 的静默期太短：钩子是按事件触发的，长任务期间一个都没有"
+                busy.default_ttl() >= Duration::from_secs(2 * 60),
+                "{busy:?} 的静默期太短：钩子是按事件触发的，一轮回答至少这么长"
+            );
+            assert!(
+                busy.default_ttl() <= Duration::from_secs(5 * 60),
+                "{busy:?} 的静默期太长：卡住的会话会长时间装成在干活"
             );
         }
+        // 长任务帧必须明显长于默认值，否则「工具在跑」那条规则等于不存在。
+        assert!(
+            Duration::from_millis(crate::hookmap::IN_TOOL_TTL_MS) > Signal::Working.default_ttl(),
+            "长任务帧的 TTL 必须盖过默认值"
+        );
+        assert!(
+            LONG_TASK_TTL < Duration::from_millis(crate::hookmap::IN_TOOL_TTL_MS),
+            "门槛要低于真正的长任务 TTL，否则它认不出来"
+        );
     }
 
     /// 沉默之后**要留得住**：`stale` 是「它不说话了」，不该那么快升级成「它不存在」。

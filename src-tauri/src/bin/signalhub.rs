@@ -1242,20 +1242,25 @@ fn hook_body(
     apply_flag_extras(&mut body, flags);
     // 进程号由调用方读好传进来（而不是在这里读环境变量）：这个函数要能单测，
     // 而进程级的环境变量在并行测试里改不得。
-    match pid {
-        Some(pid) => body["pid"] = json!(pid),
-        // **没有进程号时，唯一能说明「它还在跑」的就是这条事件本身**（issue #23）：
-        // `PreToolUse` 一到就代表「有个工具开始跑了，它跑完之前不会有别的事件」，
-        // 而 `PostToolUse` 要等工具结束才来。一次超过 5 分钟的构建 / 测试期间
-        // 一个事件都没有，默认 TTL 会把灯转成「沉默」—— 哪怕进程正满负荷跑。
-        //
-        // 有进程号的会话**不走这条**：探活在 TTL 到期时续期、进程没了就立刻收，
-        // 那比任何猜测都准，也不需要把「崩了」的绿牌多留半小时。
-        None => {
-            if let Some(ms) = in_tool_ttl_ms(family, payload) {
-                body["ttl_ms"] = json!(ms);
-            }
-        }
+    if let Some(pid) = pid {
+        body["pid"] = json!(pid);
+    }
+    // **长任务帧的 TTL 和进程号是两件事，必须同时带上。**
+    //
+    // 进程号只回答「它还在不在」，回答不了「它是不是还在干活」—— 一次 API 超时、
+    // 卡在重试里的会话，进程活得好好的，但已经不会再有事件了。早先这里把两者
+    // 当成互斥的（有 pid 就不带 TTL），于是有 pid 的会话永远走「探活续期」，
+    // TTL 形同虚设，灯可以无限期显示「执行中」（见 `state::LONG_TASK_TTL`）。
+    //
+    // `PreToolUse` 一到就代表「有个工具开始跑了，它跑完之前不会有别的事件」，
+    // 这个判据对命令式和 HTTP 式两种接入都成立。服务端拿这个长度把这一帧标成
+    // 「可续期的长任务」，普通事件仍然按默认 TTL 到期转「沉默」。
+    //
+    // `--ttl` 显式写在命令行上时优先：用户在试自己的上报节奏，不该被这里盖掉。
+    if body.get("ttl_ms").is_none()
+        && let Some(ms) = in_tool_ttl_ms(family, payload)
+    {
+        body["ttl_ms"] = json!(ms);
     }
     body
 }
@@ -2165,10 +2170,10 @@ mod tests {
         assert!(body.get("message").is_none(), "{body}");
     }
 
-    /// 没有进程号时，「工具开始」那一帧要自带一段够长的停留时长（issue #23）；
-    /// 有进程号时不带 —— 探活比猜测准。
+    /// 「工具开始」那一帧要自带一段够长的停留时长（issue #23）——**有没有进程号
+    /// 都一样**：进程号只说明「它还在」，说明不了「工具还在跑」。
     #[test]
-    fn a_tool_start_without_a_pid_carries_a_long_ttl() {
+    fn a_tool_start_always_carries_a_long_ttl_and_a_pid_when_known() {
         let payload = json!({
             "hook_event_name": "PreToolUse",
             "session_id": "s-1",
@@ -2181,14 +2186,15 @@ mod tests {
         assert_eq!(
             body["ttl_ms"],
             json!(hookmap::IN_TOOL_TTL_MS),
-            "没有进程号时，长工具调用不该在 5 分钟后转成沉默"
+            "没有进程号时，长工具调用不该在几分钟后转成沉默"
         );
         // 服务端得认得这个键（没有 `deny_unknown_fields`，拼错就是静默丢掉）
         let report: state::Report =
             serde_json::from_value(body).expect("服务端应能解析 hook 构造的请求体");
         assert_eq!(report.ttl_ms, Some(hookmap::IN_TOOL_TTL_MS));
 
-        // 有进程号：不带 ttl_ms，走探活那条路
+        // 有进程号：**TTL 和 pid 一起带上**。进程号管「人还在不在」，
+        // TTL 管「这一帧是不是长任务」，缺一个都会让另一种情形失真。
         let body = hook_body(
             &cli_text::ZH,
             "working",
@@ -2198,12 +2204,30 @@ mod tests {
             &flags,
             Some(4242),
         );
-        assert!(body.get("ttl_ms").is_none(), "{body}");
+        assert_eq!(body["pid"], json!(4242));
+        assert_eq!(
+            body["ttl_ms"],
+            json!(hookmap::IN_TOOL_TTL_MS),
+            "有 pid 时也不能省掉长任务标记"
+        );
 
-        // 不是「工具开始」的事件：也不带
+        // 不是「工具开始」的事件：不带
         let stop = json!({"hook_event_name": "Stop", "session_id": "s-1"});
-        let body = hook_body(&cli_text::ZH, "done", "s-1", ("codex", "codex"), &stop, &flags, None);
+        let body = hook_body(&cli_text::ZH, "done", "s-1", ("codex", "codex"), &stop, &flags, Some(4242));
         assert!(body.get("ttl_ms").is_none(), "{body}");
+    }
+
+    /// 命令行上手写的 `--ttl` 优先于长任务那一档：用户可能在试自己的节奏。
+    #[test]
+    fn an_explicit_ttl_beats_the_in_tool_window() {
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "s-1",
+            "tool_name": "Bash",
+        });
+        let (flags, _) = parse(&["--ttl", "45s"]).unwrap();
+        let body = hook_body(&cli_text::ZH, "working", "s-1", ("codex", "codex"), &payload, &flags, Some(4242));
+        assert_eq!(body["ttl_ms"], json!(45_000), "{body}");
     }
 
     /// 会话标题从 `transcript_path` 指向的 jsonl 里读，用户改过的压过 AI 起的；

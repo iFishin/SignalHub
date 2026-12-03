@@ -3985,7 +3985,7 @@ mod tests {
         let defaults = state_ttl_defaults();
         assert_eq!(defaults.len(), Signal::ALL_NAMES.len(), "每个状态都要有一档");
         // 从 `default_ttl()` 推，不写死毫秒数 —— 这两个默认值正是会被产品调优
-        // 改来改去的东西（`done` 30s → 180s、`working` 300s → 600s）。
+        // 改来改去的东西（`done` 30s → 180s、`working` 600s → 180s）。
         assert_eq!(
             defaults["working"],
             Signal::Working.default_ttl().as_millis() as u64

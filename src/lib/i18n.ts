@@ -1633,8 +1633,8 @@ export const MESSAGES: Record<Lang, Messages> = {
         body: "出错是频闪（快而硬），等授权是平滑闪。授权在等你点允许，出错在等你去看一眼日志。长时间没有新消息，两者都会转灰：出错 5 分钟，授权 10 分钟。",
       },
       stale: {
-        title: "半小时没消息，它就转灰",
-        body: "灰不是「空闲」—— 空闲是它还在、只是没在干活；静默是我们已经不知道它还在不在。再没人管，半小时后这块牌会被彻底移除。",
+        title: "静默到上限，它就转灰",
+        body: "灰不是「空闲」—— 空闲是它还在、只是没在干活；静默是我们已经不知道它还在不在。干活 3 分钟、思考 5 分钟没有新消息就会走到这一步（工具正在跑时自动延长，不会被误判）。再没人管，半小时后这块牌会被彻底移除。",
       },
       staleRing: {
         title: "换成圆环，弧长就是剩余时间",
@@ -2094,7 +2094,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       "这个状态静默多久算过期。没有「永不过期」—— 不会自己熄灭的灯等于一条永远不撤的告警。改动只在下一次上报时生效，不会追溯已经亮着的牌。",
     silenceTimeouts: "静默超时",
     silenceTimeoutsHint:
-      "智能体不出声之后，这块牌还会在灯上待多久。调大它，「还在干活」就不容易被误判成「沉默」；代价是真正崩掉的智能体晚一点被发现。改动只在下一次上报时生效。",
+      "智能体不出声之后，多久算「沉默」。干活 3 分钟、思考 5 分钟 —— 工具正在跑时自动延长到 30 分钟，长构建不会被误判；其余情况到点就转灰，而不是继续显示「执行中」。调大它会让卡住的会话晚一点被发现。改动只在下一次上报时生效。",
     silenceTimeoutsMore:
       "其余状态（空闲 / 需要关注 / 需要授权 / 出错）在「外观 → 逐个状态覆盖」里单独调。",
     finishedMark: "完成回执小点",
@@ -2990,8 +2990,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
         body: "An error blinks hard and fast; a pending approval blinks smoothly. The approval waits for you to allow it, the error waits for you to read the log. After a while with no new messages both turn grey: five minutes for an error, ten for an approval.",
       },
       stale: {
-        title: "Half an hour without news and it turns grey",
-        body: "Grey is not idle — idle means it is there and not working; silent means we no longer know whether it is there at all. Left alone for another half hour, the card is dropped for good.",
+        title: "Quiet past its limit and it turns grey",
+        body: "Grey is not idle — idle means it is there and not working; silent means we no longer know whether it is there at all. Three minutes without news while working, five while thinking, gets you here (a running tool extends that automatically, so it is not mistaken for silence). Left alone for another half hour, the card is dropped for good.",
       },
       staleRing: {
         title: "Switch to a ring and the arc is the time left",
@@ -3456,7 +3456,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       "How long this state survives silence. There is no “never expire” — a light that never goes out is an alert nobody can withdraw. A change applies from the next report; it is not retroactive.",
     silenceTimeouts: "Silence timeouts",
     silenceTimeoutsHint:
-      "How long a sign stays on the lamp after the agent goes quiet. Raise it and a long task is less likely to be mistaken for silence; the cost is that a genuinely crashed agent is noticed later. Changes apply from the next report.",
+      "How long without a signal before a session counts as quiet. Three minutes while working, five while thinking — a tool that is actually running extends this to thirty automatically, so a long build is not mistaken for silence. Anything else turns grey at the limit instead of pretending to still be working. Raise it and a stuck session is noticed later. Changes apply from the next report.",
     silenceTimeoutsMore:
       "The other states (idle / attention / permission / error) are set individually under Look → Per-state overrides.",
     finishedMark: "Finished-session mark",
