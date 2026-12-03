@@ -523,6 +523,14 @@ interface Endpoint {
   bound_lan: boolean | null;
   /** 本机在局域网里的地址。取不到就是 null（完全离线 / 只有回环）。 */
   lan_ip: string | null;
+  /**
+   * 这台机器上该用哪个程序调 CLI。
+   *
+   * **打包版给的是绝对路径**（CLI 在 app 旁边、不在 PATH 上），PATH 里有 `signalhub`
+   * 时才是裸名。接入提示词照着它写命令 —— 写死裸名会让免安装版用户被引导去改
+   * 环境变量，而那条路本来不该走（见 `lib/onboardingPrompt.ts` 的 `cliFacts`）。
+   */
+  cli: string | null;
 }
 
 interface Props {
@@ -2848,6 +2856,9 @@ export function SettingsPanel({ snapshot }: Props) {
         agentsFile: custom?.path ?? null,
         dataDir: endpoint?.dir ?? null,
         port: endpoint?.port ?? null,
+        // 实际程序路径也一起来自 IPC —— 免安装版写死 `signalhub` 会指向一个
+        // 不存在于 PATH 的名字，提示词里每条命令都会跑不起来。
+        cli: endpoint?.cli ?? null,
       }),
     );
   };

@@ -9,6 +9,7 @@ const base: OnboardingContext = {
   agentsFile: "/Users/me/.signalhub/agents.json",
   dataDir: "/Users/me/.signalhub",
   port: 8787,
+  cli: "signalhub",
 };
 
 describe("buildOnboardingPrompt", () => {
@@ -75,6 +76,7 @@ describe("buildOnboardingPrompt", () => {
       agentsFile: null,
       dataDir: null,
       port: null,
+      cli: null,
     };
     for (const lang of ["zh", "en"] as const) {
       const text = buildOnboardingPrompt({ ...empty, lang });
@@ -124,5 +126,37 @@ describe("buildOnboardingPrompt", () => {
     expect(text).toContain("/Users/me/.signalhub/token");
     expect(text).not.toMatch(/Bearer [A-Za-z0-9_-]{8,}/);
     expect(text).not.toContain("?t=");
+  });
+
+  /**
+   * 打包版（Windows 免安装版是典型）里 CLI 就在 app 旁边，**从来不在 PATH 上**。
+   * 提示词必须照着那个真实路径写命令 —— 写裸名会让 agent 在第 0 步就停下来要求
+   * 用户「把 CLI 加进 PATH」，而那条路本来不该走：解压目录一挪就失效。
+   *
+   * 这条是用户报上来的：拿着复制的提示词去接，对方的 agent 找不到 `signalhub`。
+   */
+  it("打包版按本机 CLI 的绝对路径写命令，而不是让用户去加 PATH", () => {
+    // 故意带反斜杠和空格：Windows 解压到「新建文件夹 (2)」是常态
+    const portable = "C:\\Users\\me\\Downloads\\SignalHub (2)\\signalhub.exe";
+    for (const lang of ["zh", "en"] as const) {
+      const text = buildOnboardingPrompt({ ...base, lang, cli: portable });
+      // 带空格的路径必须引起来，否则 shell 会把它拆成两个参数
+      expect(text).toContain(`"${portable}" install hooks`);
+      expect(text).toContain(`"${portable}" add-agent`);
+      expect(text).toContain(`"${portable}" diagnose`);
+      expect(text).toContain(`"${portable}" run --agent`);
+      // 第 0 步不该再去查 PATH，更不该把「加进 PATH」当成必做步骤
+      expect(text).not.toContain("command -v signalhub");
+      expect(text).not.toContain("Get-Command signalhub");
+      expect(text).toContain(lang === "zh" ? "不要去改环境变量" : "Do not change PATH");
+      // PowerShell 执行带引号的路径要加调用符，否则「照着做跑不起来」
+      expect(text).toContain('& "');
+    }
+  });
+
+  it("拿不到 CLI 路径时退回裸名，让 agent 自己找而不是凭空造一条", () => {
+    const text = buildOnboardingPrompt({ ...base, cli: null });
+    expect(text).toContain("signalhub install hooks");
+    expect(text).toContain("command -v signalhub");
   });
 });

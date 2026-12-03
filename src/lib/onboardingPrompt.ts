@@ -13,8 +13,10 @@ import { REPORTABLE_SIGNALS } from "./types";
  * 调用方从现有 IPC 传进来（`detect_agents` / `custom_agents_info` / `get_endpoint`）。
  * 抄一份常量到这个文件里，就意味着加一家适配时要记得改两处 —— 而这个项目的
  * 接入清单本来只存在于 Rust 的 `hooks::ALL_NAMES` 一处。同理状态词表直接用
- * `REPORTABLE_SIGNALS`，不另写一份。唯一写死的是 `signalhub add-agent` 这个
- * CLI 子命令名：它是对外接口而不是运行时数据，改它本来就要同步文档与提示词。
+ * `REPORTABLE_SIGNALS`，不另写一份。唯一写死的字面量是 `install hooks` /
+ * `add-agent` 这些**子命令名**：它们是对外接口而不是运行时数据，改它们本来就要
+ * 同步文档与提示词。**连程序名都不写死** —— 打包版的 CLI 不在 PATH 上，它从
+ * `get_endpoint` 的 `cli` 来（见 [`cliFacts`]）。
  *
  * **也不接收 token。** 提示词只告诉 agent 去 `<dir>/token` 读，不把凭据明文写进
  * 一段会被粘进聊天框、日志和 shell 历史的文本里。
@@ -31,6 +33,16 @@ export interface OnboardingContext {
   dataDir: string | null;
   /** 当前上报端口。null 时提示词改让 agent 去读 `port` 文件 */
   port: number | null;
+  /**
+   * 这台机器上该用哪个程序调 CLI（`get_endpoint` 的 `cli`）。
+   *
+   * **打包版是绝对路径，不是 `signalhub`。** Windows 免安装版从来没把 CLI 加进
+   * PATH，它就在 app 旁边 —— 提示词要是写裸名，智能体会在第 0 步查 PATH、查不到
+   * 就停下来让用户「把 CLI 加进去」，而那条路根本不该走（解压目录一挪就废，
+   * 本来也不需要挪）。null = 拿不到（不在 Tauri 里 / IPC 还没回来），此时退回
+   * 裸名 + 让 agent 自己找。
+   */
+  cli: string | null;
 }
 
 /** 数据还没从 IPC 回来（或不在 Tauri 里）时的说法。**不编造清单**，只让人去界面上看。 */
@@ -67,6 +79,68 @@ function factPaths(ctx: OnboardingContext) {
 }
 
 /**
+ * 提示词里那条命令该写什么程序，以及它是哪种安装形态。
+ *
+ * 两种形态的命令写法**不一样**，混起来就会把人引到死路：
+ * - PATH 上有 `signalhub`（开发时软链的、用户自己装的）→ 写裸名，第 0 步查 PATH；
+ * - 打包版 → 写 app 自带那份的绝对路径。它**永远不在 PATH 上**，而且不该让用户
+ *   去加：免安装目录一挪，PATH 里那条就指向不存在的文件，而配置里写的路径本来
+ *   也只需要重接一次。
+ *
+ * 绝对路径一律加引号：Windows 上解压到「新建文件夹 (2)」这种带空格的名字是常态，
+ * 不加引号会被 shell 拆成两个参数 —— 那正是「接入提示词照着做却跑不起来」。
+ */
+function cliFacts(cli: string | null) {
+  const raw = cli?.trim() ?? "";
+  const portable = raw.length > 0 && /[\\/]/.test(raw);
+  return {
+    portable,
+    token: portable ? `"${raw}"` : "signalhub",
+    /** 拿不到事实时退回「让 agent 自己找」，不要凭空写一条路径 */
+    known: raw.length > 0,
+  };
+}
+
+/** 第 0 步。两种形态问的是不同的问题：查 PATH，还是确认那个文件在。 */
+function cliHeaderZh(cli: ReturnType<typeof cliFacts>, dir: string): string[] {
+  if (cli.portable) {
+    return [
+      "【第 0 步 · 先确认 CLI 在哪】",
+      "这个版本自带一个 CLI，它并没有加进 PATH —— 这是正常的安装状态，不要去改环境变量，也不要让我去改。",
+      `CLI 的完整路径是 ${cli.token}。先确认这个文件存在；不存在就直接告诉我「找不到 SignalHub 的 CLI」，不要猜别的路径，也不要往下做。`,
+      "Windows PowerShell 里执行带引号的路径要先加调用符 `&`（cmd 与 Git Bash 不需要），例如：",
+      `    & ${cli.token} install hooks claude-code`,
+      `SignalHub 的数据目录是 ${dir}，port / token / hooks.log 都在里面。`,
+    ];
+  }
+  return [
+    "【第 0 步 · 先确认 CLI 能用】",
+    "执行 `command -v signalhub`（Windows PowerShell 用 `Get-Command signalhub`）。",
+    `SignalHub 的数据目录是 ${dir}，port / token / hooks.log 都在里面。`,
+    "找不到就先停在这里：CLI 还没加进 PATH，请直接告诉我，并提示我去 SignalHub 的 README「接入智能体」一节按平台把它加进去。下面的命令先别硬跑。",
+  ];
+}
+
+function cliHeaderEn(cli: ReturnType<typeof cliFacts>, dir: string): string[] {
+  if (cli.portable) {
+    return [
+      "Step 0 - Find the CLI first",
+      "This build ships its own CLI and it is not on PATH - that is the normal install state. Do not change PATH and do not ask me to.",
+      `The full path is ${cli.token}. Check that the file exists first; if it does not, tell me "I cannot find SignalHub's CLI" and stop - do not guess another path.`,
+      "On Windows PowerShell a quoted path needs the call operator `&` (cmd and Git Bash do not), e.g.:",
+      `    & ${cli.token} install hooks claude-code`,
+      `SignalHub's data directory is ${dir}; port, token and hooks.log live there.`,
+    ];
+  }
+  return [
+    "Step 0 - Check the CLI first",
+    "Run `command -v signalhub` (on Windows PowerShell: `Get-Command signalhub`).",
+    `SignalHub's data directory is ${dir}; port, token and hooks.log live there.`,
+    "If it is missing, stop here: the CLI is not on PATH yet. Tell me so and point me at the 'Wiring up an agent' section of SignalHub's README for the platform-specific step. Do not run the commands below.",
+  ];
+}
+
+/**
  * 生成提示词。纯函数，可直接单测；调用方只负责把结果丢进剪贴板。
  *
  * 顺序是刻意的：先让 agent 确认 CLI 在不在（不在 PATH 是真实会卡住的第一步）、
@@ -80,6 +154,7 @@ export function buildOnboardingPrompt(ctx: OnboardingContext): string {
 
 function chinese(ctx: OnboardingContext): string {
   const p = factPaths(ctx);
+  const cli = cliFacts(ctx.cli);
   const builtin = orFallback(ctx.builtin, FALLBACK_BUILTIN_ZH);
   const families = orFallback(ctx.families, FALLBACK_FAMILIES_ZH);
   const states = REPORTABLE_SIGNALS.join(" / ");
@@ -89,15 +164,12 @@ function chinese(ctx: OnboardingContext): string {
     "",
     "我不知道你（也就是我当前正在使用的这个智能体）在不在它的内置适配清单里。请你自己查清楚并完成配置，不要反过来让我去翻文档。",
     "",
-    "【第 0 步 · 先确认 CLI 能用】",
-    "执行 `command -v signalhub`（Windows PowerShell 用 `Get-Command signalhub`）。",
-    `SignalHub 的数据目录是 ${p.dir}，port / token / hooks.log 都在里面。`,
-    "找不到就先停在这里：CLI 还没加进 PATH，请直接告诉我，并提示我去 SignalHub 的 README「接入智能体」一节按平台把它加进去。下面的命令先别硬跑。",
+    ...cliHeaderZh(cli, p.dir),
     "",
     "【第 1 步 · 你可能在清单里】",
     `内置适配的 id 是：${builtin}。`,
     "如果你正是其中一家（或它的别名），执行：",
-    "    signalhub install hooks <你的 id>",
+    `    ${cli.token} install hooks <你的 id>`,
     "想先看会改什么可以加 `--dry-run`。然后告诉我「重启你就生效了」，到这里就结束，不用往下读。",
     "",
     "【第 2 步 · 不在清单里，判断 hook 格式是否同构】",
@@ -109,7 +181,7 @@ function chinese(ctx: OnboardingContext): string {
     "",
     "【第 3 步 · 登记一条自定义预设】",
     "不要直接编辑 agents.json —— 用命令写入。它会校验字段、原样保留已有条目和未知键、原子替换文件，重复执行也不会写重：",
-    "    signalhub add-agent --id <id> --name \"<界面显示名>\" --family <family> --config \"<配置文件路径>\" [--marker \"<目录痕迹>\"] [--command <命令名>]",
+    `    ${cli.token} add-agent --id <id> --name "<界面显示名>" --family <family> --config "<配置文件路径>" [--marker "<目录痕迹>"] [--command <命令名>]`,
     "各参数：",
     "  - --id 小写连字符，上报时的名字，也是 --agent 的值；",
     `  - --family 和哪一家同构，只能是：${families}；`,
@@ -125,17 +197,17 @@ function chinese(ctx: OnboardingContext): string {
     "如果你完全不能执行 shell 命令，就告诉我：回到 SignalHub「接入」页点「打开配置文件」，照文件里的 `_example` 手写一条，然后我来点那一行的「接入」。但优先走命令 —— 手改最容易覆盖已有条目。",
     "",
     "【第 4 步 · 装 hook 并验证】",
-    "执行 `signalhub install hooks <你写的 id>`。",
-    "它只会往 config 指向的那份文件的 `hooks` 键里插入 `signalhub hook <id>`，其余键不动，写前自动备份，重复执行不会插入重复条目。",
+    `执行 \`${cli.token} install hooks <你写的 id>\`。`,
+    "它只会往 config 指向的那份文件的 `hooks` 键里插入一条指向这台机器上 CLI 的 `hook <id>` 命令，其余键不动，写前自动备份，重复执行不会插入重复条目。",
     "验证：",
-    "  - `signalhub diagnose` 看诊断结果；",
+    `  - \`${cli.token} diagnose\` 看诊断结果；`,
     "  - 提醒我重启你（hook 是启动时加载的），再随便跑一次工具调用；",
     `  - SignalHub「接入」页对应那一行应出现「最近上报」回执。没有就看 ${p.logFile}，或用接入页的「复制诊断信息」。`,
     "",
     "【兜底 · 格式不同 / 没有 hook / 装不上】",
     "任何不需要知道你 hook 格式的路都行：",
     `  - 直接 POST http://127.0.0.1:${p.port}/v1/state，带 Authorization: Bearer <token>，请求体形如 {"state":"working","session":"<会话 id>","message":"<一句话>"}；`,
-    `  - 或下次启动时改用 \`signalhub run --agent <name> -- <启动你的命令>\` 包一层，由它替你上报（包不住一个已经在跑的进程）。`,
+    `  - 或下次启动时改用 \`${cli.token} run --agent <name> -- <启动你的命令>\` 包一层，由它替你上报（包不住一个已经在跑的进程）。`,
     `token 从 ${p.tokenFile} 读，端口从 ${p.portFile} 读；不要把凭据写进代码或提交进仓库。状态词：${states}。`,
     "",
     "【完成后告诉我】",
@@ -147,6 +219,7 @@ function chinese(ctx: OnboardingContext): string {
 
 function english(ctx: OnboardingContext): string {
   const p = factPaths(ctx);
+  const cli = cliFacts(ctx.cli);
   const builtin = orFallback(ctx.builtin, FALLBACK_BUILTIN_EN);
   const families = orFallback(ctx.families, FALLBACK_FAMILIES_EN);
   const states = REPORTABLE_SIGNALS.join(" / ");
@@ -156,15 +229,12 @@ function english(ctx: OnboardingContext): string {
     "",
     "I do not know whether you (the agent I am talking to right now) are on its built-in adapter list. Figure that out and do the setup yourself; do not send me off to read the docs.",
     "",
-    "Step 0 - Check the CLI first",
-    "Run `command -v signalhub` (on Windows PowerShell: `Get-Command signalhub`).",
-    `SignalHub's data directory is ${p.dir}; port, token and hooks.log live there.`,
-    "If it is missing, stop here: the CLI is not on PATH yet. Tell me so and point me at the 'Wiring up an agent' section of SignalHub's README for the platform-specific step. Do not run the commands below.",
+    ...cliHeaderEn(cli, p.dir),
     "",
     "Step 1 - You may already be supported",
     `Built-in adapter ids: ${builtin}.`,
     "If you are one of them (or one of their aliases), run:",
-    "    signalhub install hooks <your id>",
+    `    ${cli.token} install hooks <your id>`,
     "Add `--dry-run` to preview the change. Then tell me that restarting you is all that is left, and stop reading here.",
     "",
     "Step 2 - Not on the list: check whether your hook format is compatible",
@@ -176,7 +246,7 @@ function english(ctx: OnboardingContext): string {
     "",
     "Step 3 - Register a custom preset",
     "Do not edit agents.json by hand. Use the command: it validates the fields, preserves existing entries and unknown keys, writes atomically, and is idempotent:",
-    "    signalhub add-agent --id <id> --name \"<display name>\" --family <family> --config \"<config file path>\" [--marker \"<directory>\"] [--command <name>]",
+    `    ${cli.token} add-agent --id <id> --name "<display name>" --family <family> --config "<config file path>" [--marker "<directory>"] [--command <name>]`,
     "Arguments:",
     "  - --id: lowercase with hyphens; the reported name and the --agent value;",
     `  - --family: which family you mirror; one of: ${families};`,
@@ -192,17 +262,17 @@ function english(ctx: OnboardingContext): string {
     "If you cannot run shell commands at all, tell me to open the config file from SignalHub's Connect page, copy its `_example` by hand, and let me click Install on that row. Prefer the command though - hand editing is the easiest way to overwrite existing entries.",
     "",
     "Step 4 - Install the hooks and verify",
-    "Run `signalhub install hooks <the id you wrote>`.",
-    "It only inserts `signalhub hook <id>` into the `hooks` key of the file named by config, leaves every other key alone, backs the file up first, and is idempotent.",
+    `Run \`${cli.token} install hooks <the id you wrote>\`.`,
+    "It only inserts a `hook <id>` command pointing at this machine's CLI into the `hooks` key of the file named by config, leaves every other key alone, backs the file up first, and is idempotent.",
     "Verify:",
-    "  - `signalhub diagnose`;",
+    `  - \`${cli.token} diagnose\`;`,
     "  - tell me to restart you (hooks load at startup) and run one tool call;",
     `  - the matching row on SignalHub's Connect page should show a recent-report receipt. If not, check ${p.logFile} or use 'Copy diagnostics' on that page.`,
     "",
     "Fallback - different format / no hooks / install fails",
     "Any route that does not need to know your hook format works:",
     `  - POST directly to http://127.0.0.1:${p.port}/v1/state with Authorization: Bearer <token> and a body like {"state":"working","session":"<session id>","message":"<short text>"};`,
-    "  - or on the next launch, start yourself through `signalhub run --agent <name> -- <the command that starts you>`, which reports on your behalf (it cannot wrap a process that is already running).",
+    `  - or on the next launch, start yourself through \`${cli.token} run --agent <name> -- <the command that starts you>\`, which reports on your behalf (it cannot wrap a process that is already running).`,
     `Read the token from ${p.tokenFile} and the port from ${p.portFile}; never commit credentials or paste them into code. States: ${states}.`,
     "",
     "When you are done, tell me",

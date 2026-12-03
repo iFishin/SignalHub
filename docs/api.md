@@ -1313,11 +1313,18 @@ stdin 字段全都照抄），差异只有**配置路径和名字**。这一类�
 
 **不想手写：让智能体自己来配。** 「接入 → 自定义智能体」和「指南」页各有一枚
 「复制接入提示词」，生成一段**给智能体看的**说明（`src/lib/onboardingPrompt.ts`，
-中英各一份）。它让对方依次：确认 CLI 在 PATH → 判断自己是不是内置（是就一条
+中英各一份）。它让对方依次：确认 CLI 在哪 → 判断自己是不是内置（是就一条
 `install hooks` 结束）→ 查自己的 hook 格式与同构家族 → **追加**一条预设 → 装 hook
 并验证；格式不通时退到 `signalhub run` 或直接 POST。段落里的内置清单、可用 `family`、
-`agents.json` 路径、数据目录和端口全部取自运行时的 `detect_agents` /
+`agents.json` 路径、数据目录、端口和 **CLI 程序路径**全部取自运行时的 `detect_agents` /
 `custom_agents_info` / `get_endpoint`，**不另存一份常量** —— 加一家适配不会漏改。
+
+**「CLI 在哪」不能写死成 `signalhub`。** 打包版（Windows 免安装版是典型）根本没有把
+CLI 加进 `PATH`，它就在 app 旁边；提示词若写裸名，对方的智能体会在第 0 步查 `PATH`、
+查不到就停下来要求用户「把 CLI 加进去」—— 而那条路不该走：解压目录一挪就废，本来也
+不需要挪。所以 `get_endpoint` 多给一个 `cli` 字段（`hooks::cli_for_prompt`）：`PATH` 上有
+就返回裸名，否则返回 app 自带那份的**绝对路径**；前端按有没有路径分隔符分两套文案，
+带空格的路径一律加引号，并提醒 Windows PowerShell 要用 `&` 调用符。
 它要求拿不准 `family` 时列候选而不是猜（猜错会写出一份看着正常、却永远不报状态的
 hook），也不接收 token，只指向 `~/.signalhub/token`。
 

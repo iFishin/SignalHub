@@ -615,6 +615,10 @@ fn get_endpoint(app: tauri::AppHandle) -> serde_json::Value {
         "lan_access": current_settings(&app).lan_access,
         "bound_lan": *app.state::<SharedBind>().lock().expect("bind poisoned"),
         "lan_ip": server::local_ip(),
+        // 「复制接入提示词」要照着这台机器上 CLI 的真实位置写命令。打包版不在 PATH
+        // 上、也没法让用户去加（见 `hooks::cli_for_prompt`），所以这个事实只能从
+        // 这里给出去 —— 让前端自己拼 `signalhub` 会在免安装版上把人引到死路。
+        "cli": hooks::cli_for_prompt(),
     })
 }
 

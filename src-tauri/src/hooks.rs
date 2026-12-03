@@ -767,6 +767,23 @@ fn hook_command(id: &str) -> String {
     format!("{} hook {}", quote_program(&cli_program()), id)
 }
 
+/// 这个版本该用哪条命令调 CLI —— **给「复制接入提示词」用**。
+///
+/// 判据和 [`resolve_hook_command`] 是同一条（PATH 上有就写裸名，否则用 app 自带的
+/// 那个的绝对路径），但这里只给**程序本身**：提示词要自己拼参数，而且要先用一句
+/// 话告诉对方「这个程序在哪」。
+///
+/// **为什么不能直接写 `signalhub`**：打包版（尤其 Windows 免安装版）根本没有把
+/// CLI 加进 PATH，它就在 app 旁边。提示词里若写裸名，智能体会照着第 0 步去查
+/// `command -v signalhub`，查不到就停下来要求用户「把 CLI 加进 PATH」—— 那是一条
+/// 不该走的路：解压目录一挪就废，而本来并不需要挪。
+///
+/// 返回值带路径分隔符 = 打包自带的那份；否则是 `signalhub`（PATH 上的）。调用方
+/// 靠这一点分文案，见 `onboardingPrompt.ts` 的 `cliFacts`。
+pub fn cli_for_prompt() -> String {
+    cli_program()
+}
+
 /// 我们自己的 CLI 该怎么调，**未加引号**。
 /// 插件式生成的源码用它（`spawn(program, args)` 直接给 argv，不经过 shell，所以
 /// 绝不能带引号 —— 带了就是「找不到名为 `"…"` 的程序」）。写进**配置里的命令行**
