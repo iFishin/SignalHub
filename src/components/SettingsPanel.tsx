@@ -668,6 +668,8 @@ function FoldPreview({ settings }: { settings: Settings }) {
 function previewGroup(
   name: string,
   spec: {
+    /** 会话标题。牌上默认显示的就是它（`labelParts` 优先取 `sessions[].name`）。 */
+    title: string;
     agent: string;
     cwd: string;
     state: SignalState;
@@ -679,10 +681,11 @@ function previewGroup(
   // `default_label` 就是服务端给会话组的那句「目录末段 · 智能体」，
   // 「会话标题 = 会话 · 智能体」那一档读的正是它。留 `null` 的话预览在那档下
   // 会退回裸组名，而真灯上写的是两个词 —— 又是一处「预览和真灯不一样」。
-  const project = spec.cwd.split("/").filter(Boolean).pop() ?? name;
+  // 用标题而不是 cwd 末段：预览里的 cwd 是编的，写死 `orders` / `billing`
+  // 会让中文界面的牌上冒出英文词（折叠预览那边踩过同一个坑）。
   return {
     name,
-    default_label: `${project} · ${spec.agent}`,
+    default_label: `${spec.title} · ${spec.agent}`,
     aggregate: spec.state,
     message: spec.message,
     since_ms: now - spec.ageMs,
@@ -695,6 +698,7 @@ function previewGroup(
         state: spec.state,
         agent: spec.agent,
         cwd: spec.cwd,
+        name: spec.title,
         message: spec.message,
         age_ms: spec.ageMs,
         stale_progress: null,
@@ -722,7 +726,7 @@ function previewGroup(
 function LampPreview({ settings }: { settings: Settings }) {
   const m = useMessages();
   const shapes = resolveShapes(settings);
-  // 两块**不同组**的牌：一块「等你关注」、一块「忙碌 + 说明」。
+  // 三块**不同组**的牌：一块「等你关注」、一块「忙碌 + 说明」、一块「刚跑完」。
   //
   // **第一块用 `attention` 而不是 `permission`**：`permission` / `error` 会被
   // `resolveShapes` 强制画成圆角方（那是形状的一条特判），而这一页顶上就是
@@ -730,27 +734,56 @@ function LampPreview({ settings }: { settings: Settings }) {
   // 那颗变了，第一反应是「形状这一档没生效」。`attention` 不被特判、颜色是黄，
   // 又和 `permission` 同属 `need` 分量（大点 + 600 字重），该演示的一样没少。
   //
-  // **必须两个不同的组名**：真灯一组一块牌，同一个名字出现两次是这两块牌最刺眼的
-  // 「假」—— 用户拿它和桌面那盏灯一比就说「样式对不上」。
+  // **三块**：一组一块牌，两块看不出「多组时的分层」，也演示不了 `done` 那档
+  // 的「完成值得看一眼，但不抢前排」（calm）。三个也是灯上最常见的规模
+  // （`max_signs` 最小 4），预览不会因为行数超过上限而和真灯对不上。
+  //
+  // **必须是三个不同的组名**：真灯一组一块牌，同一个名字出现两次是这几块牌
+  // 最刺眼的「假」—— 用户拿它和桌面那盏灯一比就说「样式对不上」。
+  // **组 id 加 `preview-` 前缀**：`labelOf` 会去 `group_meta` 里查用户给这一组
+  // 改的名字，而 `api` / `build` / `review` 都是真项目里常见的目录名 —— 撞上就
+  // 会把用户给那一组起的名画进预览（而且只在特定用户那里出现，最难查）。
   // **顺序必须是真灯那个顺序**：`orderVisible` 把要你动手的（permission /
   // attention / error）排在前面，预览倒过来的话「连顺序都对不上」。
   // 时长也用真灯那个 `formatAge`（"12s" 而不是「12 秒」）：两处各写一份，中文界面
   // 就会出现「预览 12 秒、真灯 12s」，这正是「对不上」最容易长出来的地方。
+  // 名字用 `m.demoGroup` —— 和演示页、折叠预览同一份文案；写死英文名的话
+  // 中文界面的牌上会冒出三个英文词。
   const now = Date.now();
   const groups: GroupView[] = [
     previewGroup(
-      "orders",
-      { agent: "Claude", cwd: "/Users/you/Code/orders", state: "attention", message: null, ageMs: 12_000 },
+      "preview-review",
+      {
+        title: m.demoGroup.review,
+        agent: "Claude",
+        cwd: "/Users/you/Code/orders",
+        state: "attention",
+        message: null,
+        ageMs: 12_000,
+      },
       now,
     ),
     previewGroup(
-      "billing",
+      "preview-build",
       {
+        title: m.demoGroup.build,
         agent: "Codex",
         cwd: "/Users/you/Code/billing",
         state: "working",
         message: m.previewMessage,
         ageMs: 4 * 60_000,
+      },
+      now,
+    ),
+    previewGroup(
+      "preview-api",
+      {
+        title: m.demoGroup.api,
+        agent: "Gemini",
+        cwd: "/Users/you/Code/gateway",
+        state: "done",
+        message: null,
+        ageMs: 40_000,
       },
       now,
     ),
@@ -813,7 +846,7 @@ function LampPreview({ settings }: { settings: Settings }) {
             <div
               key={group.name}
               className="sign"
-            /* **视觉分量必须跟真灯同一套**（`toneOf`）。预览永远是两块牌，而真灯
+            /* **视觉分量必须跟真灯同一套**（`toneOf`）。预览画三块牌，而真灯
                恰好是「多块牌才分层」，所以这里恒给 tone。不挂的后果是预览里两颗点
                一样大（need 该 0.72×、默认兜底 0.55×）、calm 行没有那层薄雾、组名
                也还停在 600 字重 —— 「质感 → 分量」那一档调了预览纹丝不动，用户
@@ -890,34 +923,33 @@ function LampPreview({ settings }: { settings: Settings }) {
 }
 
 /**
- * 外观页**唯一**的一块预览区。
+ * 外观页**唯一**的一块预览区，**跟着当前形态走**。
  *
- * 以前这里有两张分散的样机：顶部常驻的「牌长这样」，和夹在「基础」子页
- * 「折叠内容」与「有多大」之间的「折叠后」三行图。结果是设置项被一张图从
- * 中间截断、看效果要在页里上下找两处。现在两种形态收进同一块区域：说明在
- * 上，紧接其下的就是三个子页切换条 —— 这块区域只回答「长什么样」，按钮
- * 才开始改它。
+ * 以前这里是两张并排的样机：一张「展开后」、一张「折叠后」。优点是调折叠档位
+ * 时也能当场看见，缺点是顶着一块自己现在并不长这样的图 —— 灯实际收成一排点，
+ * 预览里却还画着三块牌，用户第一眼要自己判断「哪一张才是我现在的样子」。
+ * 现在只画当前那张：`settings.collapsed` 为真画折叠窄板，否则画展开牌。
  *
- * **两种形态同时显示，不跟 `settings.collapsed` 走，也不做成点标签切换**：
- * 折叠那三档只在折叠态生效，按当前形态只画一张的话，展开态下点「组名 /
- * 序号 / 状态」真灯和预览都不动，又会被读成「选不了」（见 §3.35.5）；做成
- * 可切换则多一步操作，调档位时还得记得先切过去。
+ * **换形态就在下面「形态」那一行**，点完这里立刻跟着换，不用再猜哪张图是对的。
+ * 代价是调「折叠排列 / 折叠内容」时必须先切到「单灯」才看得见效果 —— 那两行
+ * 的说明里写明了这一点，比留一张当前用不上的图更少误导（§3.35.5 当初担心
+ * 「展开态下点折叠档位没反应」，现在由这两句说明回答）。
  *
- * 分隔只用 1px 细线 + 一行小字图注：不画底色、不加圆角、不给整块描边 ——
+ * 一块图、一行 11px 居中灰字图注，**不画底色、不加圆角、不给整块描边** ——
  * 设置页的层次靠细线与灰度（见 `settings.css` 文件头），而这块位置曾经因为
- * 一块灰「样品台」被连报三次（见 §3.35.8）。
+ * 一块灰「样品台」被连报三次（见 §3.35.8）。两图同屏时那条 1px 分隔线也随
+ * 第二张图一起撤了。
  */
 function LookPreview({ settings }: { settings: Settings }) {
   const m = useMessages();
+  const collapsed = settings.collapsed;
   return (
     <div className="look-preview">
       <div className="preview-figure">
-        <div className="preview-caption">{m.previewExpanded}</div>
-        <LampPreview settings={settings} />
-      </div>
-      <div className="preview-figure">
-        <div className="preview-caption">{m.foldPreviewTitle}</div>
-        <FoldPreview settings={settings} />
+        <div className="preview-caption">
+          {collapsed ? m.foldPreviewTitle : m.previewExpanded}
+        </div>
+        {collapsed ? <FoldPreview settings={settings} /> : <LampPreview settings={settings} />}
       </div>
     </div>
   );
@@ -3757,7 +3789,11 @@ export function SettingsPanel({ snapshot }: Props) {
                     ))}
                   </div>
                 </Row>
-                <Row label={m.form} onReset={resetFor(settings, "collapsed", patch)}>
+                <Row
+                  label={m.form}
+                  hint={m.formHint}
+                  onReset={resetFor(settings, "collapsed", patch)}
+                >
                   <div className="seg">
                     <button
                       type="button"
@@ -3825,11 +3861,11 @@ export function SettingsPanel({ snapshot }: Props) {
                     ))}
                   </div>
                 </Row>
-                {/* 「折叠后」的三行样机已并入页顶那块统一预览区（见 `LookPreview`），
-                    恒常显示、不跟 `settings.collapsed` 走 —— 这三档只在折叠态生效，
-                    展开态下点它们真灯不动，预览要是不画就会被当成「选不了」。
-                    这里不再插一张图：它原先正好把「折叠内容」和「有多大」两行
-                    设置从中间截断。 */}
+                {/* 「折叠后」的样机在页顶那块统一预览区里（见 `LookPreview`），
+                    **跟着当前形态走**：形态是「单灯」时那三行就画在预览里，
+                    展开时画的则是牌。所以这两行只在折叠态下能在预览里看到效果 ——
+                    说明文案里写明了「切到单灯再看」。这里不再插第二张图：它原先
+                    正好把「折叠内容」和「有多大」两行设置从中间截断。 */}
                 <Row label={m.size} onReset={resetFor(settings, "size", patch)}>
                   <div className="seg">
                     {sizes.map((size) => (
@@ -4086,6 +4122,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
                 <Row
                   label={m.signRadius}
+                  hint={m.signRadiusHint}
                   onReset={resetFor(settings, "sign_radius", patch)}
                 >
                   <div className="seg">

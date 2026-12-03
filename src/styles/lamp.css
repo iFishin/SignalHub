@@ -112,6 +112,17 @@ body,
      具体的档位在文件后面的 `[data-sign-*]` 那一段里，这里只给基准值 ——
      零档位属性（比如预览里没挂 data 属性时）也必须画出原来那张牌。 */
   --sign-radius: 0.32; /* × size */
+  /* 「圆角」在轮廓里的等价倍率：square 0 / soft 0.5625 / standard 1 / round 2.25。
+     轮廓四档各有一条基准数（rect 0.32、capsule 0.75、leaf 0.62、arch 0.6），
+     乘上它就是这一档最终的角。**抽这一层是为了圆角在四种轮廓下都还是那根旋钮**：
+     以前胶囊直接改 `--sign-radius`、叶片 / 拱形把四角写死，圆角在三种轮廓里
+     整组失效（见「牌的轮廓」那一节的说明）。 */
+  --radius-mult: 1;
+  /* 轮廓的「大角 / 小角」两个半径。rect 与 capsule 四角同值，只有 leaf / arch
+     一大一小。大角封顶在 0.75×size（牌高的一半）—— 再大也没有更多可圆的余地；
+     小角跟着圆角倍率缩，square 时一起归零。 */
+  --radius-big: calc(var(--size) * var(--sign-radius, 0.32));
+  --radius-small: calc(var(--size) * min(0.1 * var(--radius-mult), 0.75));
   --sign-text: 1; /* × 字号 */
 
   /* ---- 边框光：行沿刻线 + 行尾四格，共用三把尺子 --------------------------
@@ -208,13 +219,15 @@ body,
   width: max-content;
   display: flex;
   flex-direction: column;
-  /* **圆角封在「标准」档（0.32×size ≈ 7px）**，不跟牌轮廓的大圆角走。
+  /* **大角封在「标准」档（0.32×size ≈ 7px）**，不跟牌轮廓的大圆角走。
      轮廓那四档的倍率是按**展开牌**的宽度调的（叶片 0.62×size ≈ 13.6px），
      可折叠板只有一格宽、行高才 1.5×size，13.6px 的弧会横跨第一行的整个左上角 ——
      灯珠左边距只有 5px，于是看起来像「左边边框缺了一块、灯珠被削掉」。
      封顶之后四种轮廓仍表达「哪几个角圆」（叶片左圆右方、拱形上圆下方），
-     不再表达「圆多少」；胶囊那种满圆角（0.75×size）在窄板上同样退到这一档，
-     因为 16.5px 的弧会把灯珠整个包进去。 */
+     不再表达「圆多少」。
+     **小档（直角 / 小 / 标准）仍然照常生效**：它们都在这个封顶之下，所以
+     「圆角」调成直角时折叠板也会跟着方起来 —— 只是「大」这一档到此为止。
+     这条上限有单测盯着（`css.test.ts` 的「折叠板按自己的尺寸收圆角」）。 */
   --fold-radius: calc(var(--size) * min(var(--sign-radius, 0.32), 0.32));
   border-radius: var(--fold-radius);
   /* 和 `.sign-board` 同一条理由：用不占布局的 inset 描边，真 border 会多出
@@ -227,13 +240,13 @@ body,
 }
 
 .lamp-root[data-sign-outline="leaf"] .fold-board {
-  border-radius: var(--fold-radius) calc(var(--size) * 0.1) var(--fold-radius)
-    calc(var(--size) * 0.1);
+  border-radius: var(--fold-radius) var(--radius-small) var(--fold-radius)
+    var(--radius-small);
 }
 
 .lamp-root[data-sign-outline="arch"] .fold-board {
-  border-radius: var(--fold-radius) var(--fold-radius) calc(var(--size) * 0.1)
-    calc(var(--size) * 0.1);
+  border-radius: var(--fold-radius) var(--fold-radius) var(--radius-small)
+    var(--radius-small);
 }
 
 .fold-board[data-axis="horizontal"] {
@@ -541,7 +554,9 @@ body,
      `[data-sign-border="none"]` 把线宽收成 0，这里自然也一起消失。 */
   box-shadow: inset 0 0 0 var(--sign-border-w, 1px)
     var(--sign-border-c, var(--sign-line));
-  border-radius: calc(var(--size) * var(--sign-radius, 0.32));
+  /* 矩形（唯一没被轮廓改写的那一档）走 `--radius-big` = size × 圆角档；
+     胶囊 / 叶片 / 拱形在前面把 `--radius-big` 换成了自己的基准数。 */
+  border-radius: var(--radius-big);
   background: var(--sign-bg);
   overflow: hidden;
   position: relative;
@@ -603,7 +618,9 @@ body,
      `.sign` 的组件测试里没有板，所以这两条在 `.sign` 上仍是有效兜底 ——
      有板时 `.sign-board > .sign` 会覆盖掉它们。 */
   border: var(--sign-border-w, 1px) solid var(--sign-border-c, var(--sign-line));
-  border-radius: calc(var(--size) * var(--sign-radius, 0.32));
+  /* 兜底也认轮廓：`--radius-big` 在 `.lamp-root` 上按「圆角 × 轮廓」算好，
+     取不到时退回「size × 圆角档」—— 不能让它塌成 0（直角）或 currentColor。 */
+  border-radius: var(--radius-big, calc(var(--size) * var(--sign-radius, 0.32)));
   background: var(--sign-bg);
   color: var(--sign-fg);
   font-family: var(--sign-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
@@ -624,43 +641,60 @@ body,
  * 用变量的做法得让 TS 拼 `calc()` 或换算成像素 —— 像素值就有了两处真值。
  */
 
-/* 圆角。Standard 不写规则：`.lamp-root` 上的 `--sign-radius: 0.32` 就是它。 */
+/* 圆角。Standard 不写 `--sign-radius`：`.lamp-root` 上的 0.32 就是它。
+   每条都同时给 `--radius-mult`，两者的比值固定（0.18 / 0.32 = 0.5625、
+   0.72 / 0.32 = 2.25），于是「矩形」那一档的观感和加这个倍率之前逐像素相同。 */
 .lamp-root[data-sign-radius="square"] {
   --sign-radius: 0;
+  --radius-mult: 0;
 }
 .lamp-root[data-sign-radius="soft"] {
   --sign-radius: 0.18;
+  --radius-mult: 0.5625;
 }
 .lamp-root[data-sign-radius="round"] {
   --sign-radius: 0.72;
+  --radius-mult: 2.25;
 }
 
 /* ---- 牌的轮廓（0.6.5） ----------------------------------------------------
  *
- * 和上面的「圆角」是两件事：圆角调四个角**多圆**，轮廓换整块牌**什么形状**。
- * 四档都只用 `border-radius`，**绝不能用 `clip-path`** —— 行沿刻线和行尾记号都在
- * 板的 bounding box 里，裁掉就看不见了。0.6.7 起整块板只有一个轮廓，所以这些
- * 规则作用在 `.sign-board` 上；以前逐块牌各画一次、四角还要跟着圆角算落点，
- * 那套 `--corner-inset` 已随角灯移位一起删掉。
+ * 和上面的「圆角」是两件事：圆角调四个角**多圆**，轮廓换整块牌**什么形状**
+ * （哪几个角大、哪几个角小）。四档都只用 `border-radius`，**绝不能用
+ * `clip-path`** —— 行沿刻线和行尾记号都在板的 bounding box 里，裁掉就看不见了。
+ * 0.6.7 起整块板只有一个轮廓，所以这些规则作用在 `.sign-board` 上；以前逐块牌
+ * 各画一次、四角还要跟着圆角算落点，那套 `--corner-inset` 已随角灯移位一起删掉。
  *
- * `rect` 不写规则：沿用 `[data-sign-radius]` 给的 `--sign-radius`。`capsule` 只要
- * 把倍率抬到牌高的一半（1.5×size / 2 = 0.75）即可。
+ * **轮廓只管「哪几个角大」，多大由圆角那一档决定**（`--radius-mult`）。早先
+ * 胶囊直接写 `--sign-radius: 0.75`、叶片 / 拱形把四角写死成 0.62 / 0.1 ——
+ * 三个属性选择器同为 (0,2,0) 的特异性落在**同一个元素**上，谁在后面谁赢：
+ * 选了这三种轮廓，「圆角」四档就整组按不动（用户报的「设置圆角不生效」）。
+ * 现在轮廓只改基准数，乘的仍是圆角那根旋钮，两档不再互相覆盖。
  *
  * **只作用于 `.sign-board`**：折叠板（`.fold-board`）另有一套按自己宽度封顶的
  * 圆角，见文件前面「折叠态带文字」那一节。这两条大圆角是按**牌宽**调的，
  * 套到一格宽的折叠板上会横跨整个左上角、压到灯珠。 */
 .lamp-root[data-sign-outline="capsule"] {
-  --sign-radius: 0.75;
+  /* 牌高 1.5×size，一半就是 0.75 —— 再往上没有更多可圆的了。 */
+  --radius-big: calc(var(--size) * min(0.75 * var(--radius-mult), 0.75));
+}
+
+.lamp-root[data-sign-outline="leaf"] {
+  --radius-big: calc(var(--size) * min(0.62 * var(--radius-mult), 0.75));
+}
+
+.lamp-root[data-sign-outline="arch"] {
+  --radius-big: calc(var(--size) * min(0.6 * var(--radius-mult), 0.75));
 }
 
 .lamp-root[data-sign-outline="leaf"] .sign-board {
-  border-radius: calc(var(--size) * 0.62) calc(var(--size) * 0.1)
-    calc(var(--size) * 0.62) calc(var(--size) * 0.1);
+  border-radius: var(--radius-big) var(--radius-small) var(--radius-big)
+    var(--radius-small);
 }
 
 .lamp-root[data-sign-outline="arch"] .sign-board {
-  border-radius: calc(var(--size) * 0.6) calc(var(--size) * 0.6)
-    calc(var(--size) * 0.1) calc(var(--size) * 0.1);
+  border-radius: var(--radius-big) var(--radius-big) var(--radius-small)
+    var(--radius-small);
 }
 
 /* 描边。none 把线宽收成 0 而不是 `border: none`。 */
@@ -993,7 +1027,7 @@ body,
    着一条 —— 上一行的「下」和下一行的「上」。颜色跟着各自那行的状态走（可能一黄一
    绿）、长度跟着各自的档走（14% / 22%），左端对齐、右端错开，看起来就是两截不同
    颜色的短线粘在同一道缝上，像画歪了。只有一行时看不出来（这也是它一直没被发现的
-   原因）—— 而设置页的预览恒是两行，桌面上一组以上也常见。
+   原因）—— 而设置页的预览画三块牌，桌面上一组以上也常见。
    语义上它们本来就叫「上边 / 下边」：一整块牌只有最上面和最下面那一条。所以这里把
    「上」收进首行、「下」收进末行，中间的行一条也不画。只影响**哪一行**画，不管画
    成什么样 —— 三档长短、闪烁、取色仍由上面那几条规则和 `data-edge-*` 决定。 */

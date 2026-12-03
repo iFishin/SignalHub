@@ -465,6 +465,7 @@ export interface Messages {
   // 外观页
   presets: string;
   form: string;
+  formHint: string;
   expanded: string;
   singleLight: string;
   foldAxis: string;
@@ -531,6 +532,7 @@ export interface Messages {
   /** 质感子页顶上那句「只改画法、不动几何」。 */
   textureHint: string;
   signRadius: string;
+  signRadiusHint: string;
   radiusSquare: string;
   radiusSoft: string;
   radiusStandard: string;
@@ -1869,6 +1871,8 @@ export const MESSAGES: Record<Lang, Messages> = {
 
     presets: "预设",
     form: "形态",
+    formHint:
+      "预览跟着这一行走：选「一颗灯」，上方那块立刻换成折叠后的样子。下面的「折叠排列 / 折叠内容」也只在折叠时看得到效果。",
     expanded: "展开牌面",
     singleLight: "一颗灯",
     foldAxis: "折叠排列",
@@ -1916,7 +1920,8 @@ export const MESSAGES: Record<Lang, Messages> = {
     resetToDefault: "恢复默认",
     previewTitle: "预览",
     previewExpanded: "展开后",
-    previewHint: "改下面的设置，这里立刻跟着变 —— 灯被挡住、收起来、或在另一块屏上时，这里是唯一看得见效果的地方。上面画展开后，下面画折叠后；都是「有活动时」的样子：安静模式压暗只在真的灯上发生。",
+    previewHint:
+      "改下面的设置，这里立刻跟着变 —— 灯被挡住、收起来、或在另一块屏上时，这里是唯一看得见效果的地方。画的就是当前形态：展开时是牌，收成一颗灯时是折叠窄板，最多画三个会话。都是「有活动时」的样子：安静模式压暗只在真的灯上发生。",
     previewMessage: "正在跑测试",
     sizeSmall: "小",
     sizeMedium: "中",
@@ -1935,6 +1940,8 @@ export const MESSAGES: Record<Lang, Messages> = {
     textureHint:
       "这几项只改牌面的画法，不改牌子和窗口的大小 —— 怎么调都不会裁掉内容。",
     signRadius: "圆角",
+    signRadiusHint:
+      "轮廓选了胶囊 / 对角圆 / 拱形时，这一档仍然决定它们有多圆（以前会被轮廓覆盖掉）。折叠窄板的大圆角封顶在「标准」—— 再大的弧会吃掉灯珠；直角 / 小 / 标准照常生效。",
     radiusSquare: "直角",
     radiusSoft: "小",
     radiusStandard: "标准",
@@ -1977,7 +1984,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     },
     frameLight: "边框光",
     frameLightHint:
-      "上下两枚行沿短刻线 + 行尾四格微记号，共六个独立灯位，共用一套粗细、明暗和颜色。行尾四格从上到下就是第 1～4 格（旧版的左上 / 右上 / 右下 / 左下），点击穿透挂在其中一格；每个灯位在「行为」页各有自己的九档触发条件。上面两行预览始终按常亮画 —— 它们是一张静态样机，不跟着触发条件走。",
+      "上下两枚行沿短刻线 + 行尾四格微记号，共六个独立灯位，共用一套粗细、明暗和颜色。行尾四格从上到下就是第 1～4 格（旧版的左上 / 右上 / 右下 / 左下），点击穿透挂在其中一格；每个灯位在「行为」页各有自己的九档触发条件。它们只画在展开牌上 —— 收成一颗灯时没有边、也没有角，折叠态下这一页调什么都看不到变化。预览始终按常亮画：它是一张静态样机，不跟着触发条件走。",
     lightScale: "粗细",
     lightScaleHint:
       "刻线的高度和四格记号的大小一起变。分开调很容易调出「一条粗线配四颗小芝麻」 —— 它们本来就是同一组微记号。",
@@ -2040,7 +2047,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     shapeCapsule: "胶囊",
     outlineTitle: "牌的轮廓",
     outlineHint:
-      "在圆角之外换整块板的形状。四档都只用圆角画，不会裁掉行沿刻线与行尾记号；外框归整块板，行自己没有框。",
+      "轮廓决定哪几个角大、哪几个角方（胶囊四角同大、对角圆左大右小、拱形上大下小），圆角决定它们有多圆。四档都只用圆角画，不会裁掉行沿刻线与行尾记号；外框归整块板，行自己没有框。",
     outlineRect: "矩形",
     outlineCapsule: "胶囊",
     outlineLeaf: "对角圆",
@@ -3222,6 +3229,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
 
     presets: "Presets",
     form: "Form",
+    formHint:
+      "The preview follows this row: pick \"Single light\" and the panel above switches to the folded look. \"Fold direction\" and \"Folded content\" only show an effect when collapsed.",
     expanded: "Expanded",
     singleLight: "Single light",
     foldAxis: "Fold direction",
@@ -3271,7 +3280,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     previewTitle: "Preview",
     previewExpanded: "When expanded",
     previewHint:
-      "Change anything below and this follows immediately — it is the only place you can see the effect while the lamp is hidden, collapsed, or on another screen. The top figure shows the expanded sign, the bottom one the collapsed lamp; both draw the active look, while quiet mode dimming only happens on the real lamp.",
+      "Change anything below and this follows immediately — it is the only place you can see the effect while the lamp is hidden, collapsed, or on another screen. It draws the form you are using right now: signs when expanded, the narrow folded board when collapsed, up to three sessions. Both draw the active look, while quiet mode dimming only happens on the real lamp.",
     previewMessage: "running tests",
     sizeSmall: "Small",
     sizeMedium: "Medium",
@@ -3290,6 +3299,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     textureHint:
       "These change how the sign is drawn, not how big it is — the window is sized from the dot size and the multipliers, so nothing here can clip.",
     signRadius: "Corners",
+    signRadiusHint:
+      "With the Capsule, Diagonal or Arch outline this still sets how round they are (the outline used to override it). The folded board caps its big corners at Standard — a larger arc would eat the dot; Square, Soft and Standard apply as usual.",
     radiusSquare: "Square",
     radiusSoft: "Soft",
     radiusStandard: "Standard",
@@ -3332,7 +3343,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     },
     frameLight: "Frame light",
     frameLightHint:
-      "Two short ticks on the row edges plus four micro-marks at the row end: six independent slots sharing one weight, one brightness and one colour. The four end slots run top to bottom as Slot 1–4 (formerly top left / top right / bottom right / bottom left); click-through can hang on any one of them. Each slot has its own nine-condition trigger under Behavior. The two preview rows above are always drawn lit — they are a static mock-up and deliberately ignore the triggers.",
+      "Two short ticks on the row edges plus four micro-marks at the row end: six independent slots sharing one weight, one brightness and one colour. The four end slots run top to bottom as Slot 1–4 (formerly top left / top right / bottom right / bottom left); click-through can hang on any one of them. Each slot has its own nine-condition trigger under Behavior. They are drawn on expanded signs only — a folded lamp has no edges or corners, so this page shows no visible change while collapsed. The preview is always drawn lit: it is a static mock-up and deliberately ignores the triggers.",
     lightScale: "Weight",
     lightScaleHint:
       "Tick height and the four end marks move together. Set separately they drift into a thick line with four tiny dots — they are one set of marks.",
@@ -3398,7 +3409,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     shapeCapsule: "Capsule",
     outlineTitle: "Card outline",
     outlineHint:
-      "Change the board's silhouette beyond corner radius. All four are drawn with border-radius only, so the edge ticks and end marks are never clipped; the outline belongs to the whole board, not to a row.",
+      "The outline decides which corners are large and which stay square (capsule: all four, diagonal: left large, arch: top large); the corner setting decides how round they are. All four use border-radius only, so edge ticks and end marks are never clipped; the outline belongs to the whole board, not to a row.",
     outlineRect: "Rectangle",
     outlineCapsule: "Capsule",
     outlineLeaf: "Diagonal round",

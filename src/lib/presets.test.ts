@@ -213,6 +213,24 @@ describe("整套皮肤", () => {
     }
   });
 
+  /**
+   * 轮廓不是矩形时，皮肤不能配「直角」。
+   *
+   * 圆角现在是轮廓大角的倍率（见 `lamp.css` 的「牌的轮廓」一节）：`square` 的倍率
+   * 是 0，套在胶囊 / 对角圆 / 拱形上会把它们抹成一块矩形 —— 皮肤名字里写的
+   * 那个形状就没了。0.6.x 的「信号」正是 square + 对角圆，当时靠「轮廓把四角
+   * 写死、圆角管不着」这个 bug 才画得出对角，圆角一修就露馅了。
+   */
+  it("非矩形轮廓不吃直角档（否则轮廓被抹成矩形）", () => {
+    for (const skin of all) {
+      if (skin.apply.sign_outline === "rect") continue;
+      expect(
+        skin.apply.sign_radius,
+        `${skin.id} 的 ${skin.apply.sign_outline} 轮廓配了直角，形状会被抹平`,
+      ).not.toBe("square");
+    }
+  });
+
   it("六槽写全，且各套的画法 / 触发组合互不相同", () => {
     const combos = new Set<string>();
     for (const skin of all) {

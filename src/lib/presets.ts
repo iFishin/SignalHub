@@ -456,7 +456,11 @@ export function skins(m: Messages): Skin[] {
       apply: {
         palette: "colorblind",
         sign_tint: "graphite",
-        sign_radius: "square",
+        // **standard，不是 square**：对角圆的大角基准是 0.62×size，只有倍率 1
+        // （standard）才画回原样。0.6.x 里这一档写 square 是「没生效」的巧合 ——
+        // 当时轮廓把四角写死，圆角根本管不到它；现在圆角真的会缩放轮廓，
+        // square（倍率 0）会把对角圆抹成矩形，这条皮肤的名字就名不副实了。
+        sign_radius: "standard",
         sign_border: "strong",
         shape: "diamond",
         sign_outline: "leaf",

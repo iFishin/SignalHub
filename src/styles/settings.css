@@ -409,12 +409,13 @@ html[data-window="settings"] #root {
   cursor: default;
 }
 
-/* 外观页唯一的预览区（`LookPreview`）：展开牌与折叠窄板上下同屏。
+/* 外观页唯一的预览区（`LookPreview`）：**只画当前形态那一张**。
    **不画底、不画框、不加圆角** —— 这块位置曾因一块灰「样品台」被连报三次
-   （见上面那段），两张图收进同一块区也不等于可以给它一圈容器样式。
-   两种形态之间只用 1px 细线 + 一行居中图注分开；下面紧接 `.local-tabs`
-   自己的 `border-top`，所以这里**不补底部分隔线、也不留 margin-bottom**，
-   否则两条细线只隔几像素，又变成「两条平行线」。 */
+   （见上面那段），所以哪怕只剩一张图也不给它套容器。
+   0.6.x 那两版这里是「展开 + 折叠」上下同屏、中间一条 1px 分隔线；现在按
+   `settings.collapsed` 只画一张，分隔线随之撤掉（留着就是一条没有第二段可分的
+   悬空横线）。下面紧接 `.local-tabs` 自己的 `border-top`，所以这里**不留
+   margin-bottom**。 */
 .settings .look-preview {
   /* 说明 `<p class="hint">` 只写了 margin-top，下边距来自浏览器给 p 的默认值。
      万一哪天加全局 reset，那行 12.5px 灰字就会和「展开后」图注贴成一段说明
@@ -422,16 +423,9 @@ html[data-window="settings"] #root {
   margin-top: 8px;
 }
 
-.settings .preview-figure + .preview-figure {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
-/* 两张图各一行小字图注。它是**图注**而不是一节标题（`.section-title` 会让人
-   以为又开了一节设置），所以沿用 11px 灰字；**必须和板一起居中**：板按内容宽
-   居中、字左对齐的话，两个左边缘差着半个屏，看着像「字是上一行的注、板是
-   另一段的图」。两张图的图注共用这一条规则，字号与灰度不会各自漂移。 */
+/* 图注一行小字。它是**图注**而不是一节标题（`.section-title` 会让人以为又开了
+   一节设置），所以沿用 11px 灰字；**必须和板一起居中**：板按内容宽居中、字左
+   对齐的话，两个左边缘差着半个屏，看着像「字是上一行的注、板是另一段的图」。 */
 .settings .preview-caption {
   margin: 0 0 6px;
   color: var(--muted);

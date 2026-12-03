@@ -65,7 +65,7 @@ describe("样式表", () => {
       // 0.6.7：上下两条边只落在牌的**首行上沿 / 末行下沿**。原来六个槽每行都画，
       // 于是多行牌中间每道分隔线两侧各压着一条 —— 上一行的「下」和下一行的「上」，
       // 颜色跟各自状态走、长度跟各自档走，看起来就是两截不同颜色的短线粘在同一道
-      // 缝上。只有一行时看不出来，而设置页的预览恒是两行。删掉这两条不报错，
+      // 缝上。只有一行时看不出来，而设置页的预览画三块牌。删掉这两条不报错，
       // 只是那条「双色双线」会回来。
       ".sign-board > .sign:not(:first-child)::before",
       ".sign-board > .sign:not(:last-child)::after",
@@ -241,7 +241,7 @@ describe("样式表", () => {
    * ① `width: fit-content`（铺满整列会变成一面墙）；
    * ② 水平居中（去掉 auto 就退回「贴左边、右边一大片空」）；
    * ③ 不画底色 / 圆角 / 最小宽度（那就是又摆回一块灰样品台）；
-   * ④ 两张图各自的图注跟着居中（板居中、字左对齐会差出半个屏）。
+   * ④ 图注跟着居中（板居中、字左对齐会差出半个屏）。
    */
   it("预览按内容宽居中，不画样品台", () => {
     const selector = ".settings .lamp-preview,";
@@ -254,8 +254,8 @@ describe("样式表", () => {
     expect(rule).not.toContain("background");
     expect(rule).not.toContain("border-radius");
 
-    // 两张图各一行图注（「展开后」/「折叠后」），共用同一条规则：字号与灰度
-    // 不会各自漂移；不居中则板居中、字左对齐，两个左边缘差着半个屏。
+    // 图注一行小字（「展开后」或「折叠后」，跟着形态走），字号与灰度只有这一条；
+    // 不居中则板居中、字左对齐，两个左边缘差着半个屏。
     const captionStart = settingsCss.indexOf(".settings .preview-caption {");
     expect(captionStart, "找不到 .preview-caption").toBeGreaterThan(-1);
     const captionRule = settingsCss.slice(captionStart, settingsCss.indexOf("}", captionStart));
@@ -270,21 +270,23 @@ describe("样式表", () => {
    * 切换条」这条顺序就是需求本身；改回去不报错，只是又变回「两块预览」。
    * 读 TSX 源文本比渲染整页设置面板便宜得多。
    */
-  it("外观页两张样机收成一块预览区，说明在上、切换条紧贴在下", () => {
+  it("外观页只有一块预览区，说明在上、切换条紧贴在下", () => {
     const lookStart = settingsPanelSource.indexOf("function LookPreview(");
     expect(lookStart, "找不到 LookPreview").toBeGreaterThan(-1);
     const lookBlock = settingsPanelSource.slice(
       lookStart,
       settingsPanelSource.indexOf("\n}\n", lookStart),
     );
+    // 两种形态都在这一块里（二选一），且都只出现这一次 —— 再出现在「基础」
+    // 子页里，就是又被夹进设置项中间。
     expect(lookBlock, "展开样机没进预览区").toContain(
       "<LampPreview settings={settings} />",
     );
     expect(lookBlock, "折叠样机没进预览区").toContain(
       "<FoldPreview settings={settings} />",
     );
-    // 只此一处：再出现在「基础」子页里，就是又被夹进设置项中间。
     expect(settingsPanelSource.split("<FoldPreview settings={settings} />").length - 1).toBe(1);
+    expect(settingsPanelSource.split("<LampPreview settings={settings} />").length - 1).toBe(1);
 
     const hintAt = settingsPanelSource.indexOf("{m.previewHint}");
     const previewAt = settingsPanelSource.indexOf("<LookPreview settings={settings} />");
@@ -294,30 +296,113 @@ describe("样式表", () => {
     expect(tabsAt, "预览下面找不到子页切换条").toBeGreaterThan(-1);
     expect(hintAt, "说明必须在预览上方").toBeLessThan(previewAt);
     expect(previewAt, "预览正下方必须是切换条").toBeLessThan(tabsAt);
+  });
 
-    // 两种形态之间只用 1px 细线：不给整块区画底色、也不加圆角（见上面那条
-    // 「不画样品台」的三次事故）。
-    const sepStart = settingsCss.indexOf(".settings .preview-figure + .preview-figure {");
-    expect(sepStart, "找不到两形态之间的细线规则").toBeGreaterThan(-1);
-    const sepRule = settingsCss.slice(sepStart, settingsCss.indexOf("}", sepStart));
-    expect(sepRule).toContain("border-top: 1px solid var(--line)");
-    expect(sepRule).not.toContain("background");
-    expect(sepRule).not.toContain("border-radius");
+  /**
+   * 预览**跟着当前形态走，并且画三个会话**。
+   *
+   * 0.6.8 的约定正好相反：`LookPreview` 同时画「展开」和「折叠」两张，理由是
+   * 展开态下点折叠那三档时预览得能看见效果。用户的反馈是这两张里有一张**不是
+   * 他现在的样子** —— 一进外观页还得自己判断哪张是真的。现在只画当前那张，
+   * 折叠那三档的可发现性交给「形态」那一行的说明（`m.formHint`）承担。
+   *
+   * 三个是刻意的：两块牌看不出「多组才分层」，也演示不了 `done` 那档的 calm；
+   * 而 `max_signs` 最小是 4，三个不会让预览超出真灯能画的上限。
+   *
+   * 这条读的是 TSX 源文本（不是 CSS）：它钉的是呈现约定，用 `?raw` 比渲染
+   * 整页设置面板便宜得多。改回「两张同屏」不会报错，只是用户又要猜哪张是对的。
+   */
+  it("预览跟着当前形态走，只画一张，且画三个会话", () => {
+    const lookStart = settingsPanelSource.indexOf("function LookPreview(");
+    const lookBlock = settingsPanelSource.slice(
+      lookStart,
+      settingsPanelSource.indexOf("\n}\n", lookStart),
+    );
+    expect(lookBlock, "预览没跟 settings.collapsed 走").toContain(
+      "collapsed ? <FoldPreview settings={settings} /> : <LampPreview settings={settings} />",
+    );
+
+    const lampStart = settingsPanelSource.indexOf("function LampPreview(");
+    const lampBlock = settingsPanelSource.slice(
+      lampStart,
+      settingsPanelSource.indexOf("\n}\n", lampStart),
+    );
+    expect(
+      lampBlock.split("previewGroup(").length - 1,
+      "展开预览要画三块牌（三个会话）",
+    ).toBe(3);
+  });
+
+  /**
+   * 「圆角」在四种轮廓下都必须生效。
+   *
+   * 用户报的原话是「设置牌的形状和设置圆角冲突了，导致设置圆角不生效」。根因是
+   * 三个属性选择器争同一个属性：胶囊直接写 `--sign-radius: 0.75`、叶片 / 拱形
+   * 把四角写死成 0.62 / 0.1，它们和 `[data-sign-radius]` 那三条同为 (0,2,0) 的
+   * 特异性、落在同一个 `.lamp-root` 上，靠源码顺序取胜 —— 选了这三种轮廓，
+   * 圆角四档就整组按不动。
+   *
+   * 现在的分工：圆角给 `--radius-mult`（0 / 0.5625 / 1 / 2.25），轮廓只改基准数
+   * （rect 0.32、capsule 0.75、leaf 0.62、arch 0.6），乘出来才是角。三条不变量：
+   * ① 轮廓规则**不许再直接写 `--sign-radius`**；
+   * ② 每个轮廓都按 `--radius-mult` 缩放；
+   * ③ 矩形（默认档）的观感和改之前逐像素相同（0.18 / 0.32 / 0.72 三档的比值
+   *    正好是 0.5625 / 1 / 2.25）。
+   */
+  it("圆角在四种轮廓下都生效，轮廓只决定哪几个角大", () => {
+    // ① 胶囊不再覆盖 --sign-radius
+    const capsule = /\.lamp-root\[data-sign-outline="capsule"\]\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(capsule, "lamp.css 里找不到胶囊轮廓").not.toBe("");
+    expect(capsule, "轮廓不许再直接改 --sign-radius，那会盖掉圆角四档").not.toContain(
+      "--sign-radius:",
+    );
+    expect(capsule).toContain("--radius-big");
+    expect(capsule).toContain("var(--radius-mult)");
+
+    // ② 四条轮廓都乘同一个倍率
+    for (const outline of ["capsule", "leaf", "arch"]) {
+      const rule =
+        new RegExp(`\\.lamp-root\\[data-sign-outline="${outline}"\\]\\s*\\{[^}]*\\}`).exec(
+          lampCss,
+        )?.[0] ?? "";
+      expect(rule, `找不到 ${outline} 轮廓`).toContain("var(--radius-mult)");
+    }
+
+    // ③ 圆角四档都带倍率，且比值与 --sign-radius 一致（矩形观感不变）
+    const mults: Record<string, [string, string]> = {
+      square: ["0", "0"],
+      soft: ["0.18", "0.5625"],
+      round: ["0.72", "2.25"],
+    };
+    for (const [level, [radius, mult]] of Object.entries(mults)) {
+      const rule =
+        new RegExp(`\\.lamp-root\\[data-sign-radius="${level}"\\]\\s*\\{[^}]*\\}`).exec(
+          lampCss,
+        )?.[0] ?? "";
+      expect(rule, `找不到圆角 ${level}`).toContain(`--sign-radius: ${radius}`);
+      expect(rule, `圆角 ${level} 少了倍率`).toContain(`--radius-mult: ${mult}`);
+    }
+
+    // 大角走 `--radius-big`，小角走 `--radius-small`：叶片 / 拱形只是把这两个
+    // 值分到不同的角上，不再各自写死数字。
+    const board = /\.sign-board\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(board).toContain("border-radius: var(--radius-big)");
+    expect(lampCss).toContain("var(--radius-big) var(--radius-small) var(--radius-big)");
   });
 
   /**
    * 折叠预览**不能被「形态」门控**。
    *
-   * 「组名 / 序号 / 状态」三档只在折叠态生效，所以上一版把它写成
-   * `{settings.collapsed && <FoldPreview/>}`。后果是：展开态下点这三档，按钮只
-   * 换一个高亮、真灯一个像素不动、预览整块不出现 —— 用户读成「选择都选择不了」。
+   * 历史：上一版把折叠预览写成 `{settings.collapsed && <FoldPreview/>}`，展开态下
+   * 点「组名 / 序号 / 状态」三档，按钮只换一个高亮、真灯一个像素不动、预览整块
+   * 不出现 —— 用户读成「选择都选择不了」。当时的解法是两种形态同屏恒显。
    *
-   * 这条读的是 TSX 源文本（不是 CSS）：它钉的是「这一块必须常驻」这条呈现约定，
-   * 用 `?raw` 比渲染整页设置面板便宜得多。0.6.8 起它收进页顶的 `LookPreview`
-   * 里、和展开牌同屏，但**仍然不门控** —— 改回去不会报错，只会让那三档重新
-   * 变回「点了没反应」。
+   * 现在反过来按用户要求绑定形态（见上一条测试），但**不能退回
+   * `{settings.collapsed && ...}` 那种「展开时整块不画」**：那样折叠那张图在
+   * 展开态下连图注都不出现，用户又要问「折叠长什么样」。所以这里钉的是
+   * 「二选一、两态都有图」，而不是「必须有图但不许看形态」。
    */
-  it("折叠预览恒常显示，不跟形态走", () => {
+  it("折叠与展开各自有图，不走「展开时整块不画」的旧写法", () => {
     expect(settingsPanelSource).toContain("<FoldPreview settings={settings} />");
     expect(settingsPanelSource).not.toMatch(/settings\.collapsed\s*&&\s*<FoldPreview/);
   });
