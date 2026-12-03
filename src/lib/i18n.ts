@@ -873,7 +873,8 @@ export interface Messages {
   agentConnect: string;
   agentDisconnect: string;
   /**
-   * Claude Code 的第二条路：**HTTP 方式**接入（不需要命令存在）。
+   * 支持 HTTP hooks 的那几家的第二条路（Claude Code / CSC）：**HTTP 方式**接入
+   * （不需要命令存在）。
    *
    * 文案里必须点出代价 —— 开了局域网访问时这个端点会自己关掉（它没有 token，
    * 见 Rust 侧 `server::hook_report`）。不写这一句的话，用户会在打开局域网之后
@@ -883,7 +884,7 @@ export interface Messages {
   /** 已接入、想换另一条路时的按钮 */
   agentSwitchHttp: string;
   agentSwitchCommand: string;
-  /** 已接入时的接入方式说明（只在 Claude Code 那一行显示） */
+  /** 已接入时的接入方式说明（只在支持 HTTP 的那几家那一行显示） */
   agentModeHttp: string;
   /** DeepSeek Harness 的前置条件：官方不内置这套 hook，要用户自己挂桥接插件 */
   deepseekHarnessHint: string;
@@ -2281,7 +2282,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     agentConnectHttp: "用 HTTP 接入（不需要命令）",
     agentSwitchHttp: "改用 HTTP",
     agentSwitchCommand: "改用命令",
-    agentModeHttp: "接入方式 HTTP：不需要那条命令存在，所以「命令不在 PATH 上」这类失败不存在。代价：开了「允许局域网访问」时这个端点会关掉。",
+    agentModeHttp: "接入方式 HTTP：不经过本地命令，所以「程序被挪走 / 不在 PATH 上」这类失败不存在（免安装版尤其推荐）。代价：开了「允许局域网访问」时这个端点会关掉。",
     deepseekHarnessHint:
       "DeepSeek Harness 本身不带这类 hook：先装官方桥接插件 dsh-hooks-claude-code，在 profile 的 cordis.patch.yml 里把 configPath 指到 ~/.dsh/hooks.json，再重启 dsh。上面的按钮只负责写这份 hooks.json，不会改你的 YAML。",
     approveTools: "从灯上审批",
@@ -2322,7 +2323,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     approvalLogSource: (source) =>
       ({ lamp: "灯上", web: "手机", api: "接口" } as Record<string, string>)[source] ??
       source,
-    agentModeCommand: "接入方式 命令",
+    agentModeCommand:
+      "接入方式 命令：依赖 signalhub 程序留在接入时的那个位置 —— 挪动免安装目录后要重新接入，或者改成 HTTP。",
     cliAgentsTitle: "其他工具",
     cliAgentsHint:
       "两条路，按对方的情况挑。包一条命令：不管对方是什么，只要能跑命令就行 —— 跑起来报「执行中」，退出后按退出码报「已完成 / 出错」，不用它有任何 hook 支持。在它自己的事件钩子里调：对方有事件钩子时更精细（能区分「需要授权」和「出错」）—— 上面列表里没有的、但有 hook 配置的智能体走这条。VS Code 系里跑在集成终端（含任务）的用第一条；只活在侧边栏面板里的扩展（Cline / Roo Code / Continue 这类）接不了 —— 它既没有可包的进程，也没有可写的 hook 配置。",
@@ -3644,7 +3646,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     agentConnectHttp: "Connect over HTTP (no command needed)",
     agentSwitchHttp: "Switch to HTTP",
     agentSwitchCommand: "Switch to command",
-    agentModeHttp: "Mode: HTTP. No command has to exist, so \"the command is not on PATH\" cannot happen. The trade-off: this endpoint is switched off while \"Allow LAN access\" is on.",
+    agentModeHttp: "Mode: HTTP. No local command is involved, so \"the program was moved\" or \"it is not on PATH\" cannot happen (recommended for the portable build). The trade-off: this endpoint is switched off while \"Allow LAN access\" is on.",
     deepseekHarnessHint:
       "DeepSeek Harness has no built-in hooks of this kind: install the official bridge plugin dsh-hooks-claude-code, point configPath in your profile's cordis.patch.yml at ~/.dsh/hooks.json, then restart dsh. The button above only writes that hooks.json — your YAML is left alone.",
     approveTools: "Approve from the lamp",
@@ -3686,7 +3688,8 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     approvalLogSource: (source) =>
       ({ lamp: "lamp", web: "phone", api: "API" } as Record<string, string>)[source] ??
       source,
-    agentModeCommand: "Mode: command",
+    agentModeCommand:
+      "Mode: command. It relies on the signalhub program staying where it was when you connected — after moving the portable folder, reconnect or switch to HTTP.",
     cliAgentsTitle: "Other tools",
     cliAgentsHint:
       "Two ways; pick by what the tool gives you. Wrap a command: it does not matter what the tool is, as long as it can run a command — it reports Working while it runs and Done / Error by exit code when it finishes, and the tool needs no hook support at all. Call it from its own event hooks: finer-grained when the tool has them (it can tell Needs permission from Error apart) — use this for anything with hook config that is not in the list above. For VS Code: anything running in the integrated terminal (tasks included) uses the first way; extensions that live only in a side panel (Cline, Roo Code, Continue and the like) cannot be hooked at all — they offer neither a process to wrap nor a config file to write.",

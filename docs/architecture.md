@@ -2386,6 +2386,26 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **踩过的坑**：`working` 的默认 TTL 历史上改过三次（60 → 90 → 300 → 600 → 180 秒），每一次都只调数字、没动探活，所以「灯在说谎」的一头始终没被修掉。这次的回归测试（`every_state_has_a_ttl_and_the_busy_ones_are_honest`）同时钉住两端：不短于 2 分钟（一轮回答至少这么长）、不长于 5 分钟（再长就是替不说话的会话编故事），并断言长任务 TTL 必须盖过默认值。
 
+### 3.35.38 CSC 接不上：免安装版的命令路径，与 Windows 的三处平台差异
+
+**用户报的现象**：Windows 免安装版（`_x64_portable.zip`）的用户在接入 costrict（CSC）时失败。顺带的疑问是「一键接入写进去的是不是都必须有那个 CLI，能不能改成 HTTP 汇总」—— 这个疑问指对了方向：命令式接入确实依赖一个**具体路径上的可执行文件**，而免安装版最不确定的正是这一点。
+
+**先回答机制**：11 家里 9 家只有命令式（配置里写 `<CLI> hook <agent>`）；只有文档里写明 HTTP hooks 的那两家能做 HTTP 式 —— Claude Code 从 0.5 起就有，**CSC 从这一版起也有**（见下）。所以「不用 CLI」不是所有家都能做到，但能做的这两家已经全开了。
+
+**一、给 CSC 开 HTTP 式接入（`hooks::supports_http`）。** 依据是 CoStrict 官方 hooks 指南里的「HTTP hooks」一节：`{"type":"http","url":…}` 与 Claude Code 同形，并且明说端点收到的 JSON 与命令式 hook 在 stdin 上收到的一样。`/v1/hooks/{agent}` 那侧本来就按 agent 名取映射表，所以服务端一行没改。
+
+- URL 里的名字必须用 `cli_name(agent)` 而不是写死 `claude-code`：写错不会报错，只会把 CSC 的会话按 Claude Code 的规则记 —— 最难查的一种「看起来能用」。
+- **审批（`/v1/approve`）仍然只给 Claude Code**：CSC 的指南说了端点收到什么，没说返回的 `hookSpecificOutput` 怎么被处理。上报能通、确认框搬不过去，比两端都不支持更难查。
+- 界面上的名单在前端（`HTTP_AGENTS`）、拒绝在后端，两处必须一起改；单测钉住 CSC 的 URL 是 `/v1/hooks/csc`。
+
+**二、Windows 上 npm 装的 CLI 是 `.cmd`，不是 `.exe`（`hooks::candidates`）。** 这是同一个平台差异的另一半：`Path::is_file()` 不做 PATHEXT 展开，而 `csc` / `claude` / `codex` / `gemini` 在 Windows 上装出来的都是 `xxx.cmd` 转发脚本（真身是 `node xxx.js`）。只找 `.exe` 和裸名的后果是：接入页把明明装了的智能体标成「未安装」，或者把一条跑得起来的命令判成「命令跑不起来」。现在按 `.exe` → `.cmd` → `.bat` → 裸名 的顺序找，`binary_name` 也一并剥这三种后缀（否则配置里写的 `…\csc.cmd` 和 PATH 上的 `csc` 会被当成两个程序）。
+
+**三、UTF-8 BOM（`hooks::read_config_text`）。** Windows 用户用记事本「另存为 UTF-8」、或 PowerShell 5 的 `Out-File` 改过 `settings.json` 之后，文件头会多一个 U+FEFF；`serde_json` 不认它，报的是 `expected value at line 1 column 1`。于是「一键接入」中止在「不是合法 JSON」上，而那个文件一个字都没错。所有读用户配置的入口现在都走 `read_config_text`（剥 BOM 后再解析），写回去是不带 BOM 的干净 JSON。
+
+**没有改的**：免安装版从压缩包里直接双击运行时会落到临时解压目录，写进配置的绝对路径在关掉后就不存在了。这一条无法在应用内修（那个路径是事实），只能靠接入页的「命令跑不起来」提示把人引到 HTTP 式或重新解压到固定位置。
+
+**验收**：`cargo test --lib`（CSC 的 HTTP 形状、BOM、既有 679 条）、`clippy -D warnings`、`tsc`、前端 352、`build`。Windows 的 `.cmd` 查找只有 Windows CI 会跑（`#[cfg(all(windows, test))]`），macOS 本地编不进去 —— 与 §3.35.34 那条「cfg 里的代码本地看不见」是同一类风险。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置

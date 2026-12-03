@@ -1132,15 +1132,23 @@ a successful switch, pi emits session_shutdown for the old extension instance…
 
 Hermes 没有「需要授权」事件，所以接不了 `permission` 那一档（同 Gemini）。
 
-### 4.16 HTTP 方式接入（`--http`，目前只有 Claude Code）
+### 4.16 HTTP 方式接入（`--http`，Claude Code 与 CSC）
 
-命令式接入最现实的失败是**那条命令跑不起来**：应用被挪走、裸命令名不在 GUI 进程的
-`PATH` 上……而智能体执行一个不存在的程序**不会报错**（它照常继续，灯也不亮）。
+命令式接入最现实的失败是**那条命令跑不起来**：应用被挪走（免安装版尤其常见）、裸命令名
+不在 GUI 进程的 `PATH` 上……而智能体执行一个不存在的程序**不会报错**（它照常继续，
+灯也不亮）。
 
 HTTP 方式把这一整类失败去掉：配置里写的是一条本地 URL，智能体的进程自己 POST 过来。
 
+目前只对**文档里写明了 HTTP hooks** 的两家开放：Claude Code 与 CSC（CoStrict CLI）。
+CSC 是 Claude Code 的分支，官方 hooks 指南有独立的「HTTP hooks」一节，示例形状与下面
+完全一致，并且写明端点收到的 JSON 与命令式 hook 在 stdin 上收到的一样 —— 所以服务端
+`/v1/hooks/{agent}` 不用为它做任何事。其余几家（Codex / Cursor / Gemini / Goose /
+WorkBuddy）**刻意不开**：没有查过的映射不写，否则失败形态是「装上了、永远不亮」。
+
 ```bash
 signalhub install hooks claude-code --http   # 需要 app 正在运行（要读它的端口）
+signalhub install hooks csc --http           # 写进 ~/.costrict/settings.json
 ```
 
 写进 `~/.claude/settings.json` 的是：
@@ -1194,7 +1202,7 @@ signalhub install hooks claude-code --http   # 需要 app 正在运行（要读�
 | 延迟 | 每次事件一个进程 | 一次本地 HTTP |
 | 「正在做什么」那一行 | CLI 生成 | 应用生成（同一组词，见 `lang.rs`） |
 | 局域网访问开着时 | 照常工作 | **端点关闭（403）** |
-| 适配范围 | 11 家 | 只有 Claude Code |
+| 适配范围 | 11 家 | Claude Code、CSC |
 
 两种模式写进**同一个**配置，所以「换一种」是原地改写整条 handler（不会留下
 `url` 和 `command` 并存的怪条目），`uninstall` 也两种都认。
@@ -1214,8 +1222,10 @@ Claude Code 每次要问「这个工具调用可以吗」时，`PermissionReques
 | 接入页 `SettingsPanel` | 开关只在 `agent.id === "claude-code" && agent.http` 时渲染 |
 
 理由不是「漏了白名单」：**只有 Claude Code 的文档写清了 HTTP hook 可以回一个决定**。
-其余几家（Codex / CSC / WorkBuddy…）虽然 `PermissionRequest` 事件在映射表里与
-Claude Code 同构（`map_claude` 共用），但那只让灯能变红，不等于确认框能搬过来。
+CSC 虽然能走 HTTP **上报**（§4.16），但它的指南只说了端点收到什么、没写返回的
+`hookSpecificOutput` 怎么被处理，所以审批这一条仍不开 —— 上报能通、确认框搬不过去，
+比两端都不支持更难查。其余几家（Codex / WorkBuddy…）虽然 `PermissionRequest` 事件在
+映射表里与 Claude Code 同构（`map_claude` 共用），但那只让灯能变红，不等于确认框能搬过来。
 尤其桌面版 WorkBuddy：本机 `hooks.log` 里从未出现过 `PermissionRequest`，红色来自
 `Notification` 的 `notification_type: "permission_prompt"`；官方 hooks 参考也只把
 `PermissionRequest` 列在事件家族枚举里，没有 HTTP hook 返回决策的格式说明。

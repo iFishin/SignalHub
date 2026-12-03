@@ -194,7 +194,7 @@ struct Flags {
     /// `discover` 专用：扫哪个目录，默认主目录。
     discover_root: Option<String>,
     dry_run: bool,
-    /// `install hooks`：用 **HTTP 方式**接入（不需要命令，目前只有 Claude Code）。
+    /// `install hooks`：用 **HTTP 方式**接入（不需要命令；Claude Code 与 CSC）。
     http: bool,
     /// `install hooks --approve`：装「从灯上审批」（C3）。**隐含 `--http`** ——
     /// 审批就是 HTTP hook 回一个决定，没有别的形态。

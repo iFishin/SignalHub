@@ -306,7 +306,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   signalhub on | off                 monitor 的简写
   signalhub install hooks <智能体>   把 hook 写进智能体的配置文件
                                      加 --http 改用 HTTP 方式（不需要命令，
-                                     只有 Claude Code 支持；应用要在跑）
+                                     Claude Code / CSC 支持；应用要在跑）
                                      加 --approve 装「从灯上审批」（隐含 --http，
                                      要应用在跑；见 README「从灯上审批」）
   signalhub uninstall hooks <智能体> 移除本工具写进去的 hook
@@ -497,8 +497,8 @@ Usage:
   signalhub on | off                 Shorthand for monitor
   signalhub install hooks <agent>    Write hooks into an agent's config file
                                      add --http to use the HTTP mode instead
-                                     (no command needed; Claude Code only; the
-                                     app must be running)
+                                     (no command needed; Claude Code and CSC;
+                                     the app must be running)
                                      add --approve for approval-from-the-lamp
                                      (implies --http; see README)
   signalhub uninstall hooks <agent>  Remove the hooks this tool wrote

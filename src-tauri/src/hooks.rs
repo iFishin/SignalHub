@@ -313,7 +313,7 @@ pub fn is_installed(agent: Agent) -> bool {
     let Ok(path) = config_path(agent) else {
         return false;
     };
-    fs::read_to_string(&path)
+    read_config_text(&path)
         .map(|text| config_has_our_hooks(&text))
         .unwrap_or(false)
 }
@@ -355,7 +355,7 @@ pub fn installed_command(agent: Agent) -> Option<String> {
         // 失败，那条诊断就永远报不出来。
         InstallKind::PluginFile => plugin_command_at(&path),
         InstallKind::JsonHooks => {
-            let text = fs::read_to_string(&path).ok()?;
+            let text = read_config_text(&path).ok()?;
             installed_command_in(&text)
         }
     }
@@ -663,6 +663,51 @@ pub fn config_path(agent: Agent) -> Result<PathBuf, String> {
     crate::config::home_dir()
         .map(|home| home.join(agent.config_relative_path()))
         .ok_or_else(|| "找不到用户主目录".to_string())
+}
+
+/// 读一份用户的配置文件，**去掉文件头的 UTF-8 BOM**。
+///
+/// 这件事在 Windows 上不是理论问题：记事本「另存为 UTF-8」和 PowerShell 5 的
+/// `Out-File` 都会写一个 U+FEFF，而 `serde_json` 不认它 —— 报的是
+/// `expected value at line 1 column 1`。于是「一键接入」会中止在「不是合法 JSON」
+/// 上，可那个文件本身一个字都没错，用户完全看不出该怎么办（那正是他刚用记事本
+/// 打开过的地方）。
+///
+/// 只在**读**的时候容忍：写回去的是不带 BOM 的干净 JSON，对方（Node / Rust）
+/// 读它没有任何问题。所有读用户配置的地方都必须走这里，否则「能装但装不上」
+/// 会按路径分叉出更难查的形态。
+fn read_config_text(path: impl AsRef<Path>) -> io::Result<String> {
+    let text = fs::read_to_string(path)?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+/// 文本里有没有 `//` 或 `/* */` 注释（JSONC）。
+///
+/// 只用来把「不是合法 JSON」这句笼统的报错说得更具体，**不做解析**。
+/// 必须跳过字符串内部：`{"url":"http://127.0.0.1"}` 里那两个斜杠不是注释，
+/// 报错时指着它说「你有注释」只会让人更困惑。
+fn looks_like_jsonc(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &c) in chars.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+        } else if c == '/' && matches!(chars.get(i + 1), Some('/') | Some('*')) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 我们自己的 CLI 文件名。装了包的用户手上**没有** `signalhub` 这个命令，只有
@@ -1290,7 +1335,7 @@ impl Agent {
 fn plugin_command_at(root: &std::path::Path) -> Option<String> {
     // 单文件的家（opencode / Pi）：直接看那个文件
     if root.is_file() {
-        let text = fs::read_to_string(root).ok()?;
+        let text = read_config_text(root).ok()?;
         return plugin_command_in(&text);
     }
     // 目录的家（Hermes）：看目录里**任意一份**文件 —— 目录整个是我们的，
@@ -1299,7 +1344,7 @@ fn plugin_command_at(root: &std::path::Path) -> Option<String> {
         .ok()?
         .flatten()
         .find_map(|entry| {
-            let text = fs::read_to_string(entry.path()).ok()?;
+            let text = read_config_text(entry.path()).ok()?;
             plugin_command_in(&text)
         })
 }
@@ -1332,7 +1377,7 @@ pub fn plugin_is_current(agent: Agent) -> bool {
         return false;
     };
     if root.is_file() {
-        return fs::read_to_string(&root)
+        return read_config_text(&root)
             .ok()
             .and_then(|text| plugin_format_in(&text))
             == Some(PLUGIN_FORMAT);
@@ -1340,7 +1385,7 @@ pub fn plugin_is_current(agent: Agent) -> bool {
     fs::read_dir(root)
         .map(|entries| {
             entries.flatten().any(|entry| {
-                fs::read_to_string(entry.path())
+                read_config_text(entry.path())
                     .ok()
                     .and_then(|text| plugin_format_in(&text))
                     == Some(PLUGIN_FORMAT)
@@ -1379,7 +1424,23 @@ pub fn install(agent: Agent, dry_run: bool) -> Result<Report, String> {
     Ok(report)
 }
 
-/// 用 **HTTP 方式**接入（目前只有 Claude Code 支持）。
+/// 这家智能体能不能走 HTTP 式接入。
+///
+/// 判据只有一条：**它有可对照的文档事实**，不是「它和 Claude Code 长得像」。
+///
+/// - **Claude Code**：HTTP hook 是官方能力（`{"type":"http","url":…}`）。
+/// - **CSC（CoStrict CLI）**：它是 Claude Code 的分支，官方 hooks 指南里有独立的
+///   「HTTP hooks」一节，示例就是 `{"type":"http","url":…}`，并且写明端点收到的
+///   JSON 与命令式 hook 在 stdin 上收到的完全一样 —— 也就是我们 `hook_report`
+///   那一侧不用为它做任何事。
+///
+/// 其余几家**刻意不开**：Codex / Cursor / Gemini / Goose 的 HTTP 支持没有查过，
+/// 而写错一条 hook 的后果是「装上了、永远不亮、两边都不报错」。
+pub fn supports_http(agent: Agent) -> bool {
+    matches!(agent, Agent::ClaudeCode | Agent::Csc)
+}
+
+/// 用 **HTTP 方式**接入。
 ///
 /// 和命令式的差别只有一个：配置里写的是一条本地 URL，而不是一条要跑起来的命令。
 /// 于是**「命令不在 PATH 上 / 应用被挪走了」这一整类失败都不存在** —— 那是接入页
@@ -1390,24 +1451,28 @@ pub fn install(agent: Agent, dry_run: bool) -> Result<Report, String> {
 /// 用户就永远不知道自己的配置里写了什么。端口变了重装一次即可 —— 而重装是我们
 /// 在界面上明确引导的动作。
 pub fn install_http(agent: Agent, port: u16, dry_run: bool) -> Result<Report, String> {
-    if agent != Agent::ClaudeCode {
-        // 其余几家没有可对照的文档事实：不写「验证过的映射」之外的东西
-        return Err("HTTP 方式目前只支持 Claude Code".to_string());
+    if !supports_http(agent) {
+        // 其余几家没有可对照的文档事实：不写「已验证的映射」之外的东西
+        return Err(format!(
+            "HTTP 方式目前只支持 Claude Code 与 CSC；{} 只能用命令式接入",
+            agent.name()
+        ));
     }
-    let url = hook_url(port);
+    let url = hook_url(agent, port);
     let path = config_path(agent)?;
 
     // **装了也会被静默跳过的一种情况**，所以宁可在这里拒绝。见 `url_allowed`。
-    if let Some(text) = fs::read_to_string(&path).ok()
+    if let Some(text) = read_config_text(&path).ok()
         && url_allowed(&text, &url) == Some(false)
     {
         return Err(format!(
             "{} 里定义了 allowedHttpHookUrls，而 {url} 不在里面 —— \
-             定义了这个键之后，Claude Code 只会运行列表里匹配的 HTTP hook，\
+             定义了这个键之后，{} 只会运行列表里匹配的 HTTP hook，\
              其余的一律不跑（那就是「装上了却永远不亮」）。\
              请在 allowedHttpHookUrls 里加上 \"http://127.0.0.1:*\"，\
              或者删掉这个键，然后再点一次。",
-            path.display()
+            path.display(),
+            agent.name()
         ));
     }
 
@@ -1433,7 +1498,7 @@ pub fn install_approve(
         // 只有 Claude Code 的文档里写清了「HTTP hook 可以回一个决定」
         return Err("从灯上审批目前只支持 Claude Code".to_string());
     }
-    let url = hook_url(port);
+    let url = hook_url(agent, port);
     let approve = HookSpec::Approve {
         url: approve_url(port),
         token: token.to_string(),
@@ -1442,7 +1507,7 @@ pub fn install_approve(
 
     // 两条地址都要过白名单判定：定义了这个键之后，不在列表里的 hook 会被静默跳过
     // ——「装上了却永远不亮」正是这个项目最不能接受的一种失败（见 `url_allowed`）。
-    if let Ok(text) = fs::read_to_string(&path) {
+    if let Ok(text) = read_config_text(&path) {
         for candidate in [&url, &approve.as_text()] {
             if url_allowed(&text, candidate) == Some(false) {
                 return Err(format!(
@@ -1513,9 +1578,17 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 /// 上报服务的本地端点。**只绑回环**（见 `server::bind_host`），所以写死的
-/// `127.0.0.1` 和实际监听地址一致；端口是运行时才知道的。
-fn hook_url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}{HOOK_PATH_PREFIX}claude-code")
+/// `127.0.0.1` 和实际监听地址一致；端口和智能体名都是运行时才知道的。
+///
+/// 路径里的 `{agent}` 是服务端 `/v1/hooks/{agent}` 那一段，决定用哪张事件映射表
+/// —— 写成 `claude-code` 的 CSC 配置会被按 Claude Code 的规则解析，看起来能跑，
+/// 但会话名和工具名都对不上（那种错最难查）。所以这里必须用上报名
+/// （[`cli_name`]），不能用品牌名。
+fn hook_url(agent: Agent, port: u16) -> String {
+    format!(
+        "http://127.0.0.1:{port}{HOOK_PATH_PREFIX}{}",
+        cli_name(agent)
+    )
 }
 
 /// 审批端点的地址（C3）。
@@ -1533,7 +1606,7 @@ pub(crate) const APPROVE_TIMEOUT_SECS: u32 = 60;
 /// 换一种、或者知道「为什么我改不了 PATH 也没关系」。
 pub fn installed_http(agent: Agent) -> Option<bool> {
     let path = config_path(agent).ok()?;
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_config_text(path).ok()?;
     installed_http_in(&text)
 }
 
@@ -1690,7 +1763,7 @@ pub fn preset_installed(preset: &Preset) -> bool {
         Preset::Custom(custom) => custom
             .config_path()
             .ok()
-            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|path| read_config_text(path).ok())
             .is_some_and(|text| config_has_our_hooks(&text)),
     }
 }
@@ -1701,7 +1774,7 @@ pub fn preset_installed_command(preset: &Preset) -> Option<String> {
         Preset::Custom(custom) => custom
             .config_path()
             .ok()
-            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|path| read_config_text(path).ok())
             .and_then(|text| installed_command_in(&text)),
     }
 }
@@ -1769,7 +1842,7 @@ fn install_plugin_files(agent: Agent, dry_run: bool) -> Result<Report, String> {
     let mut changed = false;
     let mut exists = false;
     for (path, source) in &files {
-        match fs::read_to_string(path) {
+        match read_config_text(path) {
             Ok(text) if text == *source => exists = true,
             Ok(_) => {
                 exists = true;
@@ -1844,7 +1917,7 @@ fn install_at(
     path: &Path,
     dry_run: bool,
 ) -> Result<Report, String> {
-    let existing: Option<String> = match fs::read_to_string(path) {
+    let existing: Option<String> = match read_config_text(path) {
         Ok(text) => Some(text),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(format!("读取 {} 失败: {err}", path.display())),
@@ -1856,9 +1929,18 @@ fn install_at(
         Some(text) if text.trim().is_empty() => Map::new(),
         Some(text) => serde_json::from_str::<Value>(text)
             .map_err(|err| {
+                // 「不是合法 JSON」太笼统：Windows 上常见的是注释（JSONC）和 BOM，
+                // 前者我们已经能说清楚，后者在 `read_config_text` 里剥掉了。
+                // 注释不能替用户剥 —— 那会在写回时把注释整片丢掉（见模块头第 2 条）。
+                let comment_hint = if looks_like_jsonc(text) {
+                    "这个文件里写着 // 或 /* */ 注释（JSONC）。本工具不会整份重写它，\
+                     否则你的注释会被丢掉 —— 请手动把 hook 加进 \"hooks\" 键，\
+                     或者先去掉注释再点一次。"
+                } else {
+                    "请先修好它，或手动添加 hook。"
+                };
                 format!(
-                    "{} 不是合法 JSON（{err}），已中止以免破坏你的配置。\
-                     请先修好它，或手动添加 hook。",
+                    "{} 不是合法 JSON（{err}），已中止以免破坏你的配置。{comment_hint}",
                     path.display()
                 )
             })?
@@ -1979,7 +2061,7 @@ fn uninstall_at(path: &Path, dry_run: bool) -> Result<Report, String> {
         plugin: None,
     };
 
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) = read_config_text(path) else {
         // 文件不存在就已经是「卸载完了」，不是错误
         return Ok(empty(dry_run));
     };
@@ -2157,7 +2239,17 @@ fn is_our_hook_command(command: &str) -> bool {
 /// 出现另一种平台的写法是可能的，这里不该有平台差异。
 fn binary_name(program: &str) -> &str {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    name.strip_suffix(".exe").unwrap_or(name)
+    // Windows 上 PATH 里的命令三种扩展名都算「同一个程序」：npm 全局安装的
+    // CLI 是 `.cmd`，原生的是 `.exe`，老脚本是 `.bat`。剥掉之后
+    // `on_path(binary_name(…))` 才能把配置里写的 `C:\…\csc.cmd` 与 PATH 上的
+    // `csc` 认成同一个东西。
+    let lower = name.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat"] {
+        if name.len() > ext.len() && lower.ends_with(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
 }
 
 /// 取命令的第一个词，能正确处理带引号的路径。
@@ -2395,13 +2487,24 @@ fn on_path(name: &str) -> Option<PathBuf> {
 
 /// 一个目录里，这个命令可能叫什么。
 ///
-/// **Windows 上必须把 `.exe` 也试一遍。** `Path::is_file()` 不做 PATHEXT 展开，
-/// 只找 `signalhub` 的话在 Windows 上永远找不到 —— 后果是 `signalhub_on_path()`
-/// 恒为 false、装 hook 时永远写绝对路径（能用），但用户照着文档把二进制放进
-/// PATH 也白放，而文档偏偏是这么建议的。
+/// **Windows 上必须把 `.exe` / `.cmd` / `.bat` 都试一遍。** `Path::is_file()`
+/// 不做 PATHEXT 展开：
+///
+/// - 少了 `.exe`，「signalhub 已在 PATH 里」永远为假；
+/// - 少了 `.cmd` / `.bat`，**所有 npm 全局安装的 CLI 都认不出来** —— `csc`、
+///   `claude`、`codex`、`gemini` 在 Windows 上装的都是 `xxx.cmd` 这个转发脚本，
+///   真身是 `node xxx.js`。后果是接入页把「装了」说成「未安装」（或者把一条
+///   明明能跑的命令判成「跑不起来」），用户会以为这功能坏了。
+///
+/// 顺序按「真身优先」：`.exe` 是原生的，`.cmd` / `.bat` 是 shim，裸名放最后。
 #[cfg(windows)]
-fn candidates(dir: &Path, name: &str) -> [PathBuf; 2] {
-    [dir.join(format!("{name}.exe")), dir.join(name)]
+fn candidates(dir: &Path, name: &str) -> [PathBuf; 4] {
+    [
+        dir.join(format!("{name}.exe")),
+        dir.join(format!("{name}.cmd")),
+        dir.join(format!("{name}.bat")),
+        dir.join(name),
+    ]
 }
 
 #[cfg(not(windows))]
@@ -2422,26 +2525,40 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Windows 上 PATH 里的可执行文件带 `.exe`，而 `Path::is_file()` 不做 PATHEXT
-/// 展开 —— 少了这一步，「signalhub 已在 PATH 里」永远判成否。这条只有 Windows
-/// 的 CI 会跑，本机（macOS）编不进去。
+/// Windows 上 PATH 里的命令带扩展名，而 `Path::is_file()` 不做 PATHEXT
+/// 展开 —— 少了这一步，「signalhub 已在 PATH 里」永远判成否，npm 装的
+/// `csc.cmd` / `claude.cmd` 也永远认不出来。这条只有 Windows 的 CI 会跑，
+/// 本机（macOS）编不进去。
 #[cfg(all(windows, test))]
 #[test]
-fn path_lookup_tries_the_exe_suffix() {
+fn path_lookup_tries_the_windows_extensions() {
     let names: Vec<String> = candidates(Path::new(r"C:\bin"), "signalhub")
         .iter()
         .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["signalhub.exe", "signalhub"]);
+    assert_eq!(
+        names,
+        vec!["signalhub.exe", "signalhub.cmd", "signalhub.bat", "signalhub"]
+    );
 
     // 真的找一个必然存在的命令，确认这条路走得通
     let found = on_path("cmd").or_else(|| on_path("powershell"));
     assert!(found.is_some(), "PATH 里总该有 cmd 或 powershell");
     assert_eq!(
-        found.unwrap().extension().and_then(|ext| ext.to_str()),
+        found
+            .unwrap()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
         Some("exe"),
         "找到的应该是带 .exe 的那个"
     );
+
+    // npm 全局安装的 CLI 在 PATH 上是 `.cmd`：名字要能被 `binary_name` 剥回裸名，
+    // 否则「配置里写的是 xxx.cmd、PATH 上也有它」会被判成两个不同的程序
+    assert_eq!(binary_name(r"C:\Users\me\AppData\Roaming\npm\csc.cmd"), "csc");
+    assert_eq!(binary_name("CSC.CMD"), "CSC");
 }
 
 #[cfg(test)]
@@ -3575,6 +3692,67 @@ mod tests {
         assert!(plugin_command_in("// signalhub-hook:   \n").is_none());
     }
 
+    /// Windows 记事本留下的 UTF-8 BOM 不该让接入中止。
+    ///
+    /// 这条来自真机反馈：Windows 用户用记事本改过 settings.json（「另存为 UTF-8」
+    /// 会写一个 U+FEFF），之后一键接入就报「不是合法 JSON」—— 而那文件本身是好的。
+    /// `serde_json` 不认 BOM，所以读入口必须剥掉它。
+    #[test]
+    fn a_bom_written_by_notepad_does_not_abort_the_install() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        fs::write(&path, "\u{feff}{\"theme\":\"dark\"}\n").unwrap();
+
+        let report = install_at(
+            Agent::Csc,
+            &HookSpec::Command(CMD.to_string()),
+            None,
+            &path,
+            false,
+        )
+        .expect("带 BOM 的配置是好的，不该判成「不是合法 JSON」");
+        assert_eq!(report.added.len(), events(Agent::Csc).len());
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.starts_with('\u{feff}'), "写回去的应该是干净的 JSON");
+        // 别人的键一个字都不能少
+        assert!(text.contains("\"theme\""), "{text}");
+        // 装完必须认得出是我们写的 —— 否则界面会显示「未接入」，用户会再点一次
+        assert!(config_has_our_hooks(&text), "{text}");
+    }
+
+    /// 带注释的配置（JSONC）：**照样中止**（整份重写会丢注释），但错误信息必须
+    /// 说清是哪一种问题，并给出下一步 —— 一句「不是合法 JSON」等于把用户晾在那儿。
+    #[test]
+    fn a_jsonc_config_is_refused_with_an_actionable_message() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let original = "{\n  // 我的主题\n  \"theme\": \"dark\"\n}\n";
+        fs::write(&path, original).unwrap();
+
+        let err = install_at(
+            Agent::Csc,
+            &HookSpec::Command(CMD.to_string()),
+            None,
+            &path,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("注释"), "{err}");
+        assert!(err.contains("手动"), "{err}");
+        // 一个字节都不能改：中止的语义就是「原样留着」
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    /// 判断注释时不能把字符串里的 `//` 也算上 —— 我们自己的 URL 就长那样。
+    #[test]
+    fn url_slashes_are_not_mistaken_for_comments() {
+        assert!(!looks_like_jsonc(r#"{"url":"http://127.0.0.1:41320/v1/hooks/csc"}"#));
+        assert!(!looks_like_jsonc(r#"{"a":"/* not a comment */"}"#));
+        assert!(looks_like_jsonc("{\n  // hi\n}"));
+        assert!(looks_like_jsonc("{ /* hi */ }"));
+    }
+
     #[test]
     fn backup_is_not_written_when_there_is_nothing_to_back_up() {
         let dir = TempDir::new();
@@ -3591,7 +3769,7 @@ mod tests {
     fn http_hooks_point_at_loopback_with_the_safety_fields() {
         let dir = TempDir::new();
         let path = dir.file("settings.json");
-        let spec = HookSpec::Http { url: hook_url(41320) };
+        let spec = HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) };
         install_at(Agent::ClaudeCode, &spec, None, &path, false).unwrap();
 
         let root = read(&path);
@@ -3631,7 +3809,7 @@ mod tests {
         install_at(Agent::ClaudeCode, &HookSpec::Command(CMD.to_string()), None, &path, false).unwrap();
         let report = install_at(
             Agent::ClaudeCode,
-            &HookSpec::Http { url: hook_url(41320) },
+            &HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) },
             None,
             &path,
             false,
@@ -3686,7 +3864,7 @@ mod tests {
         };
         install_at(
             Agent::ClaudeCode,
-            &HookSpec::Http { url: hook_url(41320) },
+            &HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) },
             Some(&approve),
             &path,
             false,
@@ -3706,7 +3884,7 @@ mod tests {
         // 再装一遍（幂等）：不该变成两条
         install_at(
             Agent::ClaudeCode,
-            &HookSpec::Http { url: hook_url(41320) },
+            &HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) },
             Some(&approve),
             &path,
             false,
@@ -3727,7 +3905,7 @@ mod tests {
         };
         install_at(
             Agent::ClaudeCode,
-            &HookSpec::Http { url: hook_url(41320) },
+            &HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) },
             Some(&approve),
             &path,
             false,
@@ -3754,7 +3932,7 @@ mod tests {
 
         install_at(
             Agent::ClaudeCode,
-            &HookSpec::Http { url: hook_url(41320) },
+            &HookSpec::Http { url: hook_url(Agent::ClaudeCode, 41320) },
             None,
             &path,
             false,
@@ -3798,7 +3976,7 @@ mod tests {
     /// HTTP hook，不是「不限制」。
     #[test]
     fn the_allowlist_reads_as_documented() {
-        let url = hook_url(41320);
+        let url = hook_url(Agent::ClaudeCode, 41320);
         assert_eq!(url_allowed("{}", &url), None, "没有这个键 = 不限制");
         assert_eq!(url_allowed(r#"{"allowedHttpHookUrls": []}"#, &url), Some(false));
         assert_eq!(
@@ -3814,11 +3992,57 @@ mod tests {
     /// 其余几家**没有** HTTP 方式：没有可对照的文档事实就不写
     /// （见文件头的「只验证过的映射」）。
     #[test]
-    fn http_install_is_refused_for_everybody_but_claude_code() {
-        for agent in [Agent::Codex, Agent::Cursor, Agent::Gemini, Agent::Goose] {
+    fn http_install_is_refused_for_everybody_but_the_documented_families() {
+        for agent in [
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::Gemini,
+            Agent::Goose,
+            Agent::DeepSeekHarness,
+            Agent::WorkBuddy,
+        ] {
             let err = install_http(agent, 41320, true).unwrap_err();
             assert!(err.contains("Claude Code"), "{agent:?}: {err}");
         }
+        // 支持的那两家不该报错
+        for agent in [Agent::ClaudeCode, Agent::Csc] {
+            assert!(supports_http(agent), "{agent:?}");
+        }
+    }
+
+    /// CSC 的 HTTP 式接入：**URL 里的智能体名必须是 `csc`**。
+    ///
+    /// 写成 `claude-code` 会「看起来能用」—— 服务端有那个路由，事件也能解析 ——
+    /// 但会话会被记成 Claude Code、工具名按另一张表映射，两块牌的行为不一样。
+    /// 这种错不会报任何错，只能靠这条测试钉住。
+    ///
+    /// 现实动机：Windows portable 版的用户报 CSC 接不上。命令式要写一条指向
+    /// `signalhub.exe` 的绝对路径，portable 目录一移动就失效；HTTP 式不依赖
+    /// 任何可执行文件，是那条路之外的第二个选择。
+    #[test]
+    fn csc_can_be_connected_over_http_with_its_own_name() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let url = hook_url(Agent::Csc, 41320);
+        assert_eq!(url, "http://127.0.0.1:41320/v1/hooks/csc");
+
+        install_at(Agent::Csc, &HookSpec::Http { url: url.clone() }, None, &path, false)
+            .unwrap();
+
+        let root = read(&path);
+        let handler = &root["hooks"]["PreToolUse"][0]["hooks"][0];
+        assert_eq!(handler["type"], "http");
+        assert_eq!(handler["url"], url.as_str());
+        // 安全底线同 Claude Code：端点不在时不许拖住智能体
+        assert_eq!(handler["timeout"], 5);
+        assert_eq!(handler["onFailure"], "continue");
+        // CSC 的配置在不存在的目录下也要能建出来（`~/.costrict` 可能还没被建过）
+        assert!(root["hooks"]["SessionStart"].is_array());
+
+        // 从配置读回来要认得出「这是 HTTP 式、而且是我们写的」
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(installed_http_in(&text), Some(true));
+        assert!(config_has_our_hooks(&text));
     }
 
     /// 自定义预设：**机制全用家族的，上报 id 用自己的**。

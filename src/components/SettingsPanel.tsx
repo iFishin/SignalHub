@@ -138,6 +138,20 @@ const HOOK_AGENT_COMMAND =
 const WRAP_COMMAND = 'signalhub run --agent <name> -- <命令>';
 
 /**
+ * 能走 **HTTP 式接入**的那几家。
+ *
+ * 判据在 Rust 侧（`hooks::supports_http`），这里只是界面上的那张名单 ——
+ * 两边都写是因为按钮的显隐在前端，而真正的拒绝在后端。**加一家时必须两边一起改**，
+ * 漏了前端会让用户看不到那个按钮，漏了后端会让他点了收到一句「只支持…」。
+ *
+ * CSC 进来的理由：它是 Claude Code 的分支，官方 hooks 指南里有独立的 HTTP hooks
+ * 一节，形状与 Claude Code 一致。而 Windows portable 用户那边，命令式要写一条
+ * 指向 `signalhub.exe` 的绝对路径 —— portable 目录一移动（或者从 zip 里直接运行、
+ * 落到临时目录）就整条失效，而 HTTP 式不依赖任何可执行文件。
+ */
+const HTTP_AGENTS = new Set(["claude-code", "csc"]);
+
+/**
  * 「试一下」那一排按钮发哪几个状态。
  *
  * 挑的是**视觉上各不相同**的四个：绿闪（在干活）、红闪（等你授权）、红频闪
@@ -4962,9 +4976,10 @@ export function SettingsPanel({ snapshot }: Props) {
                             </span>
                           )}
                           {/* **在跑哪条路。** 两种模式写进同一个配置文件，而它们的行为
-                              不同（HTTP 式不怕 PATH 问题、但开局域网时会关掉）—— 用户
-                              看得见才谈得上换一种。只有 Claude Code 有两种可选。 */}
-                          {agent.id === "claude-code" && agent.installed && (
+                              不同（HTTP 式不怕路径 / 挪目录问题、但开局域网时会关掉）—— 用户
+                              看得见才谈得上换一种。只有文档里写明了 HTTP hooks 的那几家
+                              有两种可选（见 HTTP_AGENTS）。 */}
+                          {HTTP_AGENTS.has(agent.id) && agent.installed && (
                             <span className="agent-result muted-text">
                               {agent.http ? m.agentModeHttp : m.agentModeCommand}
                             </span>
@@ -5022,11 +5037,11 @@ export function SettingsPanel({ snapshot }: Props) {
                               {m.agentReinstall}
                             </button>
                           )}
-                          {/* **HTTP 方式**（只有 Claude Code）。放在「接入」左边：
+                          {/* **HTTP 方式**（Claude Code 与 CSC）。放在「接入」左边：
                               它是同一个动作的另一条路，而不是另一个功能。已接入时它
                               变成「换一种写法」—— 两种模式共用一个配置，换过去是原地
                               改写，不需要先卸载。 */}
-                          {agent.id === "claude-code" && (
+                          {HTTP_AGENTS.has(agent.id) && (
                             <button
                               type="button"
                               className="btn btn-tiny"
