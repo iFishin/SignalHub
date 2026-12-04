@@ -23,7 +23,15 @@ export type Palette = "default" | "colorblind" | "vivid";
  */
 export type SignRadius = "square" | "soft" | "standard" | "round";
 export type SignBorder = "none" | "hairline" | "strong";
-export type SignTint = "graphite" | "black" | "warm" | "slate";
+/**
+ * 牌面底色。取值与 Rust `config.rs::SignTint` 一一对应。
+ *
+ * **`paper` 不是「第五种深色」**：它同时把字色、分隔线、内部叠色翻成深色
+ * （见 `lamp.css` 的 `[data-sign-tint="paper"]` 与 `--sign-ink-rgb`）。
+ * 所以这一档不能和「描边 / 透明度」自由组合出「浅底浅字」—— 那是刻意的，
+ * 两个轴能拼出来的组合里有一半不可读。
+ */
+export type SignTint = "graphite" | "black" | "warm" | "slate" | "paper";
 export type SignText = "compact" | "standard" | "large";
 /** `auto` = 需要你动手的那几块牌更实、其余退后一档；`flat` = 所有牌同等分量。 */
 export type SignEmphasis = "auto" | "flat";

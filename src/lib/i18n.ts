@@ -546,6 +546,9 @@ export interface Messages {
   tintBlack: string;
   tintWarm: string;
   tintSlate: string;
+  /** 纸白 + 深色字。唯一一档会翻转正负片的牌底，见 `useSettings.ts` 的说明。 */
+  tintPaper: string;
+  signTintHint: string;
   signTextSize: string;
   textCompact: string;
   textStandard: string;
@@ -1956,6 +1959,9 @@ export const MESSAGES: Record<Lang, Messages> = {
     tintBlack: "纯黑",
     tintWarm: "暖黑",
     tintSlate: "蓝黑",
+    tintPaper: "纸白",
+    signTintHint:
+      "纸白会把字色、分隔线和牌内的小块一起翻成深色 —— 这是唯一一档不靠「加白」画细节的牌底。它在深色壁纸上会透成浅灰：想要纯白，把「不透明度」调高。",
     signTextSize: "字号",
     textCompact: "紧凑",
     textStandard: "标准",
@@ -3316,6 +3322,9 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     tintBlack: "Black",
     tintWarm: "Warm",
     tintSlate: "Slate",
+    tintPaper: "Paper",
+    signTintHint:
+      "Paper flips the text, dividers and inner chips dark too - the only surface that does not draw its details by adding white. Over a dark wallpaper it shows through as pale grey; raise Opacity for pure white.",
     signTextSize: "Text size",
     textCompact: "Compact",
     textStandard: "Standard",

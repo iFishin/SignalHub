@@ -11,6 +11,7 @@ import stageSource from "../components/StageWindow.tsx?raw";
 import demoPanelSource from "../components/DemoPanel.tsx?raw";
 import inboxMessagesSource from "../components/InboxMessages.tsx?raw";
 import lampMenuSource from "../components/LampMenu.tsx?raw";
+import settingsSource from "../lib/useSettings.ts?raw";
 
 /**
  * 样式表的两条「静默失效」防线。
@@ -700,5 +701,70 @@ describe("展示模式大屏版式", () => {
     // 注释里可以提「不用 auto-fit」，实际规则不能手滑写回去
     expect(stageCss).not.toContain("repeat(auto-fit");
     expect(stageSource).toContain("stageColumns(cards.length)");
+  });
+});
+
+/**
+ * 牌底：纸白是唯一一档**翻转正负片**的底色。
+ *
+ * 前四档只换 `--sign-rgb`，字色与叠色都不用动；纸白把牌底变浅之后，字色、分隔线、
+ * 以及「比牌底亮一点点」画出来的那些小块（`+N` 角标、审批按钮、玻璃高光）必须
+ * 一起翻成深色。**漏掉任何一处都不会报错**，只会在白底上得到一片看不见的元素。
+ * 这几条测试盯的就是那个「静默」。
+ */
+describe("牌底：纸白是一块反过来的牌", () => {
+  // 从枚举本身取档位，而不是在测试里再抄一份 —— 以后加第六档时，
+  // 「忘了写 CSS」会在这里失败，而不是等用户点了没反应。
+  const union = /export type SignTint =([^;]+);/.exec(settingsSource)?.[1] ?? "";
+  const tints = [...union.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+
+  const blockOf = (selector: string): string =>
+    new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(
+      lampCss,
+    )?.[1] ?? "";
+
+  it("枚举里的每一档都有样式（graphite 就是根上的默认值）", () => {
+    expect(tints).toContain("paper");
+    for (const tint of tints) {
+      if (tint === "graphite") continue;
+      expect(lampCss, `缺少 .lamp-root[data-sign-tint="${tint}"]`).toContain(
+        `[data-sign-tint="${tint}"]`,
+      );
+    }
+  });
+
+  it("纸白把字色、分隔线、叠色方向一起翻过来", () => {
+    const paper = blockOf(`.lamp-root[data-sign-tint="paper"]`);
+    expect(paper).toContain("--sign-rgb: 250, 249, 245");
+    expect(paper).toContain("--sign-fg: #141416");
+    expect(paper).toContain("--sign-muted: #33333a");
+    // 分隔线必须是「加黑」：白底上 14% 白线等于没画
+    expect(paper).toContain("--sign-line: rgba(0, 0, 0, 0.12)");
+    // 叠色方向：这是整块牌能不能读的那一条
+    expect(paper).toContain("--sign-ink-rgb: 0, 0, 0");
+  });
+
+  it("牌内的叠色只走 --sign-ink-rgb，不写死白色", () => {
+    for (const needle of [
+      "rgba(var(--sign-ink-rgb), 0.08)", // 审批按钮 / 悬停
+      "rgba(var(--sign-ink-rgb), 0.045)", // calm 那一层薄雾
+      "rgba(var(--sign-ink-rgb), 0.1)", // `+N` 角标
+      "--sign-border-c: rgba(var(--sign-ink-rgb), 0.32)", // 强描边
+    ]) {
+      expect(lampCss, `牌内叠色又写回白色了：${needle}`).toContain(needle);
+    }
+
+    // 审批气泡整块都跟着牌底：底色 + 按钮 + 危险文案，漏一块就是白底白字
+    expect(blockOf(".approval")).toContain("rgba(var(--sign-rgb, 28, 28, 32), 0.97)");
+    expect(blockOf(".approval-btn")).not.toContain("255, 255, 255");
+    expect(blockOf(".approval-danger")).toContain("var(--sign-danger)");
+  });
+
+  it("圆环菜单不跟着翻白：它就地把自己重置成深色表面", () => {
+    const menu = blockOf(".lamp-menu");
+    expect(menu).toContain("--sign-fg: #ececef");
+    expect(menu).toContain("--sign-ink-rgb: 255, 255, 255");
+    expect(menu).toContain("--sign-line: rgba(255, 255, 255, 0.14)");
+    expect(menu).toContain("--sign-danger: #ff9a9a");
   });
 });

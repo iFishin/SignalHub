@@ -108,6 +108,17 @@ body,
      层次靠字重和字号继续表达，不必靠压暗字色。 */
   --sign-muted: #c2c2cb;
 
+  /* 牌内「叠色」的方向：深色牌上加白（浮起来），浅色牌上加黑（压下去）。
+     凡是「比牌底亮一点点」的小块都要用它，不能写死 rgba(255,255,255,…)：
+     纸白牌底（`[data-sign-tint="paper"]`）会把这一条翻成 0,0,0，写死白色的
+     那几处（`+N` 角标、审批按钮、玻璃高光）在白底上会直接消失。
+     **它是牌内的东西**；圆环菜单是另一套表面，见 `.lamp-menu-*` 那一段。 */
+  --sign-ink-rgb: 255, 255, 255;
+
+  /* 「危险」提示的字色。深色牌上是一块亮红（在黑底上最扎眼），浅色牌上必须
+     换成深红 —— 同一个 `#ff9a9a` 放到白底上只有 1.9:1，等于没写。 */
+  --sign-danger: #ff9a9a;
+
   /* 质感两把标尺的**默认档**，等价于加这几个开关之前的样子。
      具体的档位在文件后面的 `[data-sign-*]` 那一段里，这里只给基准值 ——
      零档位属性（比如预览里没挂 data 属性时）也必须画出原来那张牌。 */
@@ -365,7 +376,7 @@ body,
   border: 1px solid var(--sign-line);
   border-radius: calc(var(--size) * 0.32);
   /* 比牌面更实一点：这一块是要动手的，不该和背景混在一起 */
-  background: rgba(28, 28, 32, 0.97);
+  background: rgba(var(--sign-rgb, 28, 28, 32), 0.97);
   color: var(--sign-fg);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   font-size: calc(var(--size) * 0.44);
@@ -428,14 +439,14 @@ body,
   padding: calc(var(--size) * 0.2) 0;
   border: 1px solid var(--sign-line);
   border-radius: calc(var(--size) * 0.24);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--sign-ink-rgb), 0.08);
   color: var(--sign-fg);
   font: inherit;
   cursor: pointer;
 }
 
 .approval-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(var(--sign-ink-rgb), 0.16);
 }
 
 /* 「允许」用状态色描边：点下去就是让智能体动手，该有点分量 */
@@ -459,7 +470,7 @@ body,
    「看不全」才是不能放行，「危险」只是多按一下。两者分开，误报的代价才只是
    一次多余的按住。 */
 .approval-danger {
-  color: #ff9a9a;
+  color: var(--sign-danger);
   font-size: calc(var(--size) * 0.38);
   line-height: 1.2;
   padding-left: calc(var(--size) * 0.18);
@@ -496,7 +507,7 @@ body,
   padding: calc(var(--size) * 0.1) calc(var(--size) * 0.2);
   border: 1px solid var(--sign-line);
   border-radius: calc(var(--size) * 0.2);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(var(--sign-ink-rgb), 0.06);
   color: var(--sign-fg);
   font: inherit;
   font-size: calc(var(--size) * 0.38);
@@ -504,7 +515,7 @@ body,
 }
 
 .approval-reason:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(var(--sign-ink-rgb), 0.14);
 }
 
 .approval-reason-cancel {
@@ -702,7 +713,7 @@ body,
   --sign-border-w: 0px;
 }
 .lamp-root[data-sign-border="strong"] {
-  --sign-border-c: rgba(255, 255, 255, 0.32);
+  --sign-border-c: rgba(var(--sign-ink-rgb), 0.32);
 }
 
 /* 牌底色。只换 `--sign-rgb`，**不碰 `--sign-alpha`** —— 后者是用户单独调的
@@ -717,6 +728,32 @@ body,
 }
 .lamp-root[data-sign-tint="slate"] {
   --sign-rgb: 24, 28, 36;
+}
+
+/* 纸白：**唯一一档会翻转正负片**。前四档只换 `--sign-rgb`，这一档还得把
+   字色压深、把叠色方向反过来（`--sign-ink-rgb` 变黑），否则白底上的 `+N` 角标、
+   审批按钮和玻璃高光会全部消失 —— 它们是「比牌底亮一点点」画出来的。
+
+   **字色是算过的，不是随手挑的。** 判据取最坏情况：不透明度 0.65（下限）叠在
+   黑壁纸上，牌底实际是 `#a2a2a2` 而不是 `#faf9f5`。在这块底上 `#141416` 是
+   7.3:1、`#33333a` 是 4.9:1；满不透明时分别是 17.8:1 / 11.9:1。
+   次要文字如果沿用深色牌那套 `#c2c2cb`，在白底上只有 1.4:1 —— 那正是用户报过的
+   「灰字在浅色背景上看不清」，不能在新底色上再犯一次。代价是这档的灰看起来
+   偏深，层次改由字重与字号表达（和上面 `--sign-muted` 那段同一个取舍）。
+
+   **不设 `--sign-border-c`**：强描边那条规则用的是 `--sign-ink-rgb`，翻成黑色
+   之后自动就是「黑 32%」，正是白底需要的那道边，不必再写一遍。
+
+   **不透明度仍然是同一条轴**：默认 0.86 在深色壁纸上会透出底色，白底看起来
+   是浅灰。这是刻意的 —— 想纯白就把「不透明度」调高，不再多一个「实心 / 透」
+   开关，否则两个轴会拼出「浅底浅字」这种读不了的组合（见 `config.rs::SignTint`）。 */
+.lamp-root[data-sign-tint="paper"] {
+  --sign-rgb: 250, 249, 245;
+  --sign-fg: #141416;
+  --sign-muted: #33333a;
+  --sign-line: rgba(0, 0, 0, 0.12);
+  --sign-ink-rgb: 0, 0, 0;
+  --sign-danger: #b3261e;
 }
 
 /* 字号。整体乘数，组名 / 状态词 / 消息 / 时长 / `+N` 一起缩放 ——
@@ -773,7 +810,7 @@ body,
 }
 
 .sign[data-tone="calm"] {
-  background: rgba(255, 255, 255, 0.045);
+  background: rgba(var(--sign-ink-rgb), 0.045);
 }
 
 .sign[data-tone="calm"] .sign-name {
@@ -1212,7 +1249,7 @@ body,
   gap: calc(var(--size) * 0.1);
   padding: 0 calc(var(--size) * 0.16);
   border-radius: calc(var(--size) * 0.16);
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(var(--sign-ink-rgb), 0.1);
   color: var(--sign-fg);
   font-size: calc(var(--size) * 0.42 * var(--sign-text, 1));
   font-variant-numeric: tabular-nums;
@@ -1729,8 +1766,8 @@ body,
    `[data-pulse]` 那圈一次性跃迁闪用到，渐变仍留在自己的 background-image 上。 */
 .lamp-root[data-effect="breathe"] .sign {
   background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 1.5px),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 50%);
+    linear-gradient(180deg, rgba(var(--sign-ink-rgb), 0.07), transparent 1.5px),
+    linear-gradient(180deg, rgba(var(--sign-ink-rgb), 0.02), transparent 50%);
 }
 
 /* 悬停不用 border-color 跳变（0.14 → 0.3 太生硬），只把顶部那道高光微微加深。
@@ -1738,8 +1775,8 @@ body,
    「悬停提亮」应该像手指碰了一下玻璃，不是开了一盏灯。 */
 .lamp-root[data-effect="breathe"] .sign:hover {
   background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.12), transparent 2px),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 50%);
+    linear-gradient(180deg, rgba(var(--sign-ink-rgb), 0.12), transparent 2px),
+    linear-gradient(180deg, rgba(var(--sign-ink-rgb), 0.02), transparent 50%);
 }
 
 /* ---- 另外四档效果（0.6.5） ------------------------------------------------
@@ -1792,7 +1829,7 @@ body,
   background-image: linear-gradient(
     100deg,
     transparent 34%,
-    rgba(255, 255, 255, 0.09) 50%,
+    rgba(var(--sign-ink-rgb), 0.09) 50%,
     transparent 66%
   );
   background-size: 60% 100%;
@@ -1847,6 +1884,17 @@ body,
 }
 
 .lamp-menu {
+  /* **圆环菜单是一块独立的深色表面，不跟着牌底走。** 它覆盖在任意桌面上，
+     只有两秒寿命：纸白牌底时跟着变白，在白壁纸上会糊成一片、也丢了「这是
+     控件、不是牌」的区分。所以这里就地重置那四个「深色牌」变量 ——
+     比给菜单另发明一套 `--menu-*` 要短，也不会漏掉某条忘了改的规则
+     （`.lamp-menu-item` 的边框与字色读的就是它们）。 */
+  --sign-fg: #ececef;
+  --sign-muted: #c2c2cb;
+  --sign-line: rgba(255, 255, 255, 0.14);
+  --sign-ink-rgb: 255, 255, 255;
+  --sign-danger: #ff9a9a;
+
   position: relative;
   /* 和 `config::MENU_WINDOW` 是两处真值（见上）。用固定值而不是 100%：
      窗口尺寸由 Rust 给，但这里不该依赖它 —— 一旦对不上（比如调试时视口
@@ -1948,7 +1996,7 @@ body,
 /* 退出是不可逆的，悬停给个警示色 —— 不改变它有多好点，只是让人停一下 */
 .lamp-menu-item[data-danger]:hover {
   border-color: #e24b4a;
-  color: #ff9a9a;
+  color: var(--sign-danger);
 }
 
 .lamp-menu-icon {

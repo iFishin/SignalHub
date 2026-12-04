@@ -250,6 +250,9 @@ function tintOptions(m: Messages): { label: string; value: SignTint }[] {
     { label: m.tintBlack, value: "black" },
     { label: m.tintWarm, value: "warm" },
     { label: m.tintSlate, value: "slate" },
+    // 放在最后一格：前四档都是深色，插在中间会让人以为「纸白」只是同族里
+    // 再浅一点的一档，而它翻的是字色（见 useSettings.ts 的说明）。
+    { label: m.tintPaper, value: "paper" },
   ];
 }
 
@@ -4210,7 +4213,11 @@ export function SettingsPanel({ snapshot }: Props) {
                     现在整节搬到了上面的「边框光」小节 —— 它们画的是牌边那条轨，
                     和圆角 / 描边 / 牌底不是一层东西，混在「质感」里既找不到也说不清。 */}
 
-                <Row label={m.signTint} onReset={resetFor(settings, "sign_tint", patch)}>
+                <Row
+                  label={m.signTint}
+                  hint={m.signTintHint}
+                  onReset={resetFor(settings, "sign_tint", patch)}
+                >
                   <div className="seg">
                     {tintChoices.map((choice) => (
                       <button
