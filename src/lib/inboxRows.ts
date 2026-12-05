@@ -46,8 +46,14 @@ export interface InboxModel {
   total: number;
 }
 
-/** 需要你处理的那几档。`stale` 不算：它只是「不说话」，不是「等你」。 */
-const NEED_STATES: readonly SignalState[] = ["permission", "attention", "error"];
+/**
+ * 需要你处理的那几档。`stale` 不算：它只是「不说话」，不是「等你」。
+ *
+ * **导出给展示模式复用**：大屏上「这一组在等你」的边框带、以及「已等 12m」
+ * 那句措辞，判据必须和收件箱同一份 —— 两处各写一遍的话，迟早出现「收件箱里
+ * 算 needed、大屏上只算 running」这种没法解释的分叉。
+ */
+export const NEED_STATES: readonly SignalState[] = ["permission", "attention", "error"];
 
 /** 需求内部的先后：出错 > 等你授权 > 需要关注。和灯的优先级同一套顺序。 */
 const NEED_ORDER: Partial<Record<SignalState, number>> = {

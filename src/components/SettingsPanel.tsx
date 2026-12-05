@@ -36,7 +36,7 @@ import {
   MAX_HOOK_HEADERS,
 } from "../lib/hookHeaders";
 import { useLang, useMessages, type Lang, type Messages } from "../lib/i18n";
-import { useSettings, updateSettings, DEFAULTS, HTTP_PRESETS, EDGE_SLOTS, CORNER_SLOTS, SLOT_IDS, type Settings, type Shape, type Palette, type SignRadius, type SignBorder, type SignTint, type SignText, type SignFont, type SignGap, type SignEmphasis, type SignCorner, type SignLights, type SlotId, type EdgeLight, type SignOutline, type Effect, type LightTrigger, type LightScale, type LightAlpha, type LightColor, type HttpPreset, type Hook, type Device, type Machine, type MachineHealth, type StateStyle, type GroupMeta, type SignLabel } from "../lib/useSettings";
+import { useSettings, updateSettings, DEFAULTS, HTTP_PRESETS, EDGE_SLOTS, CORNER_SLOTS, SLOT_IDS, type Settings, type Shape, type Palette, type SignRadius, type SignBorder, type SignTint, type SignText, type SignFont, type SignGap, type SignEmphasis, type SignCorner, type SignLights, type SlotId, type EdgeLight, type SignOutline, type Effect, type LightTrigger, type LightScale, type LightAlpha, type LightColor, type HttpPreset, type Hook, type Device, type Machine, type MachineHealth, type StateStyle, type GroupMeta, type SignLabel, type StageDetail, type StageLayout, type StageScale } from "../lib/useSettings";
 import {
   useToggles,
   setAutostart,
@@ -169,6 +169,37 @@ function sizeOptions(m: Messages): { label: string; value: number }[] {
     { label: m.sizeSmall, value: 16 },
     { label: m.sizeMedium, value: 22 },
     { label: m.sizeLarge, value: 32 },
+  ];
+}
+
+/**
+ * 展示模式的三组选项。三组都单独成行、都用 `seg`：它们各自只有 2–4 档，而且
+ * 都是「选一个就是这样」的观感选择，没有连续值可拖。
+ *
+ * 顺序即界面顺序，也和 Rust 枚举的声明顺序一致（`lowercase` 就是落盘值）——
+ * 两边顺序不一样时，按记忆找「上次那一档」会找错位置。
+ */
+function stageDetailOptions(m: Messages): { label: string; value: StageDetail }[] {
+  return [
+    { label: m.stage.detailState, value: "state" },
+    { label: m.stage.detailMessage, value: "message" },
+    { label: m.stage.detailSessions, value: "sessions" },
+  ];
+}
+
+function stageLayoutOptions(m: Messages): { label: string; value: StageLayout }[] {
+  return [
+    { label: m.stage.layoutAuto, value: "auto" },
+    { label: m.stage.layoutGrid, value: "grid" },
+    { label: m.stage.layoutHero, value: "hero" },
+    { label: m.stage.layoutList, value: "list" },
+  ];
+}
+
+function stageScaleOptions(m: Messages): { label: string; value: StageScale }[] {
+  return [
+    { label: m.stage.scaleStandard, value: "standard" },
+    { label: m.stage.scaleFar, value: "far" },
   ];
 }
 
@@ -6548,6 +6579,78 @@ export function SettingsPanel({ snapshot }: Props) {
                     )}
                   </div>
                   <p className="hint">{m.stage.hint}</p>
+
+                  {/* 四项全部只影响大屏那一屏，不改窗口几何。前三项是「投出去
+                      多少 / 怎么排 / 多大字」，第四项是纯新增的一层观感。
+                      放在按钮下面而不是另起一页：它们只在打开展示模式后才看得见，
+                      单独一页会让人以为不打开也能调出效果。 */}
+                  <Row
+                    label={m.stage.detail}
+                    hint={m.stage.detailHint}
+                    onReset={resetFor(settings, "stage_detail", patch)}
+                  >
+                    <div className="seg">
+                      {stageDetailOptions(m).map((choice) => (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          data-active={settings.stage_detail === choice.value}
+                          onClick={() => patch({ stage_detail: choice.value })}
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+
+                  <Row
+                    label={m.stage.layout}
+                    hint={m.stage.layoutHint}
+                    onReset={resetFor(settings, "stage_layout", patch)}
+                  >
+                    <div className="seg">
+                      {stageLayoutOptions(m).map((choice) => (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          data-active={settings.stage_layout === choice.value}
+                          onClick={() => patch({ stage_layout: choice.value })}
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+
+                  <Row
+                    label={m.stage.scale}
+                    hint={m.stage.scaleHint}
+                    onReset={resetFor(settings, "stage_scale", patch)}
+                  >
+                    <div className="seg">
+                      {stageScaleOptions(m).map((choice) => (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          data-active={settings.stage_scale === choice.value}
+                          onClick={() => patch({ stage_scale: choice.value })}
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+
+                  <Row
+                    label={m.stage.activityOn}
+                    hint={m.stage.activityHint}
+                    onReset={resetFor(settings, "stage_activity", patch)}
+                  >
+                    <Switch
+                      on={settings.stage_activity}
+                      onChange={(on) => patch({ stage_activity: on })}
+                    />
+                  </Row>
                 </div>
               </LocalPanel>
             )}

@@ -642,13 +642,31 @@ describe("展示模式大屏版式", () => {
     expect(stageCss).not.toContain("linear-gradient");
   });
 
-  it("只画灯牌本来就有的语义，摘要复用既有纯函数", () => {
+  it("默认档只画灯牌本来就有的语义，摘要复用既有纯函数", () => {
     expect(stageSource).toContain("buildInbox(");
     expect(stageSource).toContain("buildAwaySummary(");
     expect(stageSource).toContain("signalLabel(");
+    // 审批与它那套详情永远不上大屏 —— 这条不是「默认关」，是「没有这条路」
     expect(stageSource).not.toContain("ApprovalBubble");
-    expect(stageSource).not.toContain("group.message");
     expect(stageSource).not.toContain("set_stage(true)");
+  });
+
+  /**
+   * 消息那一行是**脱敏边界**，不是排版选择：`group.message` 多半是命令或文件名，
+   * 投屏时整间会议室都看得见。所以它必须被 `stage_detail` 挡在默认档之外 ——
+   * 写成无条件渲染不会报错，只会在下一次会议上泄露一次。
+   *
+   * 同一条防线也管会话明细：它同样只允许在 `sessions` 那一档出现。
+   */
+  it("消息与会话明细都由 stage_detail 挡着，默认档一个字都不多", () => {
+    // 取消息本身没问题，取完必须挂在开关后面
+    expect(stageSource).toContain("settings.stage_detail !== \"state\"");
+    expect(stageSource).toContain("settings.stage_detail === \"sessions\"");
+    // 两处渲染都必须在 `&&` 的保护里，不能出现裸的 `card.message` 渲染
+    expect(stageSource).toMatch(/settings\.stage_detail !== "state" && card\.message/);
+    expect(stageSource).toMatch(/settings\.stage_detail === "sessions" && card\.sessions\.length/);
+    // 会话明细最多三行 + `+N`：上限在源码里也得看得见，别只在 CSS 里靠裁切
+    expect(stageSource).toContain("SESSION_ROWS");
   });
 
   /**
@@ -700,7 +718,9 @@ describe("展示模式大屏版式", () => {
     expect(stageCss).toContain("--stage-cols");
     // 注释里可以提「不用 auto-fit」，实际规则不能手滑写回去
     expect(stageCss).not.toContain("repeat(auto-fit");
-    expect(stageSource).toContain("stageColumns(cards.length)");
+    // 列数按**截断后**还画得下的那批算，不是按总组数 —— 否则被截掉的那几组
+    // 仍然参与分列，最后一行会空出几格，而屏幕上只看得出「右边缺一块」。
+    expect(stageSource).toContain("stageColumns(shown.length)");
   });
 });
 
@@ -884,5 +904,104 @@ describe("闪烁波形：只换名字，不换节奏", () => {
     expect(blockOf('.lamp-root[data-effect="strobe"] .dot')).toContain(
       "animation-timing-function: steps(1, end)",
     );
+  });
+});
+
+/**
+ * 0.6.13 的展示模式：三套版式、两档字号、信息量三档、need 竖带、刚更新脉冲、
+ * 活动条。
+ *
+ * 这一组的共同点是「加错了不报错」：版式写成没生效的规则，屏幕只是排得难看；
+ * 脉冲写成 `infinite`，投屏会整片呼吸；脱敏档位没挡住，会议里多出一行命令。
+ * 所以这里既从**联合类型反查**（加档忘写 CSS 会失败），也从**源码结构**
+ * 钉住那几处开关。
+ */
+describe("展示模式：版式、尺度与信息量", () => {
+  const unionOf = (name: string): string[] => {
+    const body =
+      new RegExp(`export type ${name} =([^;]+);`).exec(settingsSource)?.[1] ?? "";
+    return [...body.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+  };
+
+  it("版式三档各有一套几何，auto 只是解析结果不单独占一条规则", () => {
+    for (const layout of ["grid", "hero", "list"]) {
+      expect(stageCss, `缺少 [data-layout="${layout}"]`).toContain(
+        `[data-layout="${layout}"]`,
+      );
+    }
+    const layouts = unionOf("StageLayout");
+    expect(layouts, "StageLayout 联合类型里找不到三档").toEqual(
+      expect.arrayContaining(["grid", "hero", "list"]),
+    );
+    // `auto` 必须由 stageGrid 解析，不能留给 CSS —— 那就成了「按视口猜」，
+    // 而判据是组数（见 stageGrid.ts 的注释）。
+    expect(stageSource).toContain("resolveStageLayout(");
+    expect(stageCss, "auto 不该有自己的 CSS 档").not.toContain('[data-layout="auto"]');
+  });
+
+  it("远距只是一条字号系数，不动窗口几何", () => {
+    expect(stageCss).toContain('[data-scale="far"]');
+    expect(stageCss).toContain("--stage-scale-base: 1.35");
+    // 系数在卡片上取乘积：单列版式自带的那一档要能叠上去
+    expect(stageCss).toContain("calc(var(--stage-scale-base, 1) * var(--stage-scale-layout, 1))");
+    // 窗口尺寸是 Rust 的一处真值：前端不许自己改
+    expect(stageSource).not.toContain("setSize");
+    expect(stageSource).not.toContain("PhysicalSize");
+  });
+
+  /**
+   * 「需要你」的左边带用伪元素，不用 `border-left`。
+   *
+   * 加边框会把内容整体右移几像素，同一列的灯珠和别的行错开 —— 远处看得出来
+   * 不对、却说不出哪里不对，是典型的那种「不报错的观感 bug」。
+   */
+  it("need 竖带是伪元素，不用 border-left 挤内容", () => {
+    expect(stageCss).toMatch(/\.stage-card\[data-need\]::before\s*\{/);
+    expect(stageSource).toContain('data-need={card.need ? "" : undefined}');
+    // 判据和收件箱同一份，不在这里另写一遍 permission/attention/error
+    expect(stageSource).toContain("NEED_STATES");
+  });
+
+  /**
+   * 脉冲必须是一次性的。`infinite` 会让十几张卡一起呼吸 —— 会议室里最烦的
+   * 就是这种「明明没有新事，屏幕却一直在动」。
+   */
+  it("刚更新的脉冲只播一次，并服从减少动态效果", () => {
+    const fresh = /\.stage-dot\[data-fresh\]::after\s*\{[^}]*\}/.exec(stageCss)?.[0] ?? "";
+    expect(fresh, "找不到刚更新脉冲的规则").not.toBe("");
+    expect(fresh).toContain("animation: stage-fresh");
+    expect(fresh, "脉冲不能循环").not.toContain("infinite");
+    expect(fresh).toContain("1 both");
+    // 减少动态效果那一节要一并停掉它（它同样是一次动画）
+    expect(stageCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\[data-fresh\]::after[\s\S]*?animation: none !important/,
+    );
+    // 20 秒窗口写在源码里，且不依赖事件流水（用组自己的 since_ms 判）
+    expect(stageSource).toContain("FRESH_MS");
+    expect(stageSource).toContain("now - card.sinceMs < FRESH_MS");
+  });
+
+  it("活动条只在开关打开时出现，且分桶不读当前时钟", () => {
+    expect(stageSource).toContain("settings.stage_activity &&");
+    // 分桶是纯函数、依赖里只有事件与锚点 —— 跟着 useNow 每秒重算会让整条抖
+    expect(stageSource).toMatch(/activityBuckets\(events, anchor\)/);
+    expect(stageCss).toContain(".stage-bar");
+    // 亮度是内联的 --v，且必须有一条固定淡底兜底（calc 在 alpha 里不认时
+    // 整条会消失，而不是变暗）
+    expect(stageCss).toMatch(/\.stage-bar\s*\{[^}]*background: rgba\(232, 232, 234, 0\.1\)/);
+    expect(stageCss).toContain("var(--v, 0)");
+  });
+
+  it("超容量时底部说明还有几组没画", () => {
+    expect(stageSource).toContain("clipToCapacity(");
+    expect(stageSource).toContain("clip.hidden > 0");
+    expect(stageSource).toContain("m.stage.moreGroups(clip.hidden)");
+    expect(stageCss).toContain(".stage-more");
+  });
+
+  it("空态除了「没有组」，还说最近一次完成在哪", () => {
+    expect(stageSource).toContain("snapshot.last_done_ms");
+    expect(stageSource).toContain("m.stage.lastDone(");
+    expect(stageCss).toContain(".stage-empty-last");
   });
 });

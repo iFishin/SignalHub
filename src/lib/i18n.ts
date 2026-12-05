@@ -1052,6 +1052,32 @@ export interface Messages {
     /** 设置 → 系统 → 常规里那颗按钮：关着时「进入」，开着时复用 `exit`。 */
     enter: string;
     hint: string;
+    /** 「需要你」那张卡的时长说法：「已等 12m」。 */
+    waitedFor: (span: string) => string;
+    /** 超出版式容量时底部那行。 */
+    moreGroups: (count: number) => string;
+    /** 空态里那句「最近一次完成」。 */
+    lastDone: (span: string) => string;
+    /** 活动条的说明（15 格 = 最近 15 分钟）。 */
+    activity: string;
+    /** 设置里的四项：明细 / 版式 / 字号 / 活动条。 */
+    detail: string;
+    detailState: string;
+    detailMessage: string;
+    detailSessions: string;
+    detailHint: string;
+    layout: string;
+    layoutAuto: string;
+    layoutGrid: string;
+    layoutHero: string;
+    layoutList: string;
+    layoutHint: string;
+    scale: string;
+    scaleStandard: string;
+    scaleFar: string;
+    scaleHint: string;
+    activityOn: string;
+    activityHint: string;
   };
   /** 设置 → 系统 → 开发者：给集成方自测用的模拟数据面板。 */
   dev: {
@@ -2468,6 +2494,30 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       foot: "只显示灯牌本来就有的信息 · 手动开启，不自动、不阻止休眠、不保存到下次启动",
       enter: "进入展示模式",
       hint: "在鼠标所在的那块屏上铺一张大屏看板，方便远距离看或会议投屏。只显示组名、状态和持续时长，不搬收件箱详情、审批或命令；进入时收起临时的悬停展开与圆环菜单，退出后原样恢复。点击穿透开着时不会进入。",
+      waitedFor: (span) => `已等 ${span}`,
+      moreGroups: (count) => `另有 ${count} 组没有画出来`,
+      lastDone: (span) => `最近一次完成在 ${span}前`,
+      activity: "最近 15 分钟",
+      detail: "明细",
+      detailState: "仅状态",
+      detailMessage: "加一句消息",
+      detailSessions: "加会话明细",
+      detailHint:
+        "「仅状态」只画组名、状态和时长（默认）。后两档会把组最近一次上报的那句话（多半是命令或文件名）、以及组里每个会话摊到大屏上 —— 投屏时整间会议室都看得见，按场合选。审批详情和命令全文不会出现在这里。",
+      layout: "版式",
+      layoutAuto: "自动",
+      layoutGrid: "网格",
+      layoutHero: "主次",
+      layoutList: "单列",
+      layoutHint:
+        "自动按组数选：1–3 组用主次、4–9 组用网格、10 组以上用单列。手动选过之后就不再跟着组数变。放不下的组按优先级截断，底部会写明还剩几组没画。",
+      scale: "字号",
+      scaleStandard: "标准",
+      scaleFar: "远距",
+      scaleHint: "远距约 1.4 倍，给三米外的投影用。只改字号，窗口尺寸不变。",
+      activityOn: "活动条",
+      activityHint:
+        "顶部一条 15 格（每格 1 分钟）的细条，格子越亮说明那一分钟里状态变化越多 —— 一眼看出这半小时是在推进还是停着。数据来自事件流水，读不到就不画。",
     },
     dev: {
       caution:
@@ -3844,6 +3894,31 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       foot: "Only what the lamp already shows \u00b7 manual, never automatic, no sleep prevention, not kept for the next launch",
       enter: "Enter presentation mode",
       hint: "Fills the screen under the cursor with a large board for reading at a distance or projecting in a meeting. It shows only group names, states and how long they have held \u2014 no inbox details, approvals or commands. Entering it folds away the temporary hover expansion and the ring menu, and restores both on exit. It will not open while click-through is on.",
+      waitedFor: (span) => `waiting ${span}`,
+      moreGroups: (count) => `${count} more ${count === 1 ? "group" : "groups"} not shown`,
+      lastDone: (span) => `last finished ${span} ago`,
+      activity: "Last 15 min",
+      detail: "Detail",
+      detailState: "State only",
+      detailMessage: "One message line",
+      detailSessions: "Session list",
+      detailHint:
+        "State only draws the group name, state and duration (the default). The other two put the group's latest message \u2014 usually a command or file name \u2014 and each session on the big screen, where the whole room can see them. Pick per occasion. Approval details and full commands never appear here.",
+      layout: "Layout",
+      layoutAuto: "Auto",
+      layoutGrid: "Grid",
+      layoutHero: "Focus",
+      layoutList: "List",
+      layoutHint:
+        "Auto picks Focus for 1\u20133 groups, Grid for 4\u20139 and List for 10+. Once you choose one by hand it stops following the group count. Groups that do not fit are cut by priority, and the footer says how many are left out.",
+      scale: "Type size",
+      scaleStandard: "Standard",
+      scaleFar: "Distance",
+      scaleHint:
+        "Distance is about 1.4\u00d7, for a projector three metres away. Type only \u2014 the window size does not change.",
+      activityOn: "Activity strip",
+      activityHint:
+        "A 15-cell strip at the top (one minute each). Brighter cells mean more state changes in that minute \u2014 at a glance you can tell whether the last half hour was busy or stalled. It reads the event log and simply does not draw when that is unavailable.",
     },
     dev: {
       caution:

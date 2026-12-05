@@ -99,7 +99,7 @@ export const TAB_ALIASES: Record<Tab, string[]> = {
   callme: ["call me", "callme", "服务器", "链接", "来源", "部署", "token", "server", "source", "deploy"],
   guide: ["指南", "手册", "怎么接", "guide", "help", "faq"],
   demo: ["演示", "预览", "看看", "demo", "preview", "tour"],
-  system: ["系统", "语言", "开机自启", "导入", "导出", "更新", "日志", "快捷键", "system", "language", "update", "shortcut", "backup"],
+  system: ["系统", "语言", "开机自启", "导入", "导出", "更新", "日志", "快捷键", "展示模式", "投屏", "大屏", "明细", "版式", "主次", "单列", "远距", "活动条", "system", "language", "update", "shortcut", "backup", "stage", "present", "detail", "layout", "hero", "distance", "activity"],
 };
 
 /** 五组 + 沉底系统。只有内容工作区、领域配置和帮助三种轴，不按开发历史堆页。 */

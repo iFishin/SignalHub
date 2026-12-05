@@ -2,8 +2,10 @@
  * 展示模式的大屏版式。
  *
  * 和 settings.css 同一套朴素原则：没有阴影、没有渐变、没有发光、不用圆角色块，
- * 分隔靠 1px 细线，层次靠字号与灰度。状态色只落在**灯珠**和**状态词**上，
- * 不铺整块卡片的底 —— 一整屏色块会把「看一眼」变成「看一会儿」。
+ * 分隔靠 1px 细线，层次靠字号与灰度。状态色落在**灯珠**、**状态词**，以及
+ * 「需要你」那张卡左沿的一条竖带上 —— 不铺整块卡片的底：一整屏色块会把
+ * 「看一眼」变成「看一会儿」。竖带是 0.6.13 唯一的例外，它回答的是「哪一张在
+ * 等你」，一条 3px 的线足以让人在三米外扫到，又不会让整屏变成红绿灯。
  *
  * **刻意不引用 --size**。灯牌的几何全挂在那个 22px 档的变量上，还有一批写死的
  * px（圆环 196、气泡 132、1px 描边、14px 留白）；把变量抬大只会得到比例崩掉又
@@ -12,6 +14,12 @@
  *
  * 底色固定深色：会议投屏 / 远距离看时浅色整屏会刺眼，而灯球与收件箱本来就
  * 固定深色 HUD。主题偏好不改变这一屏。
+ *
+ * **三套版式 + 两档字号都是纯 CSS**：`[data-layout]` 与 `[data-scale]` 挂在
+ * `.stage-grid` / `.stage` 上，`stage.rs` 与 `tauri.conf.json` 里那个 1280×800
+ * 一个字不改（窗口几何只有一处真值）。放不下的组由 `lib/stageGrid.ts` 按优先级
+ * 截断，所以正常情况下永远不会出现滚动条 —— `overflow-y: auto` 只是副屏很小
+ * 时的兜底。
  */
 
 html[data-window="stage"] {
@@ -30,12 +38,27 @@ html[data-window="stage"] #root {
   color: #e8e8ea;
 }
 
+/*
+ * 字号缩放只有这一条轴：`--stage-scale-base` 是用户选的档（远距 1.35×），
+ * `--stage-scale-layout` 是版式自带的（单列 1.15×），卡内取两者的乘积。
+ *
+ * 乘积必须在**卡片**上算：自定义属性在声明它的元素上就求值了，写在 `.stage`
+ * 上的 `calc()` 读不到后代替换进来的 `--stage-scale-layout`。
+ *
+ * 每个字号都写两条声明（基准一条、乘系数一条），和原有的 vw → cqw 兜底同一个
+ * 思路：乘 `cqw` 的那条整条不生效时，字号退回基准值，布局不受影响，只是远距
+ * 档看起来和标准档一样大。
+ */
 .stage {
   --stage-bg: #16161a;
   --stage-fg: #e8e8ea;
   --stage-muted: #9aa0a6;
   --stage-line: #333336;
   --stage-hover: #2a2a2d;
+
+  --stage-scale-base: 1;
+  /* 顶栏 / 页脚用这一份；卡片会在自己身上覆盖成「基准 × 版式」的乘积。 */
+  --stage-type-scale: var(--stage-scale-base);
 
   box-sizing: border-box;
   display: flex;
@@ -47,6 +70,11 @@ html[data-window="stage"] #root {
   color: var(--stage-fg);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 远距：约 1.4×。只改字号；窗口尺寸、卡片数、容量都不变。 */
+.stage[data-scale="far"] {
+  --stage-scale-base: 1.35;
 }
 
 .stage *,
@@ -73,6 +101,11 @@ html[data-window="stage"] #root {
 
 .stage-title {
   font-size: clamp(18px, 1.5vw, 28px);
+  font-size: clamp(
+    calc(18px * var(--stage-type-scale)),
+    calc(1.5vw * var(--stage-type-scale)),
+    calc(28px * var(--stage-type-scale))
+  );
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -80,9 +113,16 @@ html[data-window="stage"] #root {
 .stage-count,
 .stage-hint,
 .stage-foot,
-.stage-summary-label {
+.stage-summary-label,
+.stage-activity-label,
+.stage-more {
   color: var(--stage-muted);
   font-size: clamp(12px, 0.8vw, 15px);
+  font-size: clamp(
+    calc(12px * var(--stage-type-scale)),
+    calc(0.8vw * var(--stage-type-scale)),
+    calc(15px * var(--stage-type-scale))
+  );
   font-weight: 400;
 }
 
@@ -99,6 +139,11 @@ html[data-window="stage"] #root {
   color: var(--stage-fg);
   font: inherit;
   font-size: clamp(13px, 0.9vw, 17px);
+  font-size: clamp(
+    calc(13px * var(--stage-type-scale)),
+    calc(0.9vw * var(--stage-type-scale)),
+    calc(17px * var(--stage-type-scale))
+  );
   font-weight: 500;
   padding: clamp(8px, 0.8vw, 14px) clamp(16px, 1.4vw, 28px);
   cursor: pointer;
@@ -135,25 +180,97 @@ html[data-window="stage"] #root {
 
 .stage-summary-parts {
   font-size: clamp(16px, 1.35vw, 26px);
+  font-size: clamp(
+    calc(16px * var(--stage-type-scale)),
+    calc(1.35vw * var(--stage-type-scale)),
+    calc(26px * var(--stage-type-scale))
+  );
   font-weight: 500;
+}
+
+/* ---- 活动条 -------------------------------------------------------------- */
+
+/*
+ * 15 格 = 最近 15 分钟，每格一分钟。它回答的是「这段时间在密集推进，还是整屏
+ * 已经停着半小时了」—— 而只看当前快照是分不出来的：每一组都停着，和每一组都
+ * 在动，画面可以一模一样。
+ *
+ * 亮度由内联的 `--v`（0..1，相对最密的那一分钟）给。先写一条固定的淡底作为
+ * 兜底：真机上 `rgba()` 里带 `calc()` 万一不认，格子至少还看得见，而不是整条
+ * 消失、只剩一个标题。
+ */
+.stage-activity {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.2vw, 20px);
+  margin-top: clamp(12px, 1.4vw, 20px);
+}
+
+.stage-activity-label {
+  flex: none;
+}
+
+.stage-bars {
+  display: flex;
+  gap: 3px;
+  flex: 1;
+  max-width: 760px;
+  /* 8px 太细：投影仪上那点高度会被糊成一条线，「有明有暗」就看不出来了。 */
+  height: clamp(12px, 1.6vh, 20px);
+}
+
+.stage-bar {
+  flex: 1;
+  min-width: 2px;
+  background: rgba(232, 232, 234, 0.1);
+  background: rgba(232, 232, 234, calc(0.07 + 0.55 * var(--v, 0)));
 }
 
 /* ---- 状态网格 ------------------------------------------------------------ */
 
+/*
+ * 版式三档由 `data-layout` 选（`auto` 已在 `lib/stageGrid.ts` 里解析成下面
+ * 三种之一）：
+ *
+ * - `grid`：等权网格，列数由 `--stage-cols` 给。
+ * - `hero`：第一张（最紧急的）占左侧大格并跨过右侧所有行，其余在右侧成列。
+ * - `list`：一行一组，字号再放大一档。
+ *
+ * 三套都共用一个前提：卡片**不参与窗口几何**，窗口永远是 1280×800。
+ */
 .stage-grid {
   flex: 1;
   min-height: 0;
   display: grid;
-  /* 列数由 `lib/stageGrid.ts` 按组数算好写进 `--stage-cols`，不用 auto-fit：
-   * 它只认「一格至少多宽」，5 组会排出 4 + 1、9 组排出 4 + 4 + 1。
-   * 兜底 3 列是「既没算也没传」时的老样子，不是推荐值。 */
+  align-content: stretch;
+  overflow-y: auto;
+}
+
+/* 列数由 `lib/stageGrid.ts` 按组数算好写进 `--stage-cols`，不用 auto-fit：
+ * 它只认「一格至少多宽」，5 组会排出 4 + 1、9 组排出 4 + 4 + 1。
+ * 兜底 3 列是「既没算也没传」时的老样子，不是推荐值。 */
+.stage-grid[data-layout="grid"] {
   grid-template-columns: repeat(var(--stage-cols, 3), minmax(0, 1fr));
   /* 行高**吃掉剩下的高度**（1fr），不是停在最小档：组少时（会议里常常只有
    * 两三组）卡片只有一条高、下面一片黑，远处看仍然是「桌面上那块小牌」。
-   * 组多到超出时由 minmax 的最小档兜住，整个网格滚动。 */
+   * 组多到超出时由 minmax 的最小档兜住，整个网格滚动 —— 但正常情况下
+   * `clipToCapacity` 已经截断，轮不到这里滚。 */
   grid-auto-rows: minmax(clamp(140px, 18vh, 260px), 1fr);
-  align-content: stretch;
-  overflow-y: auto;
+}
+
+/* 主次：左 1.55 份 / 右 1 份。首卡跨过右侧每一行（行数由内联的 `gridRow`
+ * 给出 —— `span var(--x)` 不合法，而算错行数只会让右侧少画一张，不报错）。
+ * 右侧卡片数 = 组数 − 1，所以 2/3/4 组时右侧分别是 1/2/3 张，正好填满。 */
+.stage-grid[data-layout="hero"] {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+/* 单列：一行一组。行高最小 56px（再多就挤不下状态词），组少时让行等高变厚，
+ * 远处看是一行一行的大字，而不是一张浮在中间的卡。 */
+.stage-grid[data-layout="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(clamp(56px, 7.5vh, 80px), 1fr);
 }
 
 .stage-card {
@@ -163,6 +280,11 @@ html[data-window="stage"] #root {
    * 兜底：不认 `container-type` 的 WebKitGTK（老版本）会忽略 `cqw` 那几条声明，
    * 用下面先写的那套 `vw` 值 —— 布局不受影响，只是少一组时字偏小。 */
   container-type: size;
+  /* 「需要你」那条左沿竖带要绝对定位；也给脉冲环一个定位上下文。 */
+  position: relative;
+  /* 单列版式在卡片上再乘一档；网格 / 主次继承 1。见文件头那条说明。 */
+  --stage-type-scale: calc(var(--stage-scale-base, 1) * var(--stage-scale-layout, 1));
+
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -173,19 +295,47 @@ html[data-window="stage"] #root {
   border-bottom: 1px solid var(--stage-line);
 }
 
-/* 灯珠右边那三行。`min-width: 0` 是让长组名能省略 / 换行而不把灯珠挤扁。 */
+/*
+ * 「需要你」的左边带。**这是状态色唯一铺到卡片上的地方**，而且只是一条
+ * 3–6px 的竖带：投屏时先扫到哪一行是红的，再低头读组名。
+ *
+ * 用伪元素而不是 `border-left` —— 加边框会把卡片内容整体右移几像素，同一列
+ * 的灯珠就和其它行错开了，而那种错位在远处看得出来、却很难说是哪里不对。
+ */
+.stage-card[data-need]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: clamp(3px, 0.3vw, 6px);
+  background: var(--state, var(--stage-fg));
+}
+
+/* 灯珠右边那几行。`min-width: 0` 是让长组名能省略 / 换行而不把灯珠挤扁；
+ * `overflow: hidden` 是远距档的兜底：字号抬 1.35× 之后内容可能比格子高，
+ * 宁可裁掉最后一行的尾巴，也不要它压到下一张卡上。 */
 .stage-card-body {
   display: flex;
+  flex: 1;
   flex-direction: column;
   justify-content: center;
   gap: clamp(6px, 0.9cqw, 16px);
   min-width: 0;
+  overflow: hidden;
 }
 
 /* 只有一组时内容居中：那张卡占满整屏，灯和字都挤在左边会显得空。
    多组时**不**居中 —— 每格左对齐时所有灯珠在同一列，横扫一眼就能比出颜色。 */
 .stage-grid > .stage-card:only-child {
   justify-content: center;
+}
+
+/* 只有一组时的两处兜底：
+   - 网格要占满所有列（否则 `grid-template-columns` 是 1 时无所谓，但主次版式
+     有两列，不铺满就会缩在左半边）。
+   - 主次版式那颗跨行的行数由内联样式给（`span N`），单卡时 N=1，但它仍要占满
+     两列才不是「一半空白」。 */
+.stage-grid > .stage-card:only-child {
+  grid-column: 1 / -1;
 }
 
 /* ---- 灯珠 ---------------------------------------------------------------- */
@@ -208,6 +358,8 @@ html[data-window="stage"] #root {
   /* 兜底：不认容器查询的引擎按视口算，偏小但比例不失衡。 */
   --dot: clamp(20px, 6vw, 96px);
 
+  /* 脉冲环要绝对定位到它身上（见下面的 `[data-fresh]`）。 */
+  position: relative;
   box-sizing: border-box;
   width: var(--dot);
   height: var(--dot);
@@ -277,6 +429,38 @@ html[data-window="stage"] #root {
   );
 }
 
+/*
+ * 「刚更新」的一次性脉冲：一圈描边从灯珠本身扩到 1.9 倍并淡出。
+ *
+ * 只播一次（`1` + `forwards`），不循环 —— 一屏十几张卡都在呼吸会让整间会议室
+ * 烦躁，而这一层想说的只是「这一组刚刚动过」。React 侧用 `key={sinceMs}` 让
+ * 节点重建，所以连续事件各自从头上播一轮，不会叠成一团。
+ *
+ * 用 `::after` 而不是给灯珠自己加动画：`.stage-dot[data-state]` 上已经有逐状态
+ * 的 `animation`，同一条属性不能同时属于两件事。
+ */
+.stage-dot[data-fresh]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: max(2px, calc(var(--dot) * 0.05)) solid var(--state);
+  border-radius: inherit;
+  pointer-events: none;
+  animation: stage-fresh 1100ms ease-out 1 both;
+}
+
+@keyframes stage-fresh {
+  from {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
 /* 节奏：和 lamp.css 逐条对应，值由 `lampVars` 挂在根上（`--anim-*`）。
    括号里的兜底值让这张表单独也能用，和 state.css 的 `var(--c-x, 兜底)` 同理。 */
 .stage-dot[data-state="thinking"] {
@@ -327,10 +511,15 @@ html[data-window="stage"] #root {
 }
 
 /* 减少动态效果：只留颜色，不闪。整屏闪烁在投影上比桌面上更容易让人不适，
-   这条比灯珠那边更要紧。 */
+   这条比灯珠那边更要紧。脉冲也一起停掉 —— 它同样是一次动画。 */
 @media (prefers-reduced-motion: reduce) {
-  .stage-dot {
+  .stage-dot,
+  .stage-dot[data-fresh]::after {
     animation: none !important;
+  }
+
+  .stage-dot[data-fresh]::after {
+    opacity: 0;
   }
 }
 
@@ -342,49 +531,309 @@ html[data-window="stage"] #root {
   align-self: center;
 }
 
+/* ---- 卡片里的文字 -------------------------------------------------------- */
+
 /* 状态色只落在文字上。data-state 由 state.css 提供 --state。 */
 .stage-card-state {
   color: var(--state, var(--stage-fg));
   font-size: clamp(28px, 3.2vw, 64px);
   font-size: clamp(28px, 13cqw, 140px);
+  font-size: clamp(
+    calc(28px * var(--stage-type-scale)),
+    calc(13cqw * var(--stage-type-scale)),
+    calc(140px * var(--stage-type-scale))
+  );
   font-weight: 500;
   line-height: 1.1;
   letter-spacing: -0.01em;
 }
 
+/* 组名那一行：名字 + `×N` + 机器标记。三者共用一条基线，各自不换行 ——
+   名字太长时由名字自己折行，标记始终贴在它右边，而不是被推到卡片外。 */
+.stage-card-title {
+  display: flex;
+  align-items: baseline;
+  gap: clamp(6px, 0.8cqw, 14px);
+  min-width: 0;
+}
+
 .stage-card-name {
+  min-width: 0;
   font-size: clamp(17px, 1.7vw, 34px);
   font-size: clamp(17px, 4.5cqw, 44px);
+  font-size: clamp(
+    calc(17px * var(--stage-type-scale)),
+    calc(4.5cqw * var(--stage-type-scale)),
+    calc(44px * var(--stage-type-scale))
+  );
   font-weight: 400;
   line-height: 1.3;
+  /* 最多两行 + 省略号。组名随便换行会把格子撑爆：4 列 12 组时一个超长组名
+     能折成四行，把「已持续」挤到卡外 —— 而卡片高度是常量（不参与窗口几何），
+     多出来的部分只会被裁掉。两行是投屏上「读得清前缀」与「不撑破格子」的
+     折中；完整名字在 `title` 里。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+/* 「这个组里挂着 6 个会话」。它不含任何内容，所以默认档就画 —— 多会话组原本
+   和单会话组长得一模一样，而「有几个」本身就是投屏上最想知道的规模信息。 */
+.stage-card-count {
+  flex: none;
+  color: var(--stage-muted);
+  font-size: clamp(13px, 1.1vw, 22px);
+  font-size: clamp(
+    calc(13px * var(--stage-type-scale)),
+    calc(1.1vw * var(--stage-type-scale)),
+    calc(22px * var(--stage-type-scale))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+/* 远程机器标记。和 `.stage-exit` 同一套朴素画法：一条 1px 边、无圆角、无底。
+   多机中枢上线之后，「这一组其实在另一台机器上」是投屏时该知道的事。 */
+.stage-card-machine {
+  flex: none;
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.45em;
+  border: 1px solid var(--stage-line);
+  color: var(--stage-muted);
+  font-size: clamp(11px, 0.9vw, 18px);
+  font-size: clamp(
+    calc(11px * var(--stage-type-scale)),
+    calc(0.9vw * var(--stage-type-scale)),
+    calc(18px * var(--stage-type-scale))
+  );
+}
+
+/* 明细第一档：组最近一次上报的那句话。单行省略，卡片高度不变（issue #32
+   验收 2）—— 换成两行会让同一屏的卡片高矮不一，而投屏上参差比截断难看。 */
+.stage-card-message {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--stage-muted);
+  font-size: clamp(13px, 1.1vw, 24px);
+  font-size: clamp(
+    calc(13px * var(--stage-type-scale)),
+    calc(1.1vw * var(--stage-type-scale)),
+    calc(24px * var(--stage-type-scale))
+  );
+}
+
+/* 明细第二档：组里的会话。一行一枚「色点 + 智能体名」，放不下就换行 ——
+   最多三枚 + `+N`，不会把卡片撑开（会话表最多 3 条，由 SESSION_ROWS 定）。 */
+.stage-card-sessions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px clamp(10px, 1.4cqw, 22px);
+  min-width: 0;
+  color: var(--stage-muted);
+  font-size: clamp(12px, 1vw, 22px);
+  font-size: clamp(
+    calc(12px * var(--stage-type-scale)),
+    calc(1vw * var(--stage-type-scale)),
+    calc(22px * var(--stage-type-scale))
+  );
+}
+
+.stage-session {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: clamp(4px, 0.5cqw, 10px);
+}
+
+/* 状态色点：和灯珠同一份 `--state`，尺寸按字号走（em），远距档自动跟着放大。 */
+.stage-session-dot {
+  flex: none;
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  background: var(--state, var(--stage-muted));
+}
+
+.stage-session-agent {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stage-session-more {
+  flex: none;
+  color: var(--stage-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .stage-card-age {
   color: var(--stage-muted);
   font-size: clamp(13px, 1vw, 20px);
   font-size: clamp(13px, 2.4cqw, 26px);
+  font-size: clamp(
+    calc(13px * var(--stage-type-scale)),
+    calc(2.4cqw * var(--stage-type-scale)),
+    calc(26px * var(--stage-type-scale))
+  );
   font-variant-numeric: tabular-nums;
 }
 
+/* 「已等 12m」比「12m」更重：前者说的是「有人在等你」。用正文字色而不是状态色，
+   否则一屏红字里看不出哪一格是时长。 */
+.stage-card[data-need] .stage-card-age {
+  color: var(--stage-fg);
+}
+
+/* ---- 单列版式的横排 ------------------------------------------------------ */
+
+/*
+ * 单列一行一组，内容**横排**：灯珠 | 状态词 | 组名（+`×N`）| 消息 | 时长。
+ *
+ * 竖排三行在 60px 的行高里根本放不下（状态词自己就要 30px），而单列的意义正是
+ * 「一行扫过去」。字号也必须换成 vh 基准：单列卡的宽度就是整行宽，13cqw 会算到
+ * 160px —— 那不是状态词，是一行标题，第一版截图里整屏字互相压成一团。
+ */
+.stage-grid[data-layout="list"] .stage-card {
+  gap: clamp(12px, 1.6vw, 28px);
+  padding: clamp(10px, 1vw, 20px) clamp(16px, 1.6vw, 28px);
+}
+
+.stage-grid[data-layout="list"] .stage-card-body {
+  flex: 1;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0 clamp(12px, 1.6vw, 28px);
+  overflow: hidden;
+}
+
+.stage-grid[data-layout="list"] .stage-card-state {
+  flex: none;
+  font-size: clamp(20px, 3.2vh, 38px);
+  font-size: clamp(
+    calc(20px * var(--stage-type-scale)),
+    calc(3.2vh * var(--stage-type-scale)),
+    calc(38px * var(--stage-type-scale))
+  );
+}
+
+/* 组名吃掉剩下的宽度 —— 单列这一档本来就是为了「组名很长」时读得清。 */
+.stage-grid[data-layout="list"] .stage-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.stage-grid[data-layout="list"] .stage-card-name {
+  /* 单列已经是「一行」，两行截断那套换成单行省略。 */
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: clamp(14px, 2.2vh, 26px);
+  font-size: clamp(
+    calc(14px * var(--stage-type-scale)),
+    calc(2.2vh * var(--stage-type-scale)),
+    calc(26px * var(--stage-type-scale))
+  );
+}
+
+/* 消息那一行也横过去，和组名平分剩余宽度。 */
+.stage-grid[data-layout="list"] .stage-card-message {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.stage-grid[data-layout="list"] .stage-card-age {
+  flex: none;
+  font-size: clamp(12px, 1.9vh, 20px);
+  font-size: clamp(
+    calc(12px * var(--stage-type-scale)),
+    calc(1.9vh * var(--stage-type-scale)),
+    calc(20px * var(--stage-type-scale))
+  );
+}
+
+/*
+ * 会话明细在单列里**不画**：一行已经是一组，再摊开三个会话就把这一行变回一张
+ * 小卡片，而单列的意义是「一行扫过去」。`×N` 仍然在，规模信息没丢；真想看
+ * 每个会话是谁，用网格或主次。这是刻意的取舍，不是漏了 —— 写完这句是为了让
+ * 以后的人知道它不是 bug。
+ */
+.stage-grid[data-layout="list"] .stage-card-sessions {
+  display: none;
+}
+
+/* 单列的灯珠按行高收一档：行只有 60px，`cqh` 那套会算出一颗和行一样高的点。 */
+.stage-grid[data-layout="list"] .stage-dot {
+  --dot: clamp(16px, 4.4vh, 44px);
+}
+
+/* ---- 空态 / 截断 / 页脚 ------------------------------------------------ */
+
+/* 空态：一屏全空时那两行字**居中**。原来左对齐在左上角，看起来像一条没加载
+   完的提示；投屏上「什么都没有」本身就是要被看清的一句话，居中才读得出来。 */
 .stage-empty {
   grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
   margin: 0;
   padding: clamp(28px, 5vw, 80px) 0;
   color: var(--stage-muted);
-  font-size: clamp(17px, 1.4vw, 26px);
+}
+
+.stage-empty-title,
+.stage-empty-last {
+  margin: 0;
+  font-size: clamp(20px, 2vw, 34px);
+  font-size: clamp(
+    calc(20px * var(--stage-type-scale)),
+    calc(2vw * var(--stage-type-scale)),
+    calc(34px * var(--stage-type-scale))
+  );
+}
+
+/* 一屏全空时，「没有组在汇报」和「坏了」长得一模一样 —— 最近一次完成的时刻
+   是唯一能区分它们的东西，所以它比那句话低一档、退在后面。 */
+.stage-empty-last {
+  margin-top: clamp(8px, 1vw, 16px);
+  font-size: clamp(13px, 1vw, 19px);
+  font-size: clamp(
+    calc(13px * var(--stage-type-scale)),
+    calc(1vw * var(--stage-type-scale)),
+    calc(19px * var(--stage-type-scale))
+  );
+}
+
+.stage-more {
+  margin: 0;
+  padding-top: clamp(8px, 1vw, 16px);
 }
 
 /* 展示模式本来铺满一块屏，这两条是防御性的（副屏很小、或将来允许缩窗）：
  * 窄到一定程度宁可少排几列，也不让组名被挤成一条竖线。 */
 @media (max-width: 820px) {
-  .stage-grid {
+  .stage-grid[data-layout="grid"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stage-grid[data-layout="hero"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: minmax(0, auto);
   }
 }
 
 @media (max-width: 560px) {
-  .stage-grid {
+  .stage-grid[data-layout="grid"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -143,6 +143,33 @@ export type Effect =
   | "strobe";
 
 /**
+ * 展示模式：卡片上画到多细。取值与 Rust `config::StageDetail` 一一对应。
+ *
+ * **这不是一个「信息量滑杆」，是一条脱敏边界**：`state` 只画灯牌本来就有的语义；
+ * `message` 会把组最近一次上报的那句话送上投屏（多半是命令或文件名）；
+ * `sessions` 再把组里每个会话摊开。
+ *
+ * 所以后两档必须由用户显式打开，默认必须是 `state`。展示窗口里也照着这个分档
+ * 渲染 —— 不要因为「多一行更好看」而把消息塞进默认档。
+ */
+export type StageDetail = "state" | "message" | "sessions";
+
+/**
+ * 展示模式：版式。取值与 Rust `config::StageLayout` 一一对应。
+ *
+ * `auto` 按组数选（≤3 主次、4–9 网格、≥10 单列），规则在 `lib/stageGrid.ts`。
+ * 手动档一旦选过就不再跟着组数变 —— 投影现场改过的版式不该被下一批线上来的
+ * 组数悄悄改掉。
+ */
+export type StageLayout = "auto" | "grid" | "hero" | "list";
+
+/**
+ * 展示模式：字号尺度。`far` 约 1.4×，只改 CSS，不动窗口尺寸。
+ * 取值与 Rust `config::StageScale` 一一对应。
+ */
+export type StageScale = "standard" | "far";
+
+/**
  * 边框光**什么时候亮**。**六个灯位各存一份**，但共用这**同一张**九档条件表，放在「行为」页。
  *
  * `always` = 条件成立就一直亮；`attention` = 只在「需要你动手」的三种状态亮；
@@ -530,6 +557,19 @@ export interface Settings {
   sign_light_color: LightColor;
   /** 整块牌的轮廓（「外观」页）。只改 CSS，不改几何。 */
   sign_outline: SignOutline;
+  /**
+   * 展示模式：卡片明细程度（见 `StageDetail`）。**默认只画灯牌本来就有的语义。**
+   *
+   * 它管「往外投多少」，不是「长得好不好看」，所以和上面那堆外观项分开 ——
+   * 混在一起迟早会有人为了好看顺手把它调高。
+   */
+  stage_detail: StageDetail;
+  /** 展示模式：版式（见 `StageLayout`）。默认 `auto`。 */
+  stage_layout: StageLayout;
+  /** 展示模式：字号尺度（见 `StageScale`）。默认 `standard`。 */
+  stage_scale: StageScale;
+  /** 展示模式：顶部 15 分钟活动条。**默认关**（新增观感层）。 */
+  stage_activity: boolean;
   /** 逐个状态的外观覆盖（颜色 / 形状 / 节奏）。没写的项跟随全局。 */
   styles: Record<string, StateStyle>;
   /** 折叠成一颗单纯的灯（只剩灯，没有牌面）。**默认 false = 展开成牌。** */
@@ -729,6 +769,12 @@ export const DEFAULTS: Settings = {
   sign_light_alpha: "normal",
   sign_light_color: "state",
   sign_outline: "rect",
+  // 展示模式四项。前三个等于「加这些字段之前」的样子；`auto` 的「≤3 组走主次」
+  // 是这一版定的默认（会议里最常见的就是只有一个东西在跑）。活动条默认关。
+  stage_detail: "state",
+  stage_layout: "auto",
+  stage_scale: "standard",
+  stage_activity: false,
   styles: {},
   collapsed: false,
   // 折叠默认竖排、只有灯：方向是用户明确要的改动，内容保持 0.6.6 的裸点。

@@ -513,6 +513,66 @@ pub enum ClickAction {
     None,
 }
 
+/// 展示模式：卡片上画到多细。
+///
+/// 三档不是「信息量由少到多」的滑杆，而是一条**脱敏边界**。默认档只画灯牌本来
+/// 就有的语义（组名 / 状态 / 时长）；往上一档会带出组最近一次上报的那一句话
+/// （多半是命令或文件名），再往上一档会把组里每个会话摊开 —— 而这一屏是给整间
+/// 会议室看的，不是给自己看的。
+///
+/// **所以后两档必须由用户显式打开**：`StageWindow.tsx` 那句「不搬审批与命令内容」
+/// 没有被推翻，只是从「永远不」变成「默认不」。审批详情、命令全文、token、文件
+/// 内容仍然一条都不进这一屏（`tests` 里钉住）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageDetail {
+    /// 只有状态词、组名、时长（现状）。加上 `×N` 与机器标记 —— 那两样不含内容。
+    #[default]
+    State,
+    /// 再加一行组消息，单行省略。**会把命令文本送上投屏。**
+    Message,
+    /// 再列出组里的会话（最多三条 + `+N`），每条带智能体名与状态色点。
+    Sessions,
+}
+
+/// 展示模式：版式。
+///
+/// `Auto` 按组数选：≤3 主次、4–9 网格、≥10 单列。会议里最常见的恰恰是「就一个
+/// 东西在跑」，那时网格会把唯一一张卡丢在一大片空白中间，而远处看只是觉得
+/// 「屏幕没铺满」，不会觉得是版式问题。
+///
+/// **手动的三档仍然保留**：投影现场是要临时改的（组名特别长就切单列），而那一刻
+/// 恰恰最不该让人去翻设置。自动档只是默认值，不是唯一的答案 —— 一旦用户手动选过，
+/// 就不再按组数自动变（否则「我选了单列」会被下一批线上来的组数悄悄改掉）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageLayout {
+    /// 按组数自动：≤3 主次、4–9 网格、≥10 单列。
+    #[default]
+    Auto,
+    /// 等权网格，2–5 列自适应。
+    Grid,
+    /// 主次：最紧急的一组占左侧大格，其余在右侧成列。
+    Hero,
+    /// 单列：一行一组，字号放大一档。
+    List,
+}
+
+/// 展示模式：字号尺度。
+///
+/// `Far` 把卡内字号整体抬到约 1.4×。**只改 CSS，不动窗口尺寸** —— `stage.rs` 与
+/// `tauri.conf.json` 里那个 1280×800 一个字不改（红线 2：窗口几何只有一处真值）。
+/// 默认 `Standard` 就是现在的样子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageScale {
+    /// 现状。
+    #[default]
+    Standard,
+    /// 远距：约 1.4×，给三米外的投影。
+    Far,
+}
+
 /// 穿透自动恢复的档位（分钟）。0 = 无限期。
 pub const PASS_THROUGH_AUTO_OFF_CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
 
@@ -2032,6 +2092,21 @@ pub struct Settings {
     pub sign_light_color: LightColor,
     /// 整块牌的轮廓（见 [`SignOutline`]）。只改 CSS，不改几何。
     pub sign_outline: SignOutline,
+    /// 展示模式：卡片明细程度（见 [`StageDetail`]）。**默认只画灯牌本来就有的语义。**
+    ///
+    /// 它管的是「往外投多少」，不是「长得好不好看」，所以和前一组外观项分开存 ——
+    /// 把脱敏边界混进配色堆里，迟早会有人为了让牌好看一点顺手把它调高。
+    pub stage_detail: StageDetail,
+    /// 展示模式：版式（见 [`StageLayout`]）。默认 `Auto`。
+    pub stage_layout: StageLayout,
+    /// 展示模式：字号尺度（见 [`StageScale`]）。默认现状。
+    pub stage_scale: StageScale,
+    /// 展示模式：顶部那条 15 分钟活动条。**默认关。**
+    ///
+    /// 它是一条新的观感层，而展示模式是「打开就投到大屏上」的地方 —— 不该在
+    /// 升级后突然多出一排格子。数据来自 `get_events`（和收件箱同一条通道，
+    /// 事件里只有 session / state / kind / ts），读不到就安静地不画。
+    pub stage_activity: bool,
     /// 界面语言偏好。`Auto` 由**前端**解析成具体语言 —— Rust 不知道系统语言。
     pub locale: Locale,
     /// 设置窗口的亮 / 深色偏好。`Auto` = 跟随系统，解析见前端 `lib/theme.ts`。
@@ -2554,6 +2629,13 @@ impl Default for Settings {
             sign_light_color: LightColor::default(),
             // 轮廓默认 Rect（= 遵守 sign_radius），升级不改观感
             sign_outline: SignOutline::default(),
+            // 展示模式四项：前三个默认都等于「加这些字段之前」的样子（只有状态、
+            // 自动版式 = 老网格、常字号）。`auto` 的「≤3 组走主次」是 0.6.13 的
+            // 新行为，但那本来就是 issue 里定下的默认；活动条是纯新增观感层，默认关。
+            stage_detail: StageDetail::default(),
+            stage_layout: StageLayout::default(),
+            stage_scale: StageScale::default(),
+            stage_activity: false,
             locale: Locale::default(),
             // 跟随系统：升级上来的旧配置没有这个字段，行为必须和加开关之前一致
             theme: Theme::default(),
@@ -3495,6 +3577,13 @@ mod tests {
             // 轮廓和效果同样取非默认（默认 Rect / Breathe）
             sign_outline: SignOutline::Leaf,
             effect: Effect::Sweep,
+            // 展示模式四项：同上，全部取非默认。这里的 `layout` 特意选 `Hero`
+            // —— 它是 0.6.13 新加的枚举值，能同时验出「字段漏了」和「枚举
+            // 名字写错」两种错（后者会落盘成默认值，往返仍然"成功"）。
+            stage_detail: StageDetail::Message,
+            stage_layout: StageLayout::Hero,
+            stage_scale: StageScale::Far,
+            stage_activity: true,
             locale: Locale::En,
             // 同理：`Theme` 默认是 `Auto`，这里用 `Dark` 才验得出「漏了这个字段」
             theme: Theme::Dark,
@@ -4344,6 +4433,91 @@ mod tests {
                 "未知底色必须报错：{bad}"
             );
         }
+    }
+
+    /// 展示模式这四项在旧配置里都不存在，所以第一件事是**缺字段时取默认**，
+    /// 而且默认必须等于现状：明细只画状态、版式自动、常字号、活动条不画。
+    #[test]
+    fn stage_options_default_to_the_current_board() {
+        let settings = Settings::default();
+        assert_eq!(settings.stage_detail, StageDetail::State);
+        assert_eq!(settings.stage_layout, StageLayout::Auto);
+        assert_eq!(settings.stage_scale, StageScale::Standard);
+        assert!(!settings.stage_activity, "活动条是新增观感层，默认关");
+
+        // 空对象 = 一份「什么都没配过」的旧配置。容器级 serde(default) 会补上
+        // 这四个字段，且不因为它们缺席而把整份配置判成损坏。
+        let old = serde_json::from_str::<Settings>("{}").unwrap();
+        assert_eq!(old.stage_detail, StageDetail::State);
+        assert_eq!(old.stage_layout, StageLayout::Auto);
+        assert_eq!(old.stage_scale, StageScale::Standard);
+        assert!(!old.stage_activity);
+    }
+
+    /// 每个值都能读回来、落盘名字和字段对得上；**拼错的档位必须报错**。
+    ///
+    /// 后半条尤其重要：脱敏边界的档位要是静默退回默认，用户以为自己打开了
+    /// 「加一句消息」、实际什么都没变，只会觉得这个开关坏了；反过来（把
+    /// 拼错的 `massage` 当成 `message`）更糟 —— 那是在投屏上多送出一行命令。
+    #[test]
+    fn stage_options_round_trip_and_reject_unknown_values() {
+        for (name, detail) in [
+            ("state", StageDetail::State),
+            ("message", StageDetail::Message),
+            ("sessions", StageDetail::Sessions),
+        ] {
+            let ok = format!(r#"{{"stage_detail": "{name}"}}"#);
+            assert_eq!(
+                serde_json::from_str::<Settings>(&ok).unwrap().stage_detail,
+                detail
+            );
+            assert_eq!(serde_json::to_string(&detail).unwrap(), format!(r#""{name}""#));
+        }
+
+        for (name, layout) in [
+            ("auto", StageLayout::Auto),
+            ("grid", StageLayout::Grid),
+            ("hero", StageLayout::Hero),
+            ("list", StageLayout::List),
+        ] {
+            let ok = format!(r#"{{"stage_layout": "{name}"}}"#);
+            assert_eq!(
+                serde_json::from_str::<Settings>(&ok).unwrap().stage_layout,
+                layout
+            );
+            assert_eq!(serde_json::to_string(&layout).unwrap(), format!(r#""{name}""#));
+        }
+
+        for (name, scale) in [("standard", StageScale::Standard), ("far", StageScale::Far)] {
+            let ok = format!(r#"{{"stage_scale": "{name}"}}"#);
+            assert_eq!(
+                serde_json::from_str::<Settings>(&ok).unwrap().stage_scale,
+                scale
+            );
+            assert_eq!(serde_json::to_string(&scale).unwrap(), format!(r#""{name}""#));
+        }
+
+        for bad in [
+            r#"{"stage_detail": "massage"}"#,
+            r#"{"stage_layout": "hero-list"}"#,
+            r#"{"stage_scale": "xlarge"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Settings>(bad).is_err(),
+                "未知档位必须报错：{bad}"
+            );
+        }
+    }
+
+    /// 活动条是唯一一个需要往返的布尔项 —— 它默认 false，所以要证明**打开**
+    /// 之后真的落盘、也真的读得回来（写成 `#[serde(skip)]` 或名字打错的话，
+    /// 用户勾上、重启、又变回关，界面上没有任何线索）。
+    #[test]
+    fn stage_activity_is_persisted_when_enabled() {
+        let settings = serde_json::from_str::<Settings>(r#"{"stage_activity": true}"#).unwrap();
+        assert!(settings.stage_activity);
+        let back = serde_json::to_string(&settings).unwrap();
+        assert!(back.contains(r#""stage_activity":true"#));
     }
 
     /// 六个灯位默认只有第一格挂「最近完成」，其余全关 / 全空。
