@@ -72,7 +72,7 @@ describe("样式表", () => {
       ".sign-board > .sign:not(:last-child)::after",
       '.dot[data-shape="diamond"]', // 六档灯珠形状里唯一靠 clip-path 画的
       '[data-sign-outline="leaf"]', // 四档牌轮廓
-      '[data-effect="sweep"]', // 五档动效
+      '[data-effect="sweep"]', // 动效档（0.6.13 起共八档）
       // 0.6.6：边灯 / 角灯的闪烁。少了 @keyframes 或那两条选择器，
       // 「外观页打开发光项」会变成一次静默无效 —— 开关亮着，灯纹丝不动。
       "@keyframes light-blink",
@@ -766,5 +766,78 @@ describe("牌底：纸白是一块反过来的牌", () => {
     expect(menu).toContain("--sign-ink-rgb: 255, 255, 255");
     expect(menu).toContain("--sign-line: rgba(255, 255, 255, 0.14)");
     expect(menu).toContain("--sign-danger: #ff9a9a");
+  });
+});
+
+/**
+ * 闪烁波形：0.6.13 的三档只换灯珠的 `animation-name`。
+ *
+ * 这几条盯的是两种静默失效：
+ *
+ * 1. **枚举里加了档、CSS 没写**：用户在下拉里选了，灯一动不动 —— 没有任何报错，
+ *    和「牌底少一档」是同一类问题（档位从联合类型取，见上一组测试）。
+ * 2. **写成 `animation:` 简写**：逐状态的时长、缓动、循环次数，以及
+ *    `.dot[data-state]` 上那条 `animation-delay: var(--rhythm-delay)`，会被一起
+ *    重置成初值。表现只是「我设的 300ms 没生效」「节奏滑杆拖了没反应」，而
+ *    看起来完全不像 CSS 的问题。所以这里明确禁止简写。
+ */
+describe("闪烁波形：只换名字，不换节奏", () => {
+  // 和牌底那条一样，从联合类型反查档位，不在测试里再抄一份名单。
+  const union = /export type Effect =([^;]+);/.exec(settingsSource)?.[1] ?? "";
+  const effects = [...union.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+  const waveforms = ["double", "heartbeat", "strobe"];
+
+  const blockOf = (selector: string): string =>
+    new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(
+      lampCss,
+    )?.[1] ?? "";
+
+  it("联合类型里的每一档都有对应的规则（off 不画东西，不用有）", () => {
+    expect(effects, "联合类型里找不到三档波形").toEqual(
+      expect.arrayContaining(waveforms),
+    );
+    for (const effect of effects) {
+      if (effect === "off") continue;
+      expect(lampCss, `lamp.css 里找不到 [data-effect="${effect}"]`).toContain(
+        `[data-effect="${effect}"]`,
+      );
+    }
+  });
+
+  it("每档都有自己的 keyframes", () => {
+    for (const effect of waveforms) {
+      expect(lampCss, `缺少 @keyframes effect-${effect}`).toContain(
+        `@keyframes effect-${effect}`,
+      );
+    }
+  });
+
+  it("只覆盖 animation-name，不写简写（否则逐状态节奏被重置）", () => {
+    for (const effect of waveforms) {
+      const block = blockOf(`.lamp-root[data-effect="${effect}"] .dot`);
+      expect(block, `找不到 .lamp-root[data-effect="${effect}"] .dot 的规则`).not.toBe("");
+      expect(block, `${effect} 换了名字之外的东西`).toContain(
+        `animation-name: effect-${effect}`,
+      );
+      // 「animation:」只出现在简写里 —— animation-name 里有连字符，不会误报。
+      expect(block, `${effect} 用了 animation 简写`).not.toContain("animation:");
+      // 这几档不该靠 !important 抢声明：减少动态效果那一节也是 !important，
+      // 两张表都important 时只能靠源码顺序取胜，太脆。
+      expect(block, `${effect} 不该用 !important`).not.toContain("!important");
+    }
+  });
+
+  it("只有硬闪自带时间函数：双闪 / 心跳要把 error 的 steps 继承下来", () => {
+    // error 的「硬」来自它自己那条 `steps(2, end)`。双闪 / 心跳不另写缓动，
+    // 于是落在 error 上就是硬切的双闪 / 心跳 —— 和 permission 的平滑闪仍分得开。
+    for (const effect of ["double", "heartbeat"]) {
+      expect(
+        blockOf(`.lamp-root[data-effect="${effect}"] .dot`),
+        `${effect} 不该自己写时间函数`,
+      ).not.toContain("animation-timing-function");
+    }
+    expect(blockOf('.lamp-root[data-effect="strobe"] .dot')).toContain(
+      "animation-timing-function: steps(1, end)",
+    );
   });
 });

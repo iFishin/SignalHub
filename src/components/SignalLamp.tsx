@@ -358,10 +358,11 @@ export function SignalLamp({
   // 只取两项，别的组件（收件箱 / 分组页）也走同一个 `labelPrefOf`。
   const labelPref = labelPrefOf(settings);
 
-  // 0.6.5：效果从布尔开关扩成五档。柔光呼吸（`breathe`，也就是旧开关开着的
-  // 样子）才有逐状态的 halo animation；其余四档由 CSS 各自的 `[data-effect]`
+  // 0.6.5：效果从布尔开关扩成多档。柔光呼吸（`breathe`，也就是旧开关开着的
+  // 样子）才有逐状态的 halo animation；其余几档由 CSS 各自的 `[data-effect]`
   // 规则画，不走 `--halo-anim`。挂在每个灯珠上（不是根上），这样一个窗口里
-  // 多块牌的节奏可以不同。
+  // 多块牌的节奏可以不同。0.6.13 的三档波形也只覆盖灯珠的 `animation-name`，
+  // 所以这里一行都不用改 —— 时长仍由 `--anim-*` 给。
   const effect = settings.effect;
   const haloAnims = effect === "breathe" ? resolveHaloAnimations(settings) : null;
   // motion 弹簧也尊重系统的「减少动态效果」。motion 的 useReducedMotion 返回
@@ -1090,8 +1091,9 @@ export function SignalLamp({
       data-fold-axis={foldAxis}
       data-fold-label={foldLabel}
       data-flash={flash || undefined}
-      // 五档动效。旧版 `[data-lively]` 那批规则现在归 `[data-effect="breathe"]`，
-      // 其余四档各有一套；系统「减少动态效果」时 CSS 把五档一律降级成静止。
+      // 多档动效。旧版 `[data-lively]` 那批规则现在归 `[data-effect="breathe"]`，
+      // 其余各有一套；0.6.13 的三档（双闪 / 心跳 / 硬闪）只换灯珠的
+      // `animation-name`，不画新层。系统「减少动态效果」时 CSS 把各档一律降级成静止。
       data-effect={effect}
       // 根容器上**不挂 title**（2026-11-17）：折叠态 hover 240ms 就 peek 展开，
       // 系统原生 tooltip 约 400ms+ 才弹，弹时牌已展开、正好盖在牌上。展开后牌面

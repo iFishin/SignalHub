@@ -116,8 +116,22 @@ export type FoldAxis = "vertical" | "horizontal";
  * 落盘值与 Rust `config::FoldLabel` 同名（lowercase）。
  */
 export type FoldLabel = "none" | "name" | "index" | "state";
-/** 动效风格。`breathe` 就是旧「灵动效果」开关开着的样子。 */
-export type Effect = "off" | "breathe" | "pulse" | "sweep" | "fade";
+/**
+ * 动效风格。`breathe` 就是旧「灵动效果」开关开着的样子。
+ *
+ * 后三档（`double` / `heartbeat` / `strobe`）换的是**灯珠自己的波形**，不动牌面
+ * 也不动光晕；它们只覆盖 CSS 里那条 `animation-name`，时长仍来自 `--anim-*`，
+ * 所以闪烁节奏和逐状态间隔照旧。取值与 Rust `config::Effect` 一一对应。
+ */
+export type Effect =
+  | "off"
+  | "breathe"
+  | "pulse"
+  | "sweep"
+  | "fade"
+  | "double"
+  | "heartbeat"
+  | "strobe";
 
 /**
  * 边框光**什么时候亮**。**六个灯位各存一份**，但共用这**同一张**九档条件表，放在「行为」页。

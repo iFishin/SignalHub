@@ -658,6 +658,10 @@ export interface Messages {
   effectPulse: string;
   effectSweep: string;
   effectFade: string;
+  /** 0.6.13：三档只换灯珠波形的效果（不往牌上添东西）。 */
+  effectDouble: string;
+  effectHeartbeat: string;
+  effectStrobe: string;
   /** 上下两枚行沿刻线的画法档位；`off` / `line` / `fade` / `glow` 沿用旧 key，界面叫法 0.6.7 已换。 */
   edgeLine: string;
   edgeFade: string;
@@ -2061,12 +2065,15 @@ export const MESSAGES: Record<Lang, Messages> = {
     outlineArch: "拱形",
     effect: "效果",
     effectHint:
-      "以前只有一个「灵动效果」开关，现在五选一：柔光呼吸就是原来开着的样子。系统开了「减少动态效果」时，五档一律自动降级成静止。",
+      "以前只有一个「灵动效果」开关，现在八选一：柔光呼吸就是原来开着的样子。后三档换的是灯珠自己的闪法（双闪 / 心跳 / 硬闪），闪烁节奏和逐个状态的间隔照旧生效。系统开了「减少动态效果」时，八档一律自动降级成静止。",
     effectOff: "关闭",
     effectBreathe: "柔光呼吸",
     effectPulse: "脉冲",
     effectSweep: "扫光",
     effectFade: "渐隐",
+    effectDouble: "双闪",
+    effectHeartbeat: "心跳",
+    effectStrobe: "硬闪",
     edgeLine: "刻线",
     edgeFade: "短刻",
     slotTop: "上边",
@@ -3427,12 +3434,15 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     outlineArch: "Arch",
     effect: "Effect",
     effectHint:
-      "There used to be a single 'Lively motion' switch; now pick one of five. 'Breathing halo' is exactly what that switch used to enable. All five fall back to static when the system asks for reduced motion.",
+      "There used to be a single 'Lively motion' switch; now pick one of eight. 'Breathing halo' is exactly what that switch used to enable. The last three change how the dot itself blinks (double, heartbeat, hard) and still follow the rhythm and per-state interval settings. All eight fall back to static when the system asks for reduced motion.",
     effectOff: "Off",
     effectBreathe: "Breathing halo",
     effectPulse: "Pulse",
     effectSweep: "Sweep",
     effectFade: "Fade",
+    effectDouble: "Double blink",
+    effectHeartbeat: "Heartbeat",
+    effectStrobe: "Hard blink",
     edgeLine: "Tick",
     edgeFade: "Short tick",
     slotTop: "Top edge",

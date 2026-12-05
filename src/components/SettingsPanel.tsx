@@ -200,7 +200,14 @@ function outlineOptions(m: Messages): { label: string; value: SignOutline }[] {
   ];
 }
 
-/** 动效风格。第一档 = 旧的「灵动效果：关」，第二档 = 旧的开着。 */
+/**
+ * 动效风格。第一档 = 旧的「灵动效果：关」，第二档 = 旧的开着。
+ *
+ * 后三档（双闪 / 心跳 / 硬闪）和前面几档不是同类：前四档给灯**加**一层东西
+ * （牌上的扫光、整牌渐隐、灯珠外的光环），后三档只换**灯珠自己怎么闪**。
+ * 摆在同一张表里是因为它们互斥 —— 两条轴会拼出「扫光 + 心跳」那种谁也没
+ * 设计过的画面（见 config::Effect 的注释）。
+ */
 function effectOptions(m: Messages): { label: string; value: Effect }[] {
   return [
     { label: m.effectOff, value: "off" },
@@ -208,6 +215,9 @@ function effectOptions(m: Messages): { label: string; value: Effect }[] {
     { label: m.effectPulse, value: "pulse" },
     { label: m.effectSweep, value: "sweep" },
     { label: m.effectFade, value: "fade" },
+    { label: m.effectDouble, value: "double" },
+    { label: m.effectHeartbeat, value: "heartbeat" },
+    { label: m.effectStrobe, value: "strobe" },
   ];
 }
 
@@ -4031,9 +4041,10 @@ export function SettingsPanel({ snapshot }: Props) {
                   />
                 </Row>
                 {/* 动效是「怎么动」的总闸，和闪烁节奏同一层，放在节奏下面：改完节奏
-                    立刻能换一档看得出两者是同步的。0.6.5 从「开 / 关」换成五档下拉：
+                    立刻能换一档看得出两者是同步的。0.6.5 从「开 / 关」换成下拉：
                     「柔光呼吸」就是原来开着的样子，「关闭」连 motion 弹簧都不挂。
-                    五档各有自己的 CSS，不抢同一个属性（见 lamp.css 文件头）。 */}
+                    0.6.13 末尾三档换成「灯珠的闪法」，和上面几档同一张表里互斥 ——
+                    两轴会拼出「扫光 + 心跳」。各档各有自己的 CSS（见 lamp.css）。 */}
                 <Row
                   label={m.effect}
                   hint={m.effectHint}

@@ -1049,7 +1049,13 @@ pub enum SignOutline {
 ///
 /// 0.6.5 之前只有一个 `lively: bool`：要么「柔光呼吸 + 弹簧」全开，要么全关。
 /// 现在是多选一；[`Effect::Breathe`] 就是原来那个开关开着的样子，所以升级不改
-/// 观感。系统开了「减少动态效果」时，五档一律降级成静止（见 `lamp.css` 末尾）。
+/// 观感。系统开了「减少动态效果」时，八档一律降级成静止（见 `lamp.css` 末尾）。
+///
+/// **前四档改的是牌或光晕，后三档改的是灯珠自己的波形**（0.6.13）：`double` /
+/// `heartbeat` / `strobe` 只换 CSS 里灯珠那条 `animation-name`，时长仍取逐状态
+/// 解析出来的 `--anim-*` —— 所以换了波形，闪烁节奏、逐状态的 `blink_ms`、
+/// 以及「这个状态常亮」全都照旧生效。这个分工决定了它们只能落在 `Effect` 里，
+/// 而不是再拆一条「波形」轴：两条轴会拼出「扫光 + 心跳」这种谁也没设计过的画法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {
@@ -1064,6 +1070,13 @@ pub enum Effect {
     Sweep,
     /// 整块牌随状态节奏淡入淡出。
     Fade,
+    /// 灯珠一个周期里快闪两下，然后亮着等下一轮（通知式双闪）。
+    Double,
+    /// 灯珠一深一浅两下，像脉搏（第一下压到底，第二下只压一半）。
+    Heartbeat,
+    /// 灯珠直角通断，压掉一切缓动 —— 比 `error` 平时的频闪还要硬，
+    /// 而且对所有会闪的状态生效。
+    Strobe,
 }
 
 /// 多块牌之间的间距。
@@ -4581,6 +4594,32 @@ mod tests {
             Effect::Fade,
             "新配置里 lively 默认 true，不该覆盖效果档"
         );
+    }
+
+    /// 0.6.13 追加的三档闪烁波形：能落盘、能读回，写错的档位仍要报错。
+    ///
+    /// 加档最容易犯的错是「Rust 认了、前端没认」（下拉框里存进一个 TS 联合类型
+    /// 之外的字符串，`data-effect` 于是匹配不到任何规则，灯看起来像「效果没生效」）。
+    /// 所以这里把三个名字逐个钉住，前端那条由 `css.test.ts` 从联合类型反查。
+    #[test]
+    fn blink_waveform_effects_round_trip() {
+        for (name, effect) in [
+            ("double", Effect::Double),
+            ("heartbeat", Effect::Heartbeat),
+            ("strobe", Effect::Strobe),
+        ] {
+            let raw = format!(r#"{{"effect": "{name}"}}"#);
+            let settings: Settings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(settings.effect, effect);
+            assert_eq!(
+                serde_json::to_string(&effect).unwrap(),
+                format!(r#""{name}""#),
+                "落盘的名字必须和字段一一对应"
+            );
+        }
+
+        let bad = serde_json::from_str::<Settings>(r#"{"effect": "strobe-hard"}"#);
+        assert!(bad.is_err(), "未知效果档必须报错，不能静默落到默认档");
     }
 
     /// 手改过的配置里那三个自由值要规整，不能让灯「配了却永远不亮」。

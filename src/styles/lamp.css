@@ -18,7 +18,9 @@
  * 次要文字（`--sign-muted`）也从 `#9b9ba3` 提到了 `#c2c2cb` —— 只抬下限不动字色，
  * 等于让灰字配一块更深的灰底。
  * 效果档（根上的 `data-effect`，见文件末尾）决定多哪一层动效：柔光呼吸 / 脉冲 /
- * 扫光 / 渐隐 / 关闭。五档都是可换的观感层，选「关闭」逐像素回到 0.4.4。
+ * 扫光 / 渐隐 / 双闪 / 心跳 / 硬闪 / 关闭。八档都是可换的观感层，选「关闭」逐像素
+ * 回到 0.4.4。**后三档是「灯珠的波形」，不是「牌上多一层」**：它们只覆盖
+ * `animation-name`，时长仍取逐状态的 `--anim-*`（见「三种闪烁波形」一节的说明）。
  *
  * 牌面的**圆角 / 描边 / 底色 / 字号 / 分层强度**由 `[data-sign-*]` 驱动（见「质感」
  * 一节），取值来自 `config.rs` 的同名枚举、经 `useSettings.ts` 的联合类型转一道。
@@ -1646,6 +1648,7 @@ body,
 
 /*
  * 0.6.5 起效果有五档，这一档就是旧开关 `lively=true` 的样子，所以升级不改观感。
+ * 0.6.13 又添了三档波形，但那些改的是灯珠自己的闪烁，和这一档不重叠。
  * 只在 `.lamp-root[data-effect="breathe"]` 下生效。三件事：
  *   1) 灯珠外一圈同色柔光，按**该状态自己的节奏**呼吸。节奏来自 TS 挂在每个
  *      灯珠上的 `--halo-anim`（见 lampStyle.ts::resolveHaloAnimations），所以
@@ -1779,15 +1782,16 @@ body,
     linear-gradient(180deg, rgba(var(--sign-ink-rgb), 0.02), transparent 50%);
 }
 
-/* ---- 另外四档效果（0.6.5） ------------------------------------------------
+/* ---- 另外几档效果（0.6.5 四档 + 0.6.13 三档波形） -------------------------
  *
- * 五档互斥，都由根上的 `data-effect` 选择。`off` 不写任何规则（逐像素回到
+ * 八档互斥，都由根上的 `data-effect` 选择。`off` 不写任何规则（逐像素回到
  * 0.4.4：脉冲、柔光、高光、弹簧全部不画）。所有常驻动画只动 opacity / transform
  * / background-position，不改盒模型、不动窗口几何。
  *
  * **不要在这些规则里写 `.sign` 的 box-shadow**，理由见上。
  * `.sign::before` / `::after` 已经被上下两条边灯占了，所以扫光走 background-image，
  * 脉冲走 `.dot::after`（breathe 档才用涟漪，两档互斥，不会撞车）。
+ * 后三档（双闪 / 心跳 / 硬闪）在下面单开一节 —— 它们和这四档不是一类东西。
  */
 
 /* 脉冲：从灯珠扩出去一圈同色环。用固定 1.6s 节奏，不另起一套时钟去和
@@ -1850,6 +1854,103 @@ body,
 }
 .lamp-root:not([data-quiet])[data-effect="fade"] .sign {
   animation: effect-fade 3200ms ease-in-out infinite;
+}
+
+/* ---- 三种闪烁波形（0.6.13） -----------------------------------------------
+ *
+ * 前面四档各自给灯**加**一层东西（柔光 / 光环 / 扫光 / 整牌渐隐）；这三档不画
+ * 新东西，只换**灯珠自己怎么闪**。所以它们只出现在这一节，别处一个字都不用改。
+ *
+ * **做法：只覆盖 `animation-name`，绝不写 `animation` 简写。** 逐状态的
+ * `animation: var(--anim-x, …)` 里的时长、缓动、循环次数，以及
+ * `.dot[data-state=…]` 上那条 `animation-delay: var(--rhythm-delay)`，全部保留 ——
+ * 于是「我把 error 调成 300ms」「全局节奏拖到 200%」在换了波形之后照样生效。
+ * 写成简写就会把这些一起重置成初值，用户设过的节奏静默失效。
+ *
+ * 由此还白拿两件事，都不用额外写规则：
+ *   - 常亮状态（done / idle / stale / offline，以及被用户设成 `blink_ms = 0` 的
+ *     任何状态）那条 `animation: none` 把时长定在 0s，这里只换名字，没有时长就
+ *     跑不起来 —— 仍然是常亮；
+ *   - `error` 的「硬」来自它自己的 `steps(2, end)`，双闪 / 心跳落在它身上就是
+ *     硬切的双闪 / 心跳，仍然和 permission 的平滑闪分得开。`strobe` 是例外：
+ *     它自己声明 `steps(1, end)`，就是要压掉一切缓动。
+ *
+ * 特异性：`.lamp-root[data-effect] .dot` 是三个类，高于逐状态那两条的
+ * `.dot[data-state]` 两个 —— 不需要 `!important`。推迟（`[data-snoozed]`）那条
+ * 同理只剩名字被换、时长仍是它自己写死的 0s，所以推迟的牌照样不闪。
+ *
+ * 三条都只动 opacity（合成层），不碰盒模型，窗口几何一个像素都不动。
+ */
+
+/* 双闪：一周期里快闪两下，然后亮着等下一轮。像门铃「叮——咚」，不是心跳。 */
+@keyframes effect-double {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  8% {
+    opacity: 0.2;
+  }
+  16% {
+    opacity: 1;
+  }
+  26% {
+    opacity: 0.2;
+  }
+  34% {
+    opacity: 1;
+  }
+}
+
+/* 心跳：第一下压到底（0.12）、第二下只压一半（0.45）。**两下不一样深**才读成
+   脉搏，一样深就是双闪；中间只回到 0.9，24% 才真正回满。 */
+@keyframes effect-heartbeat {
+  0% {
+    opacity: 1;
+  }
+  6% {
+    opacity: 0.12;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  18% {
+    opacity: 0.45;
+  }
+  24% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+/* 硬闪：50/50 的方波。时间函数写在**规则**里，一处就够 —— 逐状态那条 `error`
+   的 `steps(2, end)` 也在这个 longhand 上，必须一起压掉，否则它会把每一段切成
+   两截、方波就变成了碎闪。写进 keyframe 也能生效，但得给每个关键帧重抄一遍。 */
+@keyframes effect-strobe {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.18;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.lamp-root[data-effect="double"] .dot {
+  animation-name: effect-double;
+}
+
+.lamp-root[data-effect="heartbeat"] .dot {
+  animation-name: effect-heartbeat;
+}
+
+.lamp-root[data-effect="strobe"] .dot {
+  animation-name: effect-strobe;
+  animation-timing-function: steps(1, end);
 }
 
 /* ---- 圆环菜单（长按灯呼出）-------------------------------------------- */
@@ -2034,7 +2135,9 @@ body,
   }
   /* 0.6.5：五档效果里的常驻呼吸 / 脉冲 / 扫光 / 渐隐一律降级。柔光留着
      （静态的一圈光，仍由颜色承载语义），但不再动；涟漪也去掉。motion 弹簧
-     那一层由 SignalLamp 的 useReducedMotion 关掉，两端不会打架。 */
+     那一层由 SignalLamp 的 useReducedMotion 关掉，两端不会打架。
+     0.6.13 那三档波形不用在这里再写一遍：它们只覆盖 `animation-name`，
+     上面第一条 `.dot { animation: none !important }` 已经把时长归零了。 */
   .lamp-root[data-effect="breathe"] .dot::before {
     animation: none !important;
     opacity: 0.34;
