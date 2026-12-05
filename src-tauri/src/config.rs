@@ -588,10 +588,11 @@ pub enum SignBorder {
 /// 单独调的不透明度，两条轴互不干扰。灯珠 / 状态色 / 托盘图标一律不受影响：
 /// 那是语义色，不是「材质」。
 ///
-/// **`Paper` 翻转的是整块牌的正负片**，不只是换一个色值：底色变浅之后，字色、
-/// 分隔线、以及内部小块（`+N` 角标、审批按钮、悬停高光）的叠色都得从「加白」
-/// 改成「加黑」，否则白底上会得到一片看不见的浅色元素。前端为它多给了一条
-/// `--sign-ink-rgb`，见 `lamp.css` 的 `[data-sign-tint="paper"]`。
+/// **分成两族**：前四档是深色牌（只换 `--sign-rgb`），后四档是浅色牌，**翻转的
+/// 是整块牌的正负片** —— 底色变浅之后，字色、分隔线、以及内部小块（`+N` 角标、
+/// 审批按钮、悬停高光）的叠色都得从「加白」改成「加黑」，否则浅底上会得到一片
+/// 看不见的浅色元素。前端的做法是给浅色一族共用一组变量、每档只覆盖基色，见
+/// `lamp.css` 的 `[data-sign-tint]` 选择器组。
 ///
 /// 放进同一个枚举而不是单开一个「明暗」轴：对用户来说这就是「牌底换一种」，
 /// 拆成两个旋钮会让人以为可以自由组合 —— 而「浅底 + 浅字」恰恰是不能给的，
@@ -608,13 +609,21 @@ pub enum SignTint {
     Warm,
     /// 蓝黑。科技感更强，和蓝色系桌面或壁纸更合。
     Slate,
-    /// 纸白（#faf9f5）+ 近黑字，给「桌上不要一块深色方块」的用法。
+    /// 纸白（#faf9f5）+ 近黑字，暖中性的「纸」，给「桌上不要一块深色方块」的用法。
     ///
     /// 两个代价都写在这里，免得以后被当成 bug：① 状态色里偏浅的那几档
-    /// （`stale` / `offline` 的灰）在白底上对比度天然更低，靠灯珠自带的
+    /// （`stale` / `offline` 的灰）在浅底上对比度天然更低，靠灯珠自带的
     /// `--edge` 描边兜住；② 不透明度仍然是同一条轴，调低会透出桌面，于是
-    /// 「白底」在深色壁纸上会变成浅灰 —— 想纯白就把不透明度调高，不另设开关。
+    /// 「浅底」在深色壁纸上会变成浅灰 —— 想更白就把不透明度调高，不另设开关。
     Paper,
+    /// 米白（#f5efe0）+ 近黑字：比纸白黄一档，像米色信纸。
+    Ivory,
+    /// 霜白（#eef4fa）+ 近黑字：唯一偏冷的一档，配冷色壁纸不打架。
+    Frost,
+    /// 雾灰（#eceef2）+ 近黑字：唯一带明显灰度的浅底，在亮桌面上不像一块白卡片
+    /// 那样抢眼。**不能再深**：再深一档，次要文字就守不住 AA（见 `lamp.css`
+    /// 那段对比度核算）。
+    Mist,
 }
 
 /// 牌内字号档位。
@@ -4302,23 +4311,39 @@ mod tests {
         assert!(back.contains(r#""sign_gap":"loose""#));
     }
 
-    /// 纸白是后加的一档，旧配置里当然没有它 —— 要确认两件事：
-    /// ① 新值能解析（写错前缀的话，用户一点就退回默认，界面上看不出来）；
+    /// 浅色牌底是后加的，旧配置里当然没有它们 —— 要确认两件事：
+    /// ① 每个新值都能解析、能原样落盘（写错名字的话，用户一点就退回默认，
+    ///    界面上看不出来）；
     /// ② **不认识的值仍然报错**，不会被静默当成默认。后者是这个枚举多年的
     /// 约定：`serde` 遇到未知变体就失败，`Settings::load` 才敢把半截配置判成
     /// 损坏并保留原文件，而不是悄悄改掉用户的外观。
     #[test]
-    fn the_paper_tint_parses_and_unknown_tints_still_fail() {
-        let ok = r#"{"sign_tint": "paper"}"#;
-        assert_eq!(
-            serde_json::from_str::<Settings>(ok).unwrap().sign_tint,
-            SignTint::Paper
-        );
-        let back = serde_json::to_string(&SignTint::Paper).unwrap();
-        assert_eq!(back, r#""paper""#);
+    fn light_tints_parse_and_unknown_tints_still_fail() {
+        for (name, tint) in [
+            ("paper", SignTint::Paper),
+            ("ivory", SignTint::Ivory),
+            ("frost", SignTint::Frost),
+            ("mist", SignTint::Mist),
+        ] {
+            let ok = format!(r#"{{"sign_tint": "{name}"}}"#);
+            assert_eq!(
+                serde_json::from_str::<Settings>(&ok).unwrap().sign_tint,
+                tint,
+                "{name} 读不回来"
+            );
+            assert_eq!(
+                serde_json::to_string(&tint).unwrap(),
+                format!(r#""{name}""#),
+                "{name} 落盘的名字和字段对不上"
+            );
+        }
 
-        let bad = r#"{"sign_tint": "paper-white"}"#;
-        assert!(serde_json::from_str::<Settings>(bad).is_err());
+        for bad in [r#"{"sign_tint": "paper-white"}"#, r#"{"sign_tint": "cream"}"#] {
+            assert!(
+                serde_json::from_str::<Settings>(bad).is_err(),
+                "未知底色必须报错：{bad}"
+            );
+        }
     }
 
     /// 六个灯位默认只有第一格挂「最近完成」，其余全关 / 全空。

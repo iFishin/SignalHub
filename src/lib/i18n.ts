@@ -546,8 +546,11 @@ export interface Messages {
   tintBlack: string;
   tintWarm: string;
   tintSlate: string;
-  /** 纸白 + 深色字。唯一一档会翻转正负片的牌底，见 `useSettings.ts` 的说明。 */
+  /** 浅色一族：这四档都会翻转正负片，见 `useSettings.ts` 的说明。 */
   tintPaper: string;
+  tintIvory: string;
+  tintFrost: string;
+  tintMist: string;
   signTintHint: string;
   signTextSize: string;
   textCompact: string;
@@ -1964,8 +1967,11 @@ export const MESSAGES: Record<Lang, Messages> = {
     tintWarm: "暖黑",
     tintSlate: "蓝黑",
     tintPaper: "纸白",
+    tintIvory: "米白",
+    tintFrost: "霜白",
+    tintMist: "雾灰",
     signTintHint:
-      "纸白会把字色、分隔线和牌内的小块一起翻成深色 —— 这是唯一一档不靠「加白」画细节的牌底。它在深色壁纸上会透成浅灰：想要纯白，把「不透明度」调高。",
+      "后四档是浅色底，会把字色、分隔线和牌内的小块一起翻成深色 —— 它们不靠「加白」画细节。浅色在深色壁纸上会透成浅灰：想要更白，把「不透明度」调高。",
     signTextSize: "字号",
     textCompact: "紧凑",
     textStandard: "标准",
@@ -3330,8 +3336,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     tintWarm: "Warm",
     tintSlate: "Slate",
     tintPaper: "Paper",
+    tintIvory: "Ivory",
+    tintFrost: "Frost",
+    tintMist: "Mist",
     signTintHint:
-      "Paper flips the text, dividers and inner chips dark too - the only surface that does not draw its details by adding white. Over a dark wallpaper it shows through as pale grey; raise Opacity for pure white.",
+      "The last four are light surfaces: they flip the text, dividers and inner chips dark too, so they do not draw their details by adding white. Over a dark wallpaper a light surface shows through as pale grey; raise Opacity for a brighter white.",
     signTextSize: "Text size",
     textCompact: "Compact",
     textStandard: "Standard",

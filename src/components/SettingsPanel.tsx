@@ -254,15 +254,24 @@ function borderOptions(m: Messages): { label: string; value: SignBorder }[] {
   ];
 }
 
+/**
+ * 牌底。前四档是深色牌，后四档是浅色牌（翻正负片），**顺序就是两族的分界** ——
+ * 浅色档统一排在后面。插在中间会让人以为「米白」只是某个深色同族里再浅一点
+ * 的一档，而它连带把字色、分隔线和牌内小块一起翻深了（见 useSettings.ts）。
+ *
+ * 后三档是 0.6.13 采的：同族的「纸」需要一个更暖、一个偏冷、一个带灰度的，
+ * 否则想要浅底的人只有纸白一种可选。
+ */
 function tintOptions(m: Messages): { label: string; value: SignTint }[] {
   return [
     { label: m.tintGraphite, value: "graphite" },
     { label: m.tintBlack, value: "black" },
     { label: m.tintWarm, value: "warm" },
     { label: m.tintSlate, value: "slate" },
-    // 放在最后一格：前四档都是深色，插在中间会让人以为「纸白」只是同族里
-    // 再浅一点的一档，而它翻的是字色（见 useSettings.ts 的说明）。
     { label: m.tintPaper, value: "paper" },
+    { label: m.tintIvory, value: "ivory" },
+    { label: m.tintFrost, value: "frost" },
+    { label: m.tintMist, value: "mist" },
   ];
 }
 

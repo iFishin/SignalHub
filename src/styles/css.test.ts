@@ -705,26 +705,48 @@ describe("展示模式大屏版式", () => {
 });
 
 /**
- * 牌底：纸白是唯一一档**翻转正负片**的底色。
+ * 牌底：浅色一族是**翻转正负片**的底色（0.6.13 从一档扩到四档）。
  *
- * 前四档只换 `--sign-rgb`，字色与叠色都不用动；纸白把牌底变浅之后，字色、分隔线、
- * 以及「比牌底亮一点点」画出来的那些小块（`+N` 角标、审批按钮、玻璃高光）必须
- * 一起翻成深色。**漏掉任何一处都不会报错**，只会在白底上得到一片看不见的元素。
- * 这几条测试盯的就是那个「静默」。
+ * 深色四档只换 `--sign-rgb`，字色与叠色都不用动；浅色四档把牌底变浅之后，字色、
+ * 分隔线、以及「比牌底亮一点点」画出来的那些小块（`+N` 角标、审批按钮、玻璃高光）
+ * 必须一起翻成深色。**漏掉任何一处都不会报错**，只会在浅底上得到一片看不见的元素。
+ *
+ * 四档共用**同一组**翻片变量、只各自覆盖基色，是为了「以后调深一点」时不会漏掉
+ * 其中一档 —— 所以这里不逐一核对四份副本（它们本来就不该有四份）。
  */
-describe("牌底：纸白是一块反过来的牌", () => {
-  // 从枚举本身取档位，而不是在测试里再抄一份 —— 以后加第六档时，
+describe("牌底：浅色一族是一块反过来的牌", () => {
+  // 从枚举本身取档位，而不是在测试里再抄一份 —— 以后加档时，
   // 「忘了写 CSS」会在这里失败，而不是等用户点了没反应。
   const union = /export type SignTint =([^;]+);/.exec(settingsSource)?.[1] ?? "";
   const tints = [...union.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+  const dark = ["black", "warm", "slate"]; // graphite 是根上的默认值，不写规则
+  const light = ["paper", "ivory", "frost", "mist"];
 
   const blockOf = (selector: string): string =>
     new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(
       lampCss,
     )?.[1] ?? "";
 
+  /** 去掉注释之后的所有规则：注释会被 `[^{}]+` 一起吃进选择器里。 */
+  const rules = [
+    ...lampCss.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g),
+  ].map((match) => ({ selector: match[1].trim(), body: match[2] }));
+
+  /** 某一条规则的规则体。按选择器**全等**取 —— 否则「浅色共用组」那条
+   *  （选择器列表里也有 paper / mist）会被误当成单档自己的规则。 */
+  const ownBlockOf = (selector: string): string =>
+    rules.find((rule) => rule.selector === selector)?.body ?? "";
+
+  /** 那条「多个浅色档共用」的规则：选择器里同时出现纸白与雾灰。 */
+  const lightFamily =
+    rules.find(
+      (rule) =>
+        rule.selector.includes('data-sign-tint="paper"') &&
+        rule.selector.includes('data-sign-tint="mist"'),
+    ) ?? { selector: "", body: "" };
+
   it("枚举里的每一档都有样式（graphite 就是根上的默认值）", () => {
-    expect(tints).toContain("paper");
+    expect(tints).toEqual(expect.arrayContaining(light));
     for (const tint of tints) {
       if (tint === "graphite") continue;
       expect(lampCss, `缺少 .lamp-root[data-sign-tint="${tint}"]`).toContain(
@@ -733,15 +755,38 @@ describe("牌底：纸白是一块反过来的牌", () => {
     }
   });
 
-  it("纸白把字色、分隔线、叠色方向一起翻过来", () => {
-    const paper = blockOf(`.lamp-root[data-sign-tint="paper"]`);
-    expect(paper).toContain("--sign-rgb: 250, 249, 245");
-    expect(paper).toContain("--sign-fg: #141416");
-    expect(paper).toContain("--sign-muted: #33333a");
+  it("四档浅底共用一组「翻片」变量（字色 / 分隔线 / 叠色方向 / 危险色）", () => {
+    expect(lightFamily.body, "找不到浅色一族共用的那条规则").not.toBe("");
+    for (const tint of light) {
+      expect(lightFamily.selector, `${tint} 没进共用组`).toContain(
+        `[data-sign-tint="${tint}"]`,
+      );
+    }
+    // 深色档不能被拉进这一组：它们要的是白字、白线、加白叠色
+    for (const tint of dark) {
+      expect(lightFamily.selector, `${tint} 是深色档，不该进浅色组`).not.toContain(
+        `[data-sign-tint="${tint}"]`,
+      );
+    }
+    expect(lightFamily.body).toContain("--sign-fg: #141416");
+    // 次要文字：白底上沿用深色牌那套 #c2c2cb 只有 1.4:1。四档共用 #2e2e34，
+    // 是因为最深的雾灰把 #33333a 拖到 4.4:1，差一点点不到 AA。
+    expect(lightFamily.body).toContain("--sign-muted: #2e2e34");
     // 分隔线必须是「加黑」：白底上 14% 白线等于没画
-    expect(paper).toContain("--sign-line: rgba(0, 0, 0, 0.12)");
+    expect(lightFamily.body).toContain("--sign-line: rgba(0, 0, 0, 0.12)");
     // 叠色方向：这是整块牌能不能读的那一条
-    expect(paper).toContain("--sign-ink-rgb: 0, 0, 0");
+    expect(lightFamily.body).toContain("--sign-ink-rgb: 0, 0, 0");
+    expect(lightFamily.body).toContain("--sign-danger: #b3261e");
+  });
+
+  it("每一档浅底只覆盖基色，不另抄一份翻片变量", () => {
+    for (const tint of light) {
+      const own = ownBlockOf(`.lamp-root[data-sign-tint="${tint}"]`);
+      expect(own, `找不到 ${tint} 自己的基色规则`).toContain("--sign-rgb:");
+      // 复制第二份字色 = 以后调深时漏掉其中一档；漏掉不会报错，只会那一档读不清
+      expect(own, `${tint} 又抄了一份翻片变量`).not.toContain("--sign-fg");
+      expect(own, `${tint} 又抄了一份翻片变量`).not.toContain("--sign-ink-rgb");
+    }
   });
 
   it("牌内的叠色只走 --sign-ink-rgb，不写死白色", () => {
@@ -754,7 +799,7 @@ describe("牌底：纸白是一块反过来的牌", () => {
       expect(lampCss, `牌内叠色又写回白色了：${needle}`).toContain(needle);
     }
 
-    // 审批气泡整块都跟着牌底：底色 + 按钮 + 危险文案，漏一块就是白底白字
+    // 审批气泡整块都跟着牌底：底色 + 按钮 + 危险文案，漏一块就是浅底白字
     expect(blockOf(".approval")).toContain("rgba(var(--sign-rgb, 28, 28, 32), 0.97)");
     expect(blockOf(".approval-btn")).not.toContain("255, 255, 255");
     expect(blockOf(".approval-danger")).toContain("var(--sign-danger)");
