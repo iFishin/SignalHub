@@ -157,7 +157,7 @@ export type StageDetail = "state" | "message" | "sessions";
 /**
  * 展示模式：版式。取值与 Rust `config::StageLayout` 一一对应。
  *
- * `auto` 按组数选（≤3 主次、4–9 网格、≥10 单列），规则在 `lib/stageGrid.ts`。
+ * `auto` 按组数选（≤3 主次、4–12 网格、≥13 单列），规则在 `lib/stageGrid.ts`。
  * 手动档一旦选过就不再跟着组数变 —— 投影现场改过的版式不该被下一批线上来的
  * 组数悄悄改掉。
  */
