@@ -1219,6 +1219,17 @@ pub struct Hook {
     /// 自动化静默变行为 —— 那是这类改动里最不该发生的事。
     #[serde(default)]
     pub groups: Vec<String>,
+    /// 这条钩子算「打扰我」：勿扰时段与静音组内**不发送**。
+    ///
+    /// 默认 `false` —— 转发穿透勿扰是原有行为，也是很多人的用法：人在开会，
+    /// 系统通知该静，但手机上那条「等你批准」不能丢。把默认改成遵守，会让这些
+    /// 已经配好的钩子静默变成「开会时不报警」，而那种缺失没人会发现。
+    ///
+    /// 反过来，想要「勿扰就是所有通道都别响」的人把这一条打开就行。一个开关
+    /// 而不是全局策略，是因为**同一个用户的两条钩子可以有相反的用途**：
+    /// 发到手机的算打扰，发到团队群的算留档。
+    #[serde(default)]
+    pub respect_quiet: bool,
     #[serde(flatten)]
     pub action: HookAction,
 }
@@ -1260,10 +1271,11 @@ pub enum HookAction {
 ///
 /// **这就是全部**：多一个占位符意味着多一处要向用户解释、多一处要在别的语言里
 /// 同步。缺什么再加，别提前铺。
-pub const TEMPLATE_PLACEHOLDERS: [&str; 8] = [
+pub const TEMPLATE_PLACEHOLDERS: [&str; 9] = [
     "state",
     "aggregate",
     "group",
+    "groups",
     "message",
     "duration",
     "since_ms",
@@ -2502,6 +2514,17 @@ pub fn hook_problem(hook: &Hook) -> Option<String> {
             ));
         }
     }
+    // 命令里的人写的是 shell 片段，占位符走**双花括号**（见 `unknown_command_placeholder`）：
+    // 单花括号下有 `${HOME}`、`{a,b}`、`awk '{print $1}'` 这些完全正常的写法，
+    // 替它们校验等于把用户的命令判成错的。
+    if let HookAction::Command { command } = &hook.action
+        && let Some(name) = unknown_command_placeholder(command)
+    {
+        return Some(format!(
+            "命令里有不认识的占位符 {{{{{name}}}}}；可用: {}",
+            command_placeholders().join(" ")
+        ));
+    }
     // 空目标不算错（见 is_configured）；填了但填错才算
     if let HookAction::Http {
         url,
@@ -2536,6 +2559,42 @@ pub fn hook_problem(hook: &Hook) -> Option<String> {
                 return Some("content-type 里不能有换行或控制字符".to_string());
             }
         }
+    }
+    None
+}
+
+/// 命令钩子的占位符清单，**双花括号**形式。
+///
+/// 和 HTTP 模板的 [`TEMPLATE_PLACEHOLDERS`] 是同一个集合，只是语法不同 ——
+/// 命令最终交给 `sh -c` / `cmd /C`，单花括号下的 `${HOME}`、`{a,b}`、
+/// `awk '{print $1}'` 都是合法写法，替它们做替换会把一条正确的命令改坏，
+/// 而且改坏之后只是「跑出来的结果不对」，很难归因。Mustache 系的 `{{ }}`
+/// 在 shell 里不常见，撞车的概率低得多。
+pub fn command_placeholders() -> Vec<String> {
+    TEMPLATE_PLACEHOLDERS
+        .iter()
+        .map(|name| format!("{{{{{name}}}}}"))
+        .collect()
+}
+
+/// 命令里出现的、不在 [`TEMPLATE_PLACEHOLDERS`] 里的那个 **`{{占位符}}`**。
+///
+/// 只认双花括号：单个 `{` 一律不算 —— 理由见 [`command_placeholders`]。
+/// 返回的名字不带花括号，界面自己补。
+pub fn unknown_command_placeholder(template: &str) -> Option<String> {
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            break;
+        };
+        let name = &after[..close];
+        let shaped = !name.is_empty()
+            && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if shaped && !TEMPLATE_PLACEHOLDERS.contains(&name) {
+            return Some(name.to_string());
+        }
+        rest = &after[close + 2..];
     }
     None
 }
@@ -3164,6 +3223,7 @@ fn migrate_legacy_webhook(mut settings: Settings) -> Settings {
                 when: vec!["permission".into(), "attention".into(), "error".into()],
                 // 旧的单条 webhook 只看全局聚合，这正是 groups 为空的语义
                 groups: Vec::new(),
+                respect_quiet: false,
                 action: HookAction::http(url),
             });
         }
@@ -3496,6 +3556,7 @@ mod tests {
                     groups: vec!["builds".into()],
                     // preset / headers 都设成**非默认值**：全默认的话「漏了这个字段」
                     // 这种错在往返里看不出来，而这两个字段正好是新加的
+                    respect_quiet: false,
                     action: HookAction::Http {
                         url: "https://example.test/hook".into(),
                         preset: HttpPreset::Slack,
@@ -3509,6 +3570,7 @@ mod tests {
                 Hook {
                     when: vec![],
                     groups: vec![],
+                    respect_quiet: false,
                     action: HookAction::Command {
                         command: "notify-send hi".into(),
                     },
@@ -3898,6 +3960,7 @@ mod tests {
         Hook {
             when: when.iter().map(|s| s.to_string()).collect(),
             groups: Vec::new(),
+            respect_quiet: false,
             action: HookAction::http(url),
         }
     }
@@ -3906,6 +3969,7 @@ mod tests {
         Hook {
             when: Vec::new(),
             groups: Vec::new(),
+            respect_quiet: false,
             action: HookAction::Http {
                 url: url.into(),
                 headers: BTreeMap::new(),
@@ -3960,6 +4024,7 @@ mod tests {
         let empty_command = Hook {
             when: vec![],
             groups: Vec::new(),
+            respect_quiet: false,
             action: HookAction::Command { command: "   ".into() },
         };
         assert!(hook_problem(&empty_command).is_none());
@@ -3978,6 +4043,66 @@ mod tests {
     #[test]
     fn hooks_may_filter_on_derived_states() {
         assert!(hook_problem(&http_hook(&["stale", "offline"], "https://x/y")).is_none());
+    }
+
+    /// 命令里的占位符走**双花括号**，单花括号一律不算。
+    ///
+    /// 判据不是审美：命令最终交给 `sh -c`，那里 `${HOME}`、`{a,b}`、
+    /// `awk '{print $1}'` 都是正常写法。按单花括号校验等于把一条正确的命令
+    /// 判成错的，而用户只会看到「保存不了」，不知道为什么。
+    #[test]
+    fn a_command_only_has_placeholders_in_double_braces() {
+        let command = |text: &str| Hook {
+            when: vec![],
+            groups: Vec::new(),
+            respect_quiet: false,
+            action: HookAction::Command {
+                command: text.into(),
+            },
+        };
+
+        // 正常写法：一个都不该报错
+        for fine in [
+            "echo ${HOME}",
+            "echo {a,b}",
+            "awk '{print $1}'",
+            "notify-send \"SignalHub\" \"{{summary}}\"",
+            "echo \"{{state}} / {{group}} {{groups}}\"",
+        ] {
+            assert!(hook_problem(&command(fine)).is_none(), "{fine}");
+        }
+
+        // 双花括号里拼错名字：报错，并列出可用的那几个
+        let problem = hook_problem(&command("echo {{staet}}")).unwrap();
+        assert!(problem.contains("staet"), "{problem}");
+        assert!(problem.contains("{{state}}"), "要把可用的列出来：{problem}");
+    }
+
+    /// `respect_quiet` 是后加的字段。**缺省必须是 `false`** —— 老配置里没有它，
+    /// 默认成 `true` 会让已经配好的转发在勿扰时段静默失效，而那种缺失没人会发现
+    /// （收不到通知和没出事，从外面看一模一样）。
+    #[test]
+    fn respect_quiet_defaults_to_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(
+            r#"{"hooks":[{"when":[],"groups":[],"type":"command","command":"true"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            !old.hooks[0].respect_quiet,
+            "老配置没有这一项，不能变成「勿扰时静」"
+        );
+
+        let on: Settings = serde_json::from_str(
+            r#"{"hooks":[{"when":[],"groups":[],"respect_quiet":true,"type":"command","command":"true"}]}"#,
+        )
+        .unwrap();
+        assert!(on.hooks[0].respect_quiet);
+        // 序列化要把它写回去，否则重启一次开关就自己弹回来了
+        assert!(
+            serde_json::to_string(&on.hooks[0])
+                .unwrap()
+                .contains("\"respect_quiet\":true")
+        );
     }
 
     /// 旧版本只有一条 webhook 地址，升级后不能让它静默失效

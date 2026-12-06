@@ -61,6 +61,27 @@ pub fn signal_label(lang: Lang, state: Signal) -> &'static str {
     }
 }
 
+/// 「另外还有 N 组」的接续词，紧跟在摘要里的组名后面。
+///
+/// `total` 是这次一共涉及的组数（**含**已经写在摘要里的那一组）。中文读作
+/// `deploy 等 3 组`，英文读作 `deploy and 2 more` —— 两种语言的句法不同，所以
+/// 不能只把数字塞进一个共用模板。
+///
+/// 只有一个组时**不该调用它**：`total == 1` 返回空串，免得调用点各写一遍
+/// `if others.is_empty()`。
+pub fn more_groups(lang: Lang, total: usize) -> String {
+    if total < 2 {
+        return String::new();
+    }
+    match lang {
+        Lang::Zh => format!(" 等 {total} 组"),
+        Lang::En => match total {
+            2 => " and 1 more".to_string(),
+            _ => format!(" and {} more", total - 1),
+        },
+    }
+}
+
 /// 「盯住这个任务」到点那条通知。标题跟着结果走，正文点名是哪个会话。
 ///
 /// 返回 `(title, body)` 而不是一个拼好的字符串：通知插件要两个字段，而在调用点

@@ -1138,6 +1138,28 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   color: var(--danger, #d0342c);
 }
 
+/* 每条钩子底部那一行：测这条 + 就地提示 + 最近一次结果。
+   允许换行是因为失败原因会带上对方服务自己那句原话（「错误的Key」），
+   窄设置窗里一行放不下。 */
+.hook-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.hook-foot .hook-result {
+  display: inline;
+  margin-top: 0;
+}
+
+/* 「一个状态都没选 = 任何变化都触发」的就地提示。紧贴在状态 chip 下面，
+   比页面最底部的说明更靠近操作点。 */
+.hook-no-states {
+  margin: 6px 0 8px;
+}
+
 .btn-tiny {
   padding: 2px 8px;
   font-size: 11px;

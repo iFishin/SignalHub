@@ -131,6 +131,10 @@ fn run(app: &AppHandle) {
         let current: HashSet<(String, u64)> = stuck_episodes(&snapshot, now_ms())
             .into_iter()
             .collect();
+        // 勿扰的**时间**和通知那边共用一处判断（`alerts::quiet_now`）——
+        // 两处各读一次时钟，边界那分钟就会出现「通知静了、补推还在响」。
+        // 是否因此跳过仍由每条钩子的 `respect_quiet` 决定。
+        let quiet_now = crate::alerts::quiet_now(app);
 
         for (group, since) in &current {
             let key = (group.clone(), *since);
@@ -144,6 +148,7 @@ fn run(app: &AppHandle) {
                 group,
                 crate::current_lang(app),
                 app.state::<crate::SharedOutbound>().inner(),
+                quiet_now,
             );
             // 没配钩子时 sent = 0：不记「推过了」——用户可能一会儿才去配，
             // 配好之后这一轮还卡着的话，应当补上。每 5 秒重试一次很便宜。

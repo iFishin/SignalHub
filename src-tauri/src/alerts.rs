@@ -46,7 +46,10 @@ pub fn alerting_aggregate(snapshot: &Snapshot, muted: &[String]) -> Signal {
 
 /// 这一组被静音了吗。列表在 `Settings::clamped` 里已经规整过（去空白、去重、
 /// 排序），所以这里只做精确比较，不再 trim。
-fn is_muted(name: &str, muted: &[String]) -> bool {
+///
+/// `pub(crate)`：出站钩子的 `respect_quiet` 也要问同一个问题 —— 两处各写
+/// 一遍「静音是什么意思」，迟早会分叉。
+pub(crate) fn is_muted(name: &str, muted: &[String]) -> bool {
     muted.iter().any(|muted| muted == name)
 }
 
@@ -112,6 +115,24 @@ impl LocalHour {
 
     pub fn get(&self) -> Option<u8> {
         *self.0.lock().expect("local hour poisoned")
+    }
+}
+
+/// 现在是否在勿扰时段内。
+///
+/// **时间只在这一处算。** 系统通知（`notify`）和「卡住补推」（`rules`）要回答
+/// 同一个问题，两处各读一次时钟的话，边界那一分钟会出现「通知静了、转发还在响」
+/// 这种谁也说不清的现象。
+///
+/// 前端还没推过时间就当作「不勿扰」（见 [`LocalHour`]）。
+pub fn quiet_now(app: &tauri::AppHandle) -> bool {
+    let settings = app
+        .state::<crate::SharedSettings>()
+        .lock_or_recover()
+        .clone();
+    match app.state::<LocalHour>().get() {
+        Some(hour) => settings.quiet_hours.covers(hour),
+        None => false,
     }
 }
 

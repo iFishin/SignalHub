@@ -38,6 +38,7 @@ pub fn fire(
     changes: &[(String, Signal)],
     lang: Lang,
     log: &OutboundLog,
+    quiet_now: bool,
 ) {
     let aggregate = snapshot.aggregate.name();
 
@@ -45,6 +46,7 @@ pub fn fire(
         .hooks
         .iter()
         .filter(|hook| hook.fires(aggregate, transitioned, changes))
+        .filter(|hook| !skip_for_quiet(hook, settings, snapshot, changes, quiet_now))
     {
         // 还没填目标的钩子不触发 —— 它是编辑器里的中间态，不是错误
         if !hook.action.is_configured() {
@@ -62,12 +64,70 @@ pub fn fire(
                 continue;
             }
         };
-        // 摘要**按这条钩子**算：限定了组的写它自己那几个组里最紧急的那个。
-        let subject = subject(hook, snapshot, changes, settings);
-        let line = summarize(lang, lang::text(lang).summary_prefix, &subject);
-        let fields = TemplateFields::from_subject(&subject, aggregate, &line, now_ms());
+        // 摘要**按这条钩子**算：限定了组的写它自己那几个组，多个组同时跃迁时
+        // 主语取最紧急的、其余报数量（见 `Digest`）。
+        let digest = digest(hook, snapshot, changes, settings);
+        let line = summarize(lang, lang::text(lang).summary_prefix, &digest);
+        let fields =
+            TemplateFields::from_subject(&digest.subject, aggregate, &line, now_ms(), &digest.others);
         dispatch(action, line, payload, fields, log.clone());
     }
+}
+
+/// 这条钩子这次该不该因为「别打扰我」而跳过。
+///
+/// **只有钩子自己声明 `respect_quiet` 才生效。** 转发到团队群、另一台设备、
+/// 家里的灯，本来就是「故意穿透勿扰」的用法 —— 统一遵守会把那类钩子在开会时
+/// 整个静掉，而用户不会想到是勿扰时段干的。
+///
+/// 两条判据，任一成立就跳过：
+///
+/// - `quiet_now`：当前在勿扰时段里。**时间只在 `notify` 那边算一次**传进来，
+///   这里不自己读时钟 —— 两处各算一遍，边界那分钟就会出现「通知静了、转发没静」。
+/// - **静音组**：这次涉及的变化组全被静音。限定了组的钩子看自己命中的那几组，
+///   不限定组的看**当前所有组**是否都静音（不是「本次变化的那些」—— 只变了一组
+///   且它被静音时，别的组可能还在动）。
+///
+/// 跳过**不记为失败**：日志是「我配的东西发出去了没有」，静音不是一次尝试。
+/// 也不写 stderr —— 那会让「勿扰」看起来像故障。
+fn skip_for_quiet(
+    hook: &Hook,
+    settings: &Settings,
+    snapshot: &Snapshot,
+    changes: &[(String, Signal)],
+    quiet_now: bool,
+) -> bool {
+    if !hook.respect_quiet {
+        return false;
+    }
+    if quiet_now {
+        return true;
+    }
+    let muted = &settings.muted_groups;
+    if muted.is_empty() {
+        return false;
+    }
+    if hook.groups.is_empty() {
+        // 整体视角：只有**当前每一组**都静音了，才等于灯上的 `offline`
+        return !snapshot.groups.is_empty()
+            && snapshot
+                .groups
+                .iter()
+                .all(|group| crate::alerts::is_muted(&group.name, muted));
+    }
+    // 限定组：这次真正命中的那几组是不是全静音。空命中不算静音（`fires` 已经
+    // 保证非空，这里只是不依赖那个保证）。
+    let mut any = false;
+    for (name, state) in changes {
+        if !hook.groups.iter().any(|group| group == name) || !hook.matches(state.name()) {
+            continue;
+        }
+        any = true;
+        if !crate::alerts::is_muted(name, muted) {
+            return false;
+        }
+    }
+    any
 }
 
 /// 给「卡住的某个状态」补推一次（B4 预设 1）。
@@ -86,6 +146,7 @@ pub fn remind(
     group: &str,
     lang: Lang,
     log: &OutboundLog,
+    quiet_now: bool,
 ) -> usize {
     let Some(view) = snapshot.groups.iter().find(|g| g.name == group) else {
         return 0;
@@ -96,7 +157,12 @@ pub fn remind(
         message: view.message.as_deref(),
         since_ms: view.since_ms,
     };
-    let line = summarize(lang, lang::text(lang).summary_prefix, &subject);
+    // 补推针对的是**某一个组**，没有「同时还有别的组」这回事
+    let digest = Digest {
+        subject,
+        others: Vec::new(),
+    };
+    let line = summarize(lang, lang::text(lang).summary_prefix, &digest);
     let payload = match serde_json::to_string(&Payload {
         snapshot,
         at_ms: now_ms(),
@@ -107,14 +173,23 @@ pub fn remind(
             return 0;
         }
     };
-    let fields = TemplateFields::from_subject(&subject, snapshot.aggregate.name(), &line, now_ms());
+    let fields = TemplateFields::from_subject(
+        &digest.subject,
+        snapshot.aggregate.name(),
+        &line,
+        now_ms(),
+        &digest.others,
+    );
 
     let mut sent = 0;
+    // 补推是「这一组还卡着」的提醒：判据是这一组自己，所以 `changes` 只放它一个。
+    let changes = [(group.to_string(), state)];
     for hook in settings
         .hooks
         .iter()
         .filter(|hook| hook.action.is_configured())
         .filter(|hook| reminder_fires(hook, snapshot.aggregate.name(), state.name(), group))
+        .filter(|hook| !skip_for_quiet(hook, settings, snapshot, &changes, quiet_now))
     {
         dispatch(
             hook.action.clone(),
@@ -160,6 +235,64 @@ fn reminder_fires(hook: &Hook, aggregate: &str, state: &str, group: &str) -> boo
 ///
 /// 返回发了几条，界面据此说「已发出 2 条」还是「还没有配好的转发」。
 pub fn test_all(settings: &Settings, snapshot: &Snapshot, lang: Lang, log: &OutboundLog) -> usize {
+    let Some((line, payload, fields)) = test_message(settings, snapshot, lang) else {
+        return 0;
+    };
+
+    let mut sent = 0;
+    for hook in settings.hooks.iter().filter(|hook| hook.action.is_configured()) {
+        dispatch(
+            hook.action.clone(),
+            line.clone(),
+            payload.clone(),
+            fields.clone(),
+            log.clone(),
+        );
+        sent += 1;
+    }
+    sent
+}
+
+/// 只测**一条**转发（设置页每条钩子自己的「测这条」）。
+///
+/// 存在的理由很具体：一个配了五条钩子的人想验证刚改的那一条，而 `test_all`
+/// 会把五条全发一遍 —— 团队群里就收到五条测试消息。测试按钮本来是给人信心的，
+/// 变成骚扰之后就没人敢点了。
+///
+/// 其余规则和 [`test_all`] 一致（忽略过滤、前缀是「测试」、走同一个 [`dispatch`]）。
+/// 返回 0 表示这条没填目标或下标越界，界面据此说一句，而不是静默什么都不发生。
+pub fn test_one(
+    settings: &Settings,
+    snapshot: &Snapshot,
+    lang: Lang,
+    log: &OutboundLog,
+    index: usize,
+) -> usize {
+    let Some(hook) = settings.hooks.get(index) else {
+        return 0;
+    };
+    if !hook.action.is_configured() {
+        return 0;
+    }
+    let Some((line, payload, fields)) = test_message(settings, snapshot, lang) else {
+        return 0;
+    };
+    dispatch(hook.action.clone(), line, payload, fields, log.clone());
+    1
+}
+
+/// 测试消息的样本：摘要 + JSON 载荷 + 占位符。
+///
+/// 两条测试路径共用它 —— 否则「全部测一遍」和「测这一条」会在某天悄悄发出
+/// 不同的东西，而测试按钮的价值全在于它和真实触发走同一条路。
+///
+/// 摘要写的是**当前最紧急的那一组**（不是「同时有几组」）：测试消息要能当样本看
+/// （「真出事时手机上大概长这样」），写死一句「测试」就没这个作用了。
+fn test_message(
+    settings: &Settings,
+    snapshot: &Snapshot,
+    lang: Lang,
+) -> Option<(String, String, TemplateFields)> {
     let subject = snapshot
         .groups
         .iter()
@@ -176,9 +309,19 @@ pub fn test_all(settings: &Settings, snapshot: &Snapshot, lang: Lang, log: &Outb
             message: snapshot.message.as_deref(),
             since_ms: snapshot.since_ms,
         });
-    let line = summarize(lang, lang::text(lang).summary_prefix_test, &subject);
+    let digest = Digest {
+        subject,
+        others: Vec::new(),
+    };
+    let line = summarize(lang, lang::text(lang).summary_prefix_test, &digest);
     // 测试消息的占位符也照实填：用户拿它当「真出事时大概长什么样」的样本。
-    let fields = TemplateFields::from_subject(&subject, snapshot.aggregate.name(), &line, now_ms());
+    let fields = TemplateFields::from_subject(
+        &digest.subject,
+        snapshot.aggregate.name(),
+        &line,
+        now_ms(),
+        &digest.others,
+    );
     let payload = match serde_json::to_string(&Payload {
         snapshot,
         at_ms: now_ms(),
@@ -186,22 +329,10 @@ pub fn test_all(settings: &Settings, snapshot: &Snapshot, lang: Lang, log: &Outb
         Ok(payload) => payload,
         Err(err) => {
             eprintln!("[signalhub] 序列化测试载荷失败: {err}");
-            return 0;
+            return None;
         }
     };
-
-    let mut sent = 0;
-    for hook in settings.hooks.iter().filter(|hook| hook.action.is_configured()) {
-        dispatch(
-            hook.action.clone(),
-            line.clone(),
-            payload.clone(),
-            fields.clone(),
-            log.clone(),
-        );
-        sent += 1;
-    }
-    sent
+    Some((line, payload, fields))
 }
 
 /// 真的把一条钩子发出去，并把结果记进日志。
@@ -238,16 +369,24 @@ fn dispatch(
                     Err(err) => (false, err),
                 }
             }
-            HookAction::Command { command } => match run_command(command) {
-                Ok(()) => (true, String::new()),
-                Err(err) => (false, err),
-            },
+            HookAction::Command { command } => {
+                // 命令和自定义 HTTP 模板拿到的是**同一份字段**（`TemplateFields`
+                // 由同一个 `Subject` 派生），只是语法换成 `{{state}}` —— 见
+                // `config::command_placeholders`。这样「发系统通知带上摘要」、
+                // 「把状态写进自己的看板」不必再绕一个 HTTP 接收端。
+                let line = expand_command(command, &fields);
+                match run_command(&line, &command_env(&fields)) {
+                    Ok(()) => (true, String::new()),
+                    Err(err) => (false, err),
+                }
+            }
         };
         record(&log, action.target(), ok, &detail);
     });
 }
 
 /// 这一条钩子的摘要写的是**谁**。
+#[derive(Clone, Copy)]
 struct Subject<'a> {
     state: Signal,
     /// 组的显示名。全局聚合没有「哪一个组」，所以是空的。
@@ -257,19 +396,39 @@ struct Subject<'a> {
     since_ms: u64,
 }
 
-/// 算出一条钩子的主语。
+/// 一条钩子这次要报的**全部**变化。
+///
+/// 只有 `Subject` 一个组的时候，多个组同时跃迁时其余的会被静默丢掉 ——
+/// 「ci / deploy / docs 一起红」在群里只写成「deploy 出错」，用户会以为只挂了一个。
+/// 合并成一条仍然是对的（一条钩子刷三遍是另一种烦），但**合并了要说合并了几个**。
+struct Digest<'a> {
+    /// 摘要的主语：这次命中的组里最紧急的那个。
+    subject: Subject<'a>,
+    /// 其余命中的组（按紧急程度降序）。只用来报数量和列全名。
+    others: Vec<&'a str>,
+}
+
+impl<'a> Digest<'a> {
+    /// 这次一共涉及几组。至少 1（`Subject` 自己）。
+    fn total(&self) -> usize {
+        self.others.len() + 1
+    }
+}
+
+/// 算出一条钩子这次要报的全部变化。
 ///
 /// 判据和 `Hook::fires` 同源：那边已经决定了这条钩子该触发，所以限定了组时这里一定
 /// 能从 `changes` 里找到自己那几个组中的一个。找不到（那一组刚好在两次快照之间消失）
 /// 就退回全局聚合 —— 宁可写得不那么具体，也不要写一个已经被删掉的组名。
-fn subject<'a>(
+fn digest<'a>(
     hook: &Hook,
     snapshot: &'a Snapshot,
     changes: &[(String, Signal)],
     settings: &'a Settings,
-) -> Subject<'a> {
+) -> Digest<'a> {
     if !hook.groups.is_empty() {
-        let winner = changes
+        // 命中的全部变化，按紧急程度降序 —— 第一个当主语，其余只报数量。
+        let mut matched: Vec<&(String, Signal)> = changes
             .iter()
             .filter(|(name, state)| {
                 // 判据和 `Hook::fires` **同源**：这条钩子是为**哪一个**变化触发的。
@@ -277,29 +436,53 @@ fn subject<'a>(
                 // 而那条变化根本不是这条钩子关心的事（它的 `when` 里没有 idle）。
                 hook.groups.iter().any(|group| group == name) && hook.matches(state.name())
             })
-            .max_by_key(|(_, state)| state.priority());
-        if let Some((name, state)) = winner
+            .collect();
+        matched.sort_by_key(|change| std::cmp::Reverse(change.1.priority()));
+
+        if let Some((name, state)) = matched.first()
             && let Some(group) = snapshot.groups.iter().find(|group| &group.name == name)
         {
-            return Subject {
-                state: *state,
-                // **用户看到的那个名字**，不是原始的组名
-                label: settings.display_label(group),
-                message: group.message.as_deref(),
-                since_ms: group.since_ms,
+            // 其余组从快照里取显示名；取不到的（两次快照之间消失了）跳过 ——
+            // 一个已经不在的名字比少报一组更糟。
+            let others = matched[1..]
+                .iter()
+                .filter_map(|(name, _)| {
+                    snapshot
+                        .groups
+                        .iter()
+                        .find(|group| &group.name == name)
+                })
+                .map(|group| settings.display_label(group))
+                .filter(|label| !label.is_empty())
+                .collect();
+            return Digest {
+                subject: Subject {
+                    state: *state,
+                    // **用户看到的那个名字**，不是原始的组名
+                    label: settings.display_label(group),
+                    message: group.message.as_deref(),
+                    since_ms: group.since_ms,
+                },
+                others,
             };
         }
     }
 
-    Subject {
-        state: snapshot.aggregate,
-        label: "",
-        message: snapshot.message.as_deref(),
-        since_ms: snapshot.since_ms,
+    Digest {
+        subject: Subject {
+            state: snapshot.aggregate,
+            label: "",
+            message: snapshot.message.as_deref(),
+            since_ms: snapshot.since_ms,
+        },
+        others: Vec::new(),
     }
 }
 
 /// 把主语拼成一行摘要：`[SignalHub] 需要授权 · work — 等你批准 (2m)`
+///
+/// 一次触发波及多组时，组名后面接一个数量：`[SignalHub] 出错 / 阻塞 · deploy 等 3 组`。
+/// 合并成一条是对的（否则一条钩子刷三遍），但**只写一个名字等于谎报范围**。
 ///
 /// 后面三段有内容才出现。末尾是**已经持续了多久** —— 收件人最想知道的两件事就是
 /// 「什么状态」和「卡了多久」，而后者正是系统通知里催人的那一条信息。
@@ -310,11 +493,15 @@ fn subject<'a>(
 ///
 /// `prefix` 走 `lang::text()`：正式通知是 `SignalHub`，**测试消息是
 /// `SignalHub 测试`** —— 测试消息必须看起来就像测试，否则用户会以为真出事了。
-fn summarize(lang: Lang, prefix: &str, subject: &Subject<'_>) -> String {
+fn summarize(lang: Lang, prefix: &str, digest: &Digest<'_>) -> String {
+    let subject = &digest.subject;
     let mut line = format!("[{prefix}] {}", lang::signal_label(lang, subject.state));
     if !subject.label.is_empty() {
         line.push_str(" · ");
         line.push_str(subject.label);
+        // 一次触发波及几组：**合并成一条，但要说清合并了几个**。没有这一句时，
+        // 三个组同时失败只写得出一个名字，看起来像只挂了一个。
+        line.push_str(&lang::more_groups(lang, digest.total()));
     }
     if let Some(message) = subject.message.map(str::trim).filter(|m| !m.is_empty()) {
         line.push_str(" — ");
@@ -474,6 +661,9 @@ pub struct TemplateFields {
     pub state: String,
     pub aggregate: String,
     pub group: String,
+    /// 这次涉及的全部组（逗号分隔）。只有一个组时等于 `group` ——
+    /// 「所有受影响的组」是自建接收端最常见的需求，而 `group` 只能给一个。
+    pub groups: String,
     pub message: String,
     pub duration: String,
     pub since_ms: u64,
@@ -483,11 +673,26 @@ pub struct TemplateFields {
 
 impl TemplateFields {
     /// 由这一条钩子的主语算出全部占位符的值。
-    fn from_subject(subject: &Subject<'_>, aggregate: &str, summary: &str, at_ms: u64) -> Self {
+    ///
+    /// `others` 是同时跃迁的其余组（见 [`Digest`]）：`{groups}` 要把它们一起列上，
+    /// 否则一条「三组同时失败」的转发在自建接收端看来仍然只有一组。
+    fn from_subject(
+        subject: &Subject<'_>,
+        aggregate: &str,
+        summary: &str,
+        at_ms: u64,
+        others: &[&str],
+    ) -> Self {
+        let groups = std::iter::once(subject.label)
+            .chain(others.iter().copied())
+            .filter(|label| !label.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
         Self {
             state: subject.state.name().to_string(),
             aggregate: aggregate.to_string(),
             group: subject.label.to_string(),
+            groups,
             message: subject.message.unwrap_or_default().to_string(),
             duration: if subject.since_ms == 0 {
                 String::new()
@@ -505,6 +710,7 @@ impl TemplateFields {
             "state" => self.state.clone(),
             "aggregate" => self.aggregate.clone(),
             "group" => self.group.clone(),
+            "groups" => self.groups.clone(),
             "message" => self.message.clone(),
             "duration" => self.duration.clone(),
             "since_ms" => self.since_ms.to_string(),
@@ -900,12 +1106,84 @@ fn explain(value: &serde_json::Value, text_key: &str, fallback: &str) -> String 
         .to_string()
 }
 
+/// 把命令里的 `{{占位符}}` 换掉。
+///
+/// **只认双花括号**，单花括号一律原样留着：命令最终交给 `sh -c`，那里
+/// `${HOME}`、`{a,b}`、`awk '{print $1}'` 都是正常写法。用单花括号做模板，
+/// 一条本来正确的命令会被替换成别的东西，而结果只是「跑出来不对」——
+/// 这是最难归因的一类故障。HTTP 模板继续用单花括号（JSON 里没有这种冲突，
+/// 而且已经上线了，不能改）。
+///
+/// 认不出的 `{{…}}` 同样原样留着：保存期的 `unknown_command_placeholder`
+/// 已经拦过一遍，这里只是不替人做决定。
+fn expand_command(template: &str, fields: &TemplateFields) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            // 只有一个开括号，后面没有闭合 —— 原样输出，别把它吃掉
+            out.push_str("{{");
+            rest = after;
+            continue;
+        };
+        let name = &after[..close];
+        let shaped = !name.is_empty()
+            && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if shaped && let Some(value) = fields.get(name) {
+            out.push_str(&value);
+            rest = &after[close + 2..];
+            continue;
+        }
+        out.push_str("{{");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 命令钩子能读到的环境变量。
+///
+/// **和占位符是同一份值**，只是换一种给法：环境变量不用管引号、不用管转义，
+/// 在 `sh`、`cmd`、PowerShell 里都是同一句 `$SIGNALHUB_STATE` / `%SIGNALHUB_STATE%`。
+/// 长消息（多半是命令原文）塞进模板要处理引号和换行，塞进环境变量不用。
+///
+/// 名字带 `SIGNALHUB_` 前缀，因为钩子跑在用户自己的进程环境里 —— 一个裸的
+/// `STATE` 会和别的东西撞上。
+fn command_env(fields: &TemplateFields) -> Vec<(String, String)> {
+    [
+        ("SIGNALHUB_STATE", &fields.state),
+        ("SIGNALHUB_AGGREGATE", &fields.aggregate),
+        ("SIGNALHUB_GROUP", &fields.group),
+        ("SIGNALHUB_MESSAGE", &fields.message),
+        ("SIGNALHUB_DURATION", &fields.duration),
+        ("SIGNALHUB_SUMMARY", &fields.summary),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), env_safe(value)))
+    .collect()
+}
+
+/// 环境变量值里**不能有 NUL**（`Command::env` 会在 spawn 时返回 `InvalidInput`，
+/// 于是一条带 `\u0000` 的消息会让钩子变成「跑不起来」，而原因看不出来）。
+/// 消息来自 JSON，理论上可以含它 —— 剔掉比报错好：少一个字符远胜整条不发。
+fn env_safe(value: &str) -> String {
+    value.replace('\0', "")
+}
+
 /// 跑一条 shell 命令。
 ///
 /// 走 `sh -c` / `cmd /C`，所以用户能写管道和重定向（这正是钩子有用的地方）。
 /// 输出全部丢弃：钩子是用来触发副作用的，它的 stdout 没地方去。
-fn run_command(command: &str) -> Result<(), String> {
+///
+/// `env` 是**只给这条命令加**的变量（`SIGNALHUB_*`），不用 `std::env::set_var` ——
+/// 那是进程级的，同一瞬间有两条钩子在跑时它们会互相看到对方的组名。
+fn run_command(command: &str, env: &[(String, String)]) -> Result<(), String> {
     let mut process = crate::shell::command(command);
+    for (name, value) in env {
+        process.env(name, value);
+    }
     let mut child = process
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1067,16 +1345,18 @@ mod tests {
         let hook = Hook {
             when: vec!["error".into()],
             groups: vec!["ci".into()],
+            respect_quiet: false,
             action: HookAction::http("https://x/y"),
         };
 
         // ci 出了错：主语是 ci 那一条，不是更紧急/更不紧急的别的组
-        let picked = subject(
+        let picked = digest(
             &hook,
             &snapshot,
             &[("deploy".into(), Signal::Idle), ("ci".into(), Signal::Error)],
             &settings,
-        );
+        )
+        .subject;
         assert_eq!(picked.state, Signal::Error);
         assert_eq!(picked.label, "ci");
         assert_eq!(picked.message, Some("测试挂了"));
@@ -1084,15 +1364,287 @@ mod tests {
 
         // ci 变成 idle（`when` 里没有 idle）：没有匹配的变化，退回全局聚合 ——
         // 宁可写得不那么具体，也不要写一个和触发原因不相干的状态
-        let picked = subject(
+        let picked = digest(
             &hook,
             &snapshot,
             &[("ci".into(), Signal::Idle), ("deploy".into(), Signal::Error)],
             &settings,
-        );
+        )
+        .subject;
         assert_eq!(picked.state, Signal::Error, "退回的是全局聚合");
         assert_eq!(picked.label, "");
         assert_eq!(picked.message, Some("整体出错"));
+    }
+
+    /// **多个组同时跃迁**：合并成一条，但要说清一共几组。
+    ///
+    /// 三个组一起失败只写出一个名字，收件人会以为只挂了一个 —— 而「另外两个也挂了」
+    /// 正是最该知道的那一半。
+    #[test]
+    fn a_multi_group_change_says_how_many_groups_it_covers() {
+        let snapshot = Snapshot {
+            aggregate: Signal::Error,
+            paused: false,
+            since_ms: 1_700_000_000_000,
+            message: None,
+            last_done_ms: 0,
+            groups: vec![
+                group_view("deploy", Signal::Error, None),
+                group_view("docs", Signal::Error, None),
+                group_view("ci", Signal::Error, None),
+            ],
+        };
+        let settings = Settings::default();
+        let hook = Hook {
+            when: vec!["error".into()],
+            groups: vec!["deploy".into(), "docs".into(), "ci".into()],
+            respect_quiet: false,
+            action: HookAction::http("https://x/y"),
+        };
+        let changes = [
+            ("ci".into(), Signal::Error),
+            ("deploy".into(), Signal::Error),
+            ("docs".into(), Signal::Error),
+        ];
+
+        let found = digest(&hook, &snapshot, &changes, &settings);
+        assert_eq!(found.total(), 3, "三个组都命中了");
+        assert_eq!(found.others.len(), 2);
+
+        let line = summarize(Lang::Zh, "SignalHub", &found);
+        assert!(line.contains("\u{7b49} 3 \u{7ec4}"), "中文要写「等 3 组」：{line}");
+        // 英文句法不同 —— 不能把数字塞进同一个模板
+        assert!(
+            summarize(Lang::En, "SignalHub", &found).contains("and 2 more"),
+            "{line}"
+        );
+
+        // 自建接收端拿到的 `{groups}` 必须是三个全名，否则它看到的仍然只有一组
+        let fields = TemplateFields::from_subject(
+            &found.subject,
+            snapshot.aggregate.name(),
+            &line,
+            now_ms(),
+            &found.others,
+        );
+        assert_eq!(fields.groups.split(", ").count(), 3, "{}", fields.groups);
+        assert!(fields.groups.contains("deploy") && fields.groups.contains("docs"));
+    }
+
+    /// 只有一个组时**不带数量**：`deploy 等 1 组` 读起来像坏掉了。
+    #[test]
+    fn a_single_group_change_does_not_mention_a_count() {
+        let snapshot = Snapshot {
+            aggregate: Signal::Error,
+            paused: false,
+            since_ms: 1_700_000_000_000,
+            message: None,
+            last_done_ms: 0,
+            groups: vec![group_view("deploy", Signal::Error, None)],
+        };
+        let settings = Settings::default();
+        let hook = Hook {
+            when: vec!["error".into()],
+            groups: vec!["deploy".into()],
+            respect_quiet: false,
+            action: HookAction::http("https://x/y"),
+        };
+        let found = digest(
+            &hook,
+            &snapshot,
+            &[("deploy".into(), Signal::Error)],
+            &settings,
+        );
+        assert_eq!(found.total(), 1);
+        assert!(!summarize(Lang::Zh, "SignalHub", &found).contains("\u{7b49}"));
+        assert!(lang::more_groups(Lang::Zh, 1).is_empty());
+        assert!(lang::more_groups(Lang::En, 1).is_empty());
+    }
+
+    /// 命令里的模板**只认双花括号**。
+    ///
+    /// 单花括号下有 `${HOME}`、`{a,b}`、`awk '{print $1}'` 这些正常的 shell 写法。
+    /// 替它们替换会把一条正确的命令改坏，而表现只是「跑出来的结果不对」——
+    /// 这是最难归因的一类故障。
+    #[test]
+    fn a_command_template_only_expands_double_braces() {
+        let fields = TemplateFields {
+            state: "permission".into(),
+            group: "构建".into(),
+            summary: "[SignalHub] 需要授权 · 构建".into(),
+            ..TemplateFields::default()
+        };
+
+        assert_eq!(
+            expand_command("say '{{state}} · {{group}}'", &fields),
+            "say 'permission · 构建'"
+        );
+
+        for untouched in [
+            "echo ${HOME}",
+            "echo {a,b}",
+            "awk '{print $1}'",
+            // 认不出的双花括号也不动（保存期已经拦过一遍）
+            "echo {{nope}}",
+            "echo {{}}",
+            // 只有一个开括号
+            "echo {{state",
+        ] {
+            assert_eq!(expand_command(untouched, &fields), untouched, "{untouched}");
+        }
+    }
+
+    /// 命令钩子拿到的环境变量和模板字段**是同一份值** —— 用户不该为了「拿到组名」
+    /// 去分辨「该用占位符还是该用变量」。
+    #[test]
+    fn a_command_hook_gets_the_same_fields_as_the_template() {
+        let fields = template_fields();
+        let env: BTreeMap<String, String> = command_env(&fields).into_iter().collect();
+
+        assert_eq!(env["SIGNALHUB_STATE"], "permission");
+        assert_eq!(env["SIGNALHUB_AGGREGATE"], "permission");
+        assert_eq!(env["SIGNALHUB_GROUP"], "构建");
+        assert_eq!(env["SIGNALHUB_DURATION"], "2m");
+        assert_eq!(env["SIGNALHUB_SUMMARY"], "[SignalHub] 需要授权 · 构建");
+        assert_eq!(env["SIGNALHUB_MESSAGE"], "say \"hi\"\nnext");
+    }
+
+    /// 端到端：命令真的能在自己的环境里读到这些值。
+    ///
+    /// 只跑 unix —— Windows 上是 `%VAR%`,测了也证明不了 `cmd` 那一侧，
+    /// 只会给 CI 添一个平台分支。
+    #[cfg(unix)]
+    #[test]
+    fn a_command_hook_receives_the_fields_in_its_environment() {
+        let dir = TempDir::new();
+        let out = dir.file("state.txt");
+        let fields = template_fields();
+
+        let script = format!(
+            "printf %s \"$SIGNALHUB_STATE/$SIGNALHUB_GROUP\" > '{}'",
+            out.display()
+        );
+        run_command(&expand_command(&script, &fields), &command_env(&fields)).unwrap();
+
+        assert_eq!(fs::read_to_string(&out).unwrap(), "permission/构建");
+    }
+
+    /// `respect_quiet` 是**钩子级**的取舍，不是全局策略：
+    /// 同一个人发到手机的那条算打扰，发到团队群的那条算留档。
+    #[test]
+    fn respect_quiet_skips_only_the_hooks_that_asked_for_it() {
+        let mut settings = Settings {
+            muted_groups: vec!["ci".into()],
+            ..Settings::default()
+        };
+
+        let quiet = Hook {
+            when: vec!["error".into()],
+            groups: vec!["ci".into()],
+            respect_quiet: true,
+            action: HookAction::http("https://x/y"),
+        };
+        let loud = Hook {
+            respect_quiet: false,
+            ..quiet.clone()
+        };
+        let ci = [("ci".to_string(), Signal::Error)];
+        let deploy = [("deploy".to_string(), Signal::Error)];
+
+        // 勿扰时段内：开了开关的跳，没开的照发
+        // 一个组在跑（没静音）的快照 —— 不限定组的钩子要看它
+        let snapshot = Snapshot {
+            aggregate: Signal::Error,
+            paused: false,
+            since_ms: 0,
+            message: None,
+            last_done_ms: 0,
+            groups: vec![
+                group_view("ci", Signal::Error, None),
+                group_view("deploy", Signal::Error, None),
+            ],
+        };
+
+        assert!(skip_for_quiet(&quiet, &settings, &snapshot, &ci, true));
+        assert!(!skip_for_quiet(&loud, &settings, &snapshot, &ci, true));
+
+        // 命中的组被静音：同样跳过；没静音的组照发
+        assert!(skip_for_quiet(&quiet, &settings, &snapshot, &ci, false));
+        assert!(!skip_for_quiet(&quiet, &settings, &snapshot, &deploy, false));
+
+        // 多组里只静音了一个：不算「都别吵」，照发
+        let mixed = Hook {
+            groups: vec!["ci".into(), "deploy".into()],
+            ..quiet.clone()
+        };
+        let both = [("ci".to_string(), Signal::Error), ("deploy".to_string(), Signal::Error)];
+        assert!(!skip_for_quiet(&mixed, &settings, &snapshot, &both, false));
+
+        // 不限定组的钩子看整体：只有**每一组**都静音才跳
+        settings.muted_groups = vec!["ci".into(), "deploy".into()];
+        let anywhere = Hook {
+            groups: Vec::new(),
+            ..quiet.clone()
+        };
+        assert!(skip_for_quiet(&anywhere, &settings, &snapshot, &both, false));
+
+        // 只静音了一组：整体视角下别的组还在动，照发
+        settings.muted_groups = vec!["ci".into()];
+        assert!(!skip_for_quiet(&anywhere, &settings, &snapshot, &both, false));
+
+        // 没有静音组、又不在勿扰时段：不跳
+        settings.muted_groups.clear();
+        assert!(!skip_for_quiet(&quiet, &settings, &snapshot, &ci, false));
+    }
+
+    /// 「测这条」只发一条。**这是它存在的全部理由** —— 配了五条钩子的人
+    /// 验证刚改的那条，`test_all` 会让团队群收到五条测试消息。
+    #[test]
+    fn testing_one_hook_leaves_the_others_alone() {
+        let (addr, server) = one_shot_server("HTTP/1.1 200 OK");
+        let settings = Settings {
+            hooks: vec![
+                Hook {
+                    when: Vec::new(),
+                    groups: Vec::new(),
+                    respect_quiet: false,
+                    action: HookAction::Http {
+                        url: format!("http://{addr}/one"),
+                        headers: BTreeMap::new(),
+                        preset: HttpPreset::Text,
+                        body: None,
+                        content_type: None,
+                    },
+                },
+                // 没填目标的那条：返回 0，且不去连接
+                hook(&[], HookAction::http("   ")),
+            ],
+            ..Settings::default()
+        };
+        let snapshot = Snapshot {
+            aggregate: Signal::Permission,
+            paused: false,
+            since_ms: now_ms() - 60_000,
+            message: Some("等你批准".into()),
+            last_done_ms: 0,
+            groups: Vec::new(),
+        };
+        let log = OutboundLog::default();
+
+        assert_eq!(test_one(&settings, &snapshot, Lang::Zh, &log, 9), 0, "越界");
+        assert_eq!(test_one(&settings, &snapshot, Lang::Zh, &log, 1), 0, "没填目标");
+
+        assert_eq!(test_one(&settings, &snapshot, Lang::Zh, &log, 0), 1);
+
+        let seen = server.join().unwrap();
+        assert!(seen.starts_with("POST /one "), "实际请求: {seen}");
+        assert!(seen.contains("SignalHub \u{6d4b}\u{8bd5}"), "测试消息要看起来就像测试");
+
+        // 等异步落日志，再确认**只有一条**（发两条的话第二条会连不上已关闭的端口）
+        let attempt = wait_for_attempt(&log);
+        assert!(attempt.ok, "{attempt:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(log.lock().unwrap().len(), 1, "只该发那一条");
     }
 
     /// 摘要里的组名用**用户改的名字**（`Settings::display_label`），不是原始组名。
@@ -1117,10 +1669,11 @@ mod tests {
         let hook = Hook {
             when: Vec::new(),
             groups: vec!["build-1".into()],
+            respect_quiet: false,
             action: HookAction::http("https://x/y"),
         };
 
-        let picked = subject(&hook, &snapshot, &[("build-1".into(), Signal::Error)], &settings);
+        let picked = digest(&hook, &snapshot, &[("build-1".into(), Signal::Error)], &settings).subject;
         assert_eq!(picked.label, "构建", "转发里该用用户在灯上起的名字");
     }
 
@@ -1151,6 +1704,7 @@ mod tests {
                 Hook {
                     when: vec!["permission".into()],
                     groups: Vec::new(),
+                    respect_quiet: false,
                     action: HookAction::Http {
                         url: format!("http://{addr}/ntfy"),
                         headers: [("X-Token".to_string(), "t".to_string())]
@@ -1205,6 +1759,7 @@ mod tests {
         Hook {
             when: when.iter().map(|s| s.to_string()).collect(),
             groups: Vec::new(),
+            respect_quiet: false,
             action,
         }
     }
@@ -1213,6 +1768,7 @@ mod tests {
         Hook {
             when: when.iter().map(|s| s.to_string()).collect(),
             groups: groups.iter().map(|s| s.to_string()).collect(),
+            respect_quiet: false,
             action: HookAction::http("https://x/y"),
         }
     }
@@ -1353,6 +1909,7 @@ mod tests {
             state: "permission".into(),
             aggregate: "permission".into(),
             group: "构建".into(),
+            groups: "构建".into(),
             message: "say \"hi\"\nnext".into(),
             duration: "2m".into(),
             since_ms: 1_700_000_000_000,
@@ -1698,7 +2255,7 @@ mod tests {
             message: snapshot.message.as_deref(),
             since_ms: snapshot.since_ms,
         };
-        let line = summarize(Lang::Zh, "SignalHub", &subject);
+        let line = summarize(Lang::Zh, "SignalHub", &alone(subject));
         assert!(line.starts_with("[SignalHub] 需要授权 · 构建 — 等你批准"), "{line}");
         assert!(line.ends_with("(2m)"), "末尾该带上已经多久了：{line}");
 
@@ -1709,9 +2266,9 @@ mod tests {
             message: None,
             since_ms: 0,
         };
-        assert_eq!(summarize(Lang::Zh, "SignalHub", &bare), "[SignalHub] 会话已沉默");
+        assert_eq!(summarize(Lang::Zh, "SignalHub", &alone(bare)), "[SignalHub] 会话已沉默");
         assert_eq!(
-            summarize(Lang::En, "SignalHub test", &bare),
+            summarize(Lang::En, "SignalHub test", &alone(bare)),
             "[SignalHub test] Session went quiet"
         );
 
@@ -1723,7 +2280,18 @@ mod tests {
             message: Some("   "),
             since_ms: 0,
         };
-        assert_eq!(summarize(Lang::Zh, "SignalHub", &blank), "[SignalHub] 出错 / 阻塞 · ci");
+        assert_eq!(
+            summarize(Lang::Zh, "SignalHub", &alone(blank)),
+            "[SignalHub] 出错 / 阻塞 · ci"
+        );
+    }
+
+    /// 只剩一个组的 Digest —— 大多数摘要测试只关心「一个名字怎么写」。
+    fn alone(subject: Subject<'_>) -> Digest<'_> {
+        Digest {
+            subject,
+            others: Vec::new(),
+        }
     }
 
     /// 「多久了」的几档。**边界**要准：59s 和 60s 是两个不同的单位。
@@ -1826,6 +2394,7 @@ mod tests {
         Hook {
             when: when.iter().map(|s| s.to_string()).collect(),
             groups: groups.iter().map(|s| s.to_string()).collect(),
+            respect_quiet: false,
             action: HookAction::Command {
                 command: "true".into(),
             },
@@ -1872,6 +2441,7 @@ mod tests {
                 groups: vec!["ci".into()],
                 // 用纯文本预设：这条测试要断言的是**摘要那一行**（卡了多久），
                 // 而默认的 Raw 只发 JSON，摘要根本不进去。
+                respect_quiet: false,
                 action: HookAction::Http {
                     url: format!("http://{addr}/phone"),
                     headers: BTreeMap::new(),
@@ -1903,12 +2473,12 @@ mod tests {
         let log = OutboundLog::default();
 
         assert_eq!(
-            remind(&settings, &snapshot, Signal::Permission, "ci", Lang::Zh, &log),
+            remind(&settings, &snapshot, Signal::Permission, "ci", Lang::Zh, &log, false),
             1
         );
         // 不是这个状态：没东西可发（也不会去连第二条连接）
         assert_eq!(
-            remind(&settings, &snapshot, Signal::Error, "ci", Lang::Zh, &log),
+            remind(&settings, &snapshot, Signal::Error, "ci", Lang::Zh, &log, false),
             0
         );
 

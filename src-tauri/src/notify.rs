@@ -161,6 +161,9 @@ fn compose_now(app: tauri::AppHandle) -> Notifier {
                 &group_changes,
                 crate::current_lang(&app),
                 app.state::<crate::SharedOutbound>().inner(),
+                // 勿扰的**时间**只在这里读一次（`alerts::quiet_now`），
+                // 是否因此跳过由每条钩子自己的 `respect_quiet` 决定。
+                crate::alerts::quiet_now(&app),
             );
         }
 
@@ -192,7 +195,7 @@ fn decide_alert(
     // 勿扰时段和 B4 预设共用同一个语义：**这一轮彻底不弹，也不在结束后补发**。
     // 补发意味着散会后面对一屏「开会期间发生的事」—— 灯已经照常显示过了，
     // 再补一遍只是换个时间打扰。
-    let quiet = is_quiet_now(app) || crate::rules::silence(snapshot, settings).is_some();
+    let quiet = crate::alerts::quiet_now(app) || crate::rules::silence(snapshot, settings).is_some();
 
     let threshold = Duration::from_secs(settings.alert_after_secs as u64);
     // 用户勾了哪几个状态（「提醒」页那一排 chip）。默认是授权 / 关注 / 出错，
@@ -271,23 +274,6 @@ fn decide_alert(
     }
 }
 
-/// 现在是不是勿扰时段。
-///
-/// 前端还没推过时间就当作「不勿扰」：宁可多弹一条，也不要在用户不知情时把通知静掉
-/// —— 那会表现为「通知功能坏了」，是最难归因的一类问题。
-///
-/// 每步重算而不是沿用第一次通知时的判断：等待期间用户可能改了时段设置。
-fn is_quiet_now(app: &tauri::AppHandle) -> bool {
-    let settings = app
-        .state::<SharedSettings>()
-        .lock_or_recover()
-        .clone();
-    match app.state::<alerts::LocalHour>().get() {
-        Some(hour) => settings.quiet_hours.covers(hour),
-        None => false,
-    }
-}
-
 /// 排一条重复提醒的链：每到一个间隔就重判一次，该提就提，然后等下一个间隔。
 ///
 /// **每一步都要重判，不能一路睡到底。** 这中间状态可能已经过去了、用户可能把通知
@@ -328,7 +314,7 @@ fn spawn_reminders(
             }
             // 进了勿扰时段就停，**不延后补发** —— 和第一次通知同一条理由：早上醒来
             // 面对一夜攒下的通知，正是勿扰想避免的。
-            if is_quiet_now(&app) {
+            if crate::alerts::quiet_now(&app) {
                 return;
             }
 

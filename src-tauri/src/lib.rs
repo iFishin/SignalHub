@@ -1501,6 +1501,25 @@ fn test_hooks(app: tauri::AppHandle) -> usize {
     )
 }
 
+/// 只测**其中一条**转发（设置页每条钩子自己的「测这条」）。
+///
+/// 和 `test_hooks` 的差别只在范围。存在的理由：配了五条钩子的人想验证刚改的
+/// 那一条，而「发送测试」会把五条全发一遍 —— 团队群里就收到五条测试消息。
+///
+/// 返回 0 表示这条没填目标或下标越界（界面据此说一句），1 表示发出去了。
+#[tauri::command]
+fn test_hook(app: tauri::AppHandle, index: usize) -> usize {
+    let settings = current_settings(&app);
+    let snapshot = current_snapshot(&app);
+    outbound::test_one(
+        &settings,
+        &snapshot,
+        current_lang(&app),
+        app.state::<SharedOutbound>().inner(),
+        index,
+    )
+}
+
 /// 四个全局快捷键现在的处境（设置 →「系统」页那几行）。
 ///
 /// 注册失败（多半是被别的程序占了）时界面必须**明说哪一个没生效** —— 一个按了
@@ -3572,6 +3591,7 @@ pub fn run() {
             clear_all_sessions,
             open_session_dir,
             test_hooks,
+            test_hook,
             open_group_menu,
             open_lamp_menu,
             set_palette_colors,

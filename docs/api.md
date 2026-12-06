@@ -684,7 +684,8 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
     { "when": ["permission", "error"], "type": "http", "url": "https://ntfy.sh/my-topic", "preset": "ntfy" },
     { "when": ["error"],              "type": "http", "url": "https://ntfy.sh/private", "preset": "ntfy",
       "headers": { "X-Token": "tk_…" } },
-    { "when": ["done"],               "type": "command", "command": "say 完成" },
+    { "when": ["error"],              "type": "command",
+      "command": "osascript -e 'display notification \"{{summary}}\" with title \"SignalHub\"'" },
     { "when": [],                     "type": "http", "url": "http://localhost:9000/ingest" }
   ]
 }
@@ -700,7 +701,8 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
 | `preset` | 可选，默认 `"raw"`。发什么形状，见下表 |
 | `body` | 可选，`preset: "custom"` 时的请求体模板，占位符见下 |
 | `content_type` | 可选，`preset: "custom"` 时的 content-type，默认 `application/json` |
-| `command` | `type: "command"` 时执行的命令，通过 `sh -c`（Windows 上是 `cmd /C`）执行 |
+| `command` | `type: "command"` 时执行的命令，通过 `sh -c`（Windows 上是 `cmd /C`）执行。里面可以写占位符，见「命令也能拿到内容」 |
+| `respect_quiet` | 可选，默认 `false`。这条钩子算「打扰我」：勿扰时段内、以及它命中的组**全被静音**时不发送。默认关 —— 转发到手机或另一台设备常常就是要穿透勿扰 |
 
 **`preset` 决定 body 的形状。** 默认的 `raw` 是 SignalHub 自己的 JSON 快照（见下）；其余每一个都只发**一行文字** —— 那些服务要的就是「一个地址 + 一段话」，服务端自己排版：
 
@@ -732,13 +734,14 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
 }
 ```
 
-能用的占位符**只有这八个**：
+能用的占位符**只有这九个**：
 
 | 占位符 | 值 |
 |---|---|
 | `{state}` | 触发的那一路状态名（`permission` / `error`…） |
 | `{aggregate}` | 全局聚合状态名 |
 | `{group}` | 组显示名（「会话 → 各组的显示」里改过名字的用改过的；不限定时为空串） |
+| `{groups}` | 这次触发波及的**全部**组（逗号分隔）。多个组同时变化时 `{group}` 只有最紧急的那个，这里才是全貌 |
 | `{message}` | 那一行说明（智能体自己写的短句） |
 | `{duration}` | 已持续多久，短写法 `2m` / `3h`（`since_ms` 为 0 时为空串） |
 | `{since_ms}` | 这个状态的起点（epoch 毫秒），与 `GET /v1/state` 同义 |
@@ -749,6 +752,28 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
 
 - **content-type 是 `application/json` 时，替换进去的值会自动做 JSON 字符串转义**（引号、换行、反斜杠），所以 `{message}` 里出现 `"` 不会把 body 写坏。转义**不带外层引号** —— 字符串位置要自己写双引号（`"text":"{message}"`），数字位置直接放（`"since":{since_ms}`）。
 - **认不出的占位符原样留着**（模板里本来就可能出现裸花括号），保存时会被拦下来并告诉你能用的是哪几个。
+
+**`command` 也能拿到内容，语法是双花括号。** 命令最终交给 `sh -c` / `cmd /C`，单花括号下有 `${HOME}`、`{a,b}`、`awk '{print $1}'` 这些完全正常的写法 —— 按单花括号替换会把一条正确的命令改坏，而表现只是「跑出来不对」，很难归因。所以命令里写 `{{state}}`：
+
+```json
+{ "when": ["permission"], "type": "command",
+  "command": "osascript -e 'display notification \"{{summary}}\" with title \"SignalHub\"'" }
+```
+
+可用的名字和 `custom` 那九个**是同一份**（`{{groups}}` 也在），只是两边花括号。单花括号一律原样保留；认不出的双花括号在保存时会被拦下来并列出可用的。
+
+同样的值还会注入环境变量，**只给这一条命令**：
+
+| 变量 | 值 |
+|---|---|
+| `SIGNALHUB_STATE` | 触发的那一路状态名 |
+| `SIGNALHUB_AGGREGATE` | 全局聚合状态名 |
+| `SIGNALHUB_GROUP` / `SIGNALHUB_GROUPS` | 组显示名 / 全部组（逗号分隔） |
+| `SIGNALHUB_MESSAGE` | 那一行说明 |
+| `SIGNALHUB_DURATION` | 已持续多久（`2m`） |
+| `SIGNALHUB_SUMMARY` | 预设那行文字 |
+
+环境变量不用管引号和换行 —— `message` 常常是一整条命令，塞进模板要先想清楚引号怎么套，塞进变量不用。脚本里直接 `$SIGNALHUB_STATE`（Windows 是 `%SIGNALHUB_STATE%`）。
 
 `custom` 的 200 响应**不做信封判断**：body 是你自己写的，无从知道「哪种服务出错时回 200 却说失败」，只能看状态码。
 
@@ -762,6 +787,8 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
 **`200` 不等于成功。** 有几个服务在应用层出错时照样回 200，把原因写在响应体里：PushDeer `{"code":…}`（一个失效的 key 实测回的是 `200 {"code":80501,"error":"错误的Key"}`）、飞书 `{"code":…}`、企业微信/钉钉 `{"errcode":…}`、Slack `{"ok":false}`。这些预设会多看一眼那个信封，**在 200 里说失败了就按失败记**，并把服务自己给的那句话（「错误的Key」而不是「失败」两个字）显示在面板上。认不出形状的响应（例如你自己的纯文本接收端回了个 `ok`）不当成失败——那只是多看一眼，不该把一次真发出去的推送判成失败。
 
 那一行文字的形态是 `[SignalHub] 需要授权 · 构建 — 等你批准 (2m)`：状态、**组显示名**（你在「会话 → 各组的显示」里改的名字优先）、说明、已经持续多久。不限定组的钩子写的是全局聚合，所以没有组名那一段。
+
+**多个组同时变化时合并成一条，但会写清一共几组**：`[SignalHub] 出错 / 阻塞 · deploy 等 3 组`（英文是 `deploy and 2 more`）。合并是为了不刷屏，但只写一个名字等于谎报范围 —— 三个组一起失败时，「另外两个也挂了」正是最该知道的那一半。`{groups}` 里是全部组名。
 
 **触发语义**：只在**发生跃迁**时触发（同一个状态内的变化不算，例如某个会话的说明文本改了）。这一点和系统通知一致——一轮工具调用会触发几十次状态推送，按「每次变化」触发就成了骚扰。
 
@@ -795,6 +822,8 @@ hook 模式会把每次调用追加到 `~/.signalhub/hooks.log`：
 - 失败只写 stderr（`[signalhub] 钩子执行失败: …`），不重试。本地状态灯不该因为远端不可达而变复杂。
 - **目标留空的钩子不触发也不报错**：那是编辑器里的中间态（刚点「添加」还没填），面板上会标「未填目标」。
 - **面板上有「发送测试」**：忽略 `when` 和组过滤，把已配置的每条各发一遍，结果（HTTP 状态码 / 失败原因）就地显示在每条钩子下面，并写进 `~/.signalhub/outbound.json`（重启后还在）。配完先点它一下 —— 「等下一次真实跃迁」和「其实没发出去」从外面看是一样的。
+- **每条钩子还有自己的「测这条」**：只发那一条。配了五条钩子时，上面那颗总按钮会让团队群收到五条测试消息 —— 测试按钮本来是给人信心的，变成骚扰就没人敢点了。
+- **`respect_quiet` 跳过不记为失败**：日志记的是「我配的东西发出去了没有」，静音不是一次尝试。这时也不会打 stderr —— 那会让勿扰看起来像故障。
 
 > **关于 `type: "command"` 的安全性**：它会执行本地命令。信任模型和 git hooks / npm scripts 一样——配置文件在你自己的主目录里，能改它就能执行任何东西。所以**没有**额外的开关：多一个开关只会给人一种「关掉就安全」的错觉，而配置文件本来就在你手里。不要把别人的 `config.json` 直接拿来用。
 

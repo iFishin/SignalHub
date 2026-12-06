@@ -1015,6 +1015,25 @@ export interface Messages {
   testNothing: string;
   /** 发了 n 条，结果看下面每条的最近一次结果 */
   testSent: (n: number) => string;
+  /** 只测这一条（每条钩子自己的按钮） */
+  testThis: string;
+  /** 点「测这条」但这条还没填目标 */
+  testThisNone: string;
+  /** 点「测这条」发出去了 */
+  testThisSent: string;
+  /** 状态芯片一个都没选时的就地提示 —— 「不选」看起来像「不发」，实际是「全发」 */
+  hookNoStates: string;
+  /** 「从场景开始」那一排小标题 */
+  hookScenes: string;
+  hookScenePhone: string;
+  hookSceneTeam: string;
+  hookSceneScript: string;
+  hookScenesHint: string;
+  /** 每条钩子的「勿扰时跳过」开关 */
+  respectQuiet: string;
+  respectQuietHint: string;
+  /** 命令钩子能用哪些占位符与环境变量 */
+  commandHint: string;
   /** 「多久以前」的后缀，如「2m前」/「2m ago」 */
   firedAgo: (age: string) => string;
   /** 提醒页里指向转发页的一行 */
@@ -2405,8 +2424,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     command: "命令",
     addHook: "+ 添加钩子",
     hooksHint:
-      "状态全不选 = 任何变化都触发。命令通过 sh -c 执行，超时 10 秒 —— 配置文件在你手里，所以这里没有额外的开关。",
-    commandPlaceholder: "say 完成",
+      "状态全不选 = 任何变化都触发。命令通过 sh -c 执行，超时 10 秒，输出丢弃 —— 配置文件在你手里，所以这里没有额外的开关。",
+    commandPlaceholder: "notify-send \"SignalHub\" \"{{summary}}\"",
+    commandHint:
+      "命令里可以写 {{state}} {{group}} {{groups}} {{message}} {{duration}} {{summary}}，也可以直接读环境变量 SIGNALHUB_STATE / SIGNALHUB_GROUP / SIGNALHUB_SUMMARY 等（引号和换行不用自己转义）。占位符用双花括号，单花括号下的 ${HOME}、{a,b} 一律原样保留。",
     hookGroups: "只看这几组",
     hookGroupsHint:
       "不选组 = 看全局聚合：整体状态变到上面勾选的状态时才触发。选了组 = 只看这几个组各自的跃迁，不看整体 —— 这样一组出错时，别的组更紧急不会把它盖掉。",
@@ -2448,7 +2469,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     hookBody: "请求体（自定义）",
     hookBodyPlaceholder: '{"text":"{state} · {group}","message":"{message}"}',
     hookBodyHint:
-      "占位符：{state} {aggregate} {group} {message} {duration} {since_ms} {at_ms} {summary}。content-type 是 JSON 时，替换进去的值会自动转义引号和换行；值本身不加引号，字符串位置请自己写双引号。",
+      "占位符：{state} {aggregate} {group} {groups} {message} {duration} {since_ms} {at_ms} {summary}。content-type 是 JSON 时，替换进去的值会自动转义引号和换行；值本身不加引号，字符串位置请自己写双引号。{groups} 是一次触发波及的全部组（逗号分隔）—— 多个组同时变化时，{group} 只有最紧急的那个。",
     hookContentType: "content-type",
     hookHeaders: "请求头（鉴权用）",
     headerNamePlaceholder: "Authorization",
@@ -2460,6 +2481,20 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     sendTest: "发送测试",
     testNothing: "还没有填好目标的转发",
     testSent: (n) => `已发出 ${n} 条 —— 结果在下面每条自己的那一行`,
+    testThis: "测这条",
+    testThisNone: "这条还没填目标",
+    testThisSent: "已发出 —— 结果在下面",
+    hookNoStates: "一个状态都没选 —— 这是「任何变化都触发」，包括完成和空闲",
+
+    hookScenes: "从场景开始",
+    hookScenePhone: "手机推送",
+    hookSceneTeam: "团队群",
+    hookSceneScript: "本地脚本",
+    hookScenesHint:
+      "只是预填一条，加进来照样能改。三个模板都停在「只报需要你处理的事」上：手机推送选授权 / 关注 / 出错，团队群只要授权和出错，脚本盯着出错。",
+    respectQuiet: "勿扰时跳过",
+    respectQuietHint:
+      "打开后，这条钩子在勿扰时段内、以及命中的组全被静音时不发。默认关 —— 转发到手机或另一台设备常常就是要穿透勿扰，那时打开反而会把该收的漏掉。发到团队群的那条通常适合打开。",
 
     alwaysOnTop: "保持在最前",
     trayFollowsState: "托盘跟随状态",
@@ -3805,8 +3840,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     command: "Command",
     addHook: "+ Add hook",
     hooksHint:
-      "No states selected = triggers on any change. Commands run via sh -c with a 10-second timeout — the config file is yours, so there is no extra switch here.",
-    commandPlaceholder: "say done",
+      "No states selected = triggers on any change. Commands run via sh -c with a 10-second timeout, and their output is discarded — the config file is yours, so there is no extra switch here.",
+    commandPlaceholder: "notify-send \"SignalHub\" \"{{summary}}\"",
+    commandHint:
+      "The command can use {{state}} {{group}} {{groups}} {{message}} {{duration}} {{summary}}, or read SIGNALHUB_STATE / SIGNALHUB_GROUP / SIGNALHUB_SUMMARY and friends as environment variables (no quoting or escaping needed). Placeholders use double braces; single-brace shell syntax such as ${HOME} or {a,b} is left alone.",
     hookGroups: "Only these groups",
     hookGroupsHint:
       "No group selected watches the global aggregate: it fires when the overall state moves into one of the states ticked above. Pick groups to watch their own transitions instead — that way one group failing is not swallowed by another being more urgent.",
@@ -3848,7 +3885,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     hookBody: "Request body (custom)",
     hookBodyPlaceholder: '{"text":"{state} · {group}","message":"{message}"}',
     hookBodyHint:
-      "Placeholders: {state} {aggregate} {group} {message} {duration} {since_ms} {at_ms} {summary}. With a JSON content-type the substituted values are escaped for you (quotes and newlines included); the value itself carries no quotes, so write the quotes in the template.",
+      "Placeholders: {state} {aggregate} {group} {groups} {message} {duration} {since_ms} {at_ms} {summary}. With a JSON content-type the substituted values are escaped for you (quotes and newlines included); the value itself carries no quotes, so write the quotes in the template. {groups} lists every group affected by one trigger (comma separated) — {group} only carries the most urgent one when several move at once.",
     hookContentType: "content-type",
     hookHeaders: "Headers (for auth)",
     headerNamePlaceholder: "Authorization",
@@ -3860,6 +3897,20 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     sendTest: "Send test",
     testNothing: "No forwarding target filled in yet",
     testSent: (n) => `Sent ${n} — results are on each hook's own line below`,
+    testThis: "Test this one",
+    testThisNone: "This hook has no target yet",
+    testThisSent: "Sent — result below",
+    hookNoStates: "No state selected — that means any change, including done and idle",
+
+    hookScenes: "Start from a scenario",
+    hookScenePhone: "Phone alert",
+    hookSceneTeam: "Team channel",
+    hookSceneScript: "Local script",
+    hookScenesHint:
+      "Each one just pre-fills a hook; edit it afterwards as you like. All three stop at things that need you: phone gets permission / attention / error, the team channel only permission and error, the script watches for errors.",
+    respectQuiet: "Skip during quiet hours",
+    respectQuietHint:
+      "When on, this hook stays silent inside quiet hours and when every group it covers is muted. Off by default — forwarding to your phone or another machine is often meant to cut through quiet hours, and turning it on there is how you miss the one that mattered. The team-channel hook is usually the one to turn it on for.",
 
     alwaysOnTop: "Always on top",
     trayFollowsState: "Tray follows state",

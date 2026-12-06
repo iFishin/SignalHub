@@ -90,6 +90,7 @@ import {
   isActiveSkin,
 } from "../lib/presets";
 import { nameChanged, withGroupName } from "../lib/groupMeta";
+import { HOOK_SCENES, cloneHook, hookSceneLabel } from "../lib/hookPresets";
 import { buildOnboardingPrompt } from "../lib/onboardingPrompt";
 import {
   checkAgentDraft,
@@ -2714,21 +2715,27 @@ export function SettingsPanel({ snapshot }: Props) {
     updateHook(index, field === "body" ? { body: next } : { content_type: next });
   };
 
-  const addHook = () =>
+  const addHook = (seed?: Hook) =>
     setHooks([
       ...settings.hooks,
-      // 目标先留空：空目标不算错（不触发），用户填了才开始工作。
-      // groups 也先空着 = 看全局聚合，这是原有语义，新钩子不该默认变成按组过滤
-      // preset / headers 写成默认值：从 command 切过来的钩子没有这两样，写全了
-      // 界面就不用到处 `?? {}` 兜底（Rust 侧也有 serde(default) 兜着）。
-      {
-        when: ["permission", "attention", "error"],
-        groups: [],
-        type: "http",
-        url: "",
-        headers: {},
-        preset: "raw",
-      },
+      // 场景模板要先拷一层：`HOOK_SCENES` 是模块级常量，直接把它塞进设置之后
+      // 一次 `when` 的增删就会改到那个常量 —— 同一次会话里再点一次同一个场景，
+      // 拿到的是被改过的版本。深拷一层就断了这个联系。
+      seed
+        ? cloneHook(seed)
+        : // 目标先留空：空目标不算错（不触发），用户填了才开始工作。
+          // groups 也先空着 = 看全局聚合，这是原有语义，新钩子不该默认变成按组过滤
+          // preset / headers 写成默认值：从 command 切过来的钩子没有这两样，写全了
+          // 界面就不用到处 `?? {}` 兜底（Rust 侧也有 serde(default) 兜着）。
+          {
+            when: ["permission", "attention", "error"],
+            groups: [],
+            respect_quiet: false,
+            type: "http",
+            url: "",
+            headers: {},
+            preset: "raw",
+          },
     ]);
 
   const commitHookDraft = () => {
@@ -2825,6 +2832,27 @@ export function SettingsPanel({ snapshot }: Props) {
     invoke<number>("test_hooks")
       .then((sent) => {
         setTestNotice(sent === 0 ? m.testNothing : m.testSent(sent));
+        setOutboundNonce((nonce) => nonce + 1);
+      })
+      .catch(reported);
+  };
+
+  // 「测这条」：只发这一条。为什么需要它 —— 配了五条钩子的人验证刚改的那条时，
+  // 上面那颗「发送测试」会让团队群收到五条。提示就地显示在按钮旁边，因为
+  // 「点了没反应」和「这条没填目标」从外面看是一样的。
+  const [hookTestNotice, setHookTestNotice] = useState<{
+    index: number;
+    text: string;
+  } | null>(null);
+
+  const testHook = (index: number) => {
+    setError(null);
+    invoke<number>("test_hook", { index })
+      .then((sent) => {
+        setHookTestNotice({
+          index,
+          text: sent === 0 ? m.testThisNone : m.testThisSent,
+        });
         setOutboundNonce((nonce) => nonce + 1);
       })
       .catch(reported);
@@ -5989,6 +6017,28 @@ export function SettingsPanel({ snapshot }: Props) {
             <PageHeader title={m.tabHooks} hint={m.pageHint.hooks} />
             {settings.hooks.length === 0 && <p className="empty">{m.noHooks}</p>}
 
+            {/* 从场景开始：一页空白 + 8 个状态 chip + 十来个预设，新用户不知道
+                「我只想让手机响」该怎么配。这三个按钮各预填一条，加进来照样能改
+                —— 它们不是封闭的预设，只省掉第一遍选择。 */}
+            <div className="hook-groups">
+              <span className="hook-groups-label">{m.hookScenes}</span>
+              <div className="chips">
+                {HOOK_SCENES.map((scene) => (
+                  <button
+                    key={scene.id}
+                    type="button"
+                    // 用 `btn` 而不是 `chip`：这里点一下是**执行**（添加一条），
+                    // 不是「选中这个场景」。chip 在这页里已经全是过滤条件了。
+                    className="btn btn-tiny"
+                    onClick={() => addHook(scene.hook)}
+                  >
+                    {hookSceneLabel(m, scene.id)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="hint">{m.hookScenesHint}</p>
+
             {settings.hooks.map((hook, index) => {
               const target = hook.type === "http" ? hook.url : hook.command;
               const shown =
@@ -6024,9 +6074,12 @@ export function SettingsPanel({ snapshot }: Props) {
                     <button
                       type="button"
                       className="btn btn-tiny"
-                      onClick={() =>
-                        setHooks(settings.hooks.filter((_, i) => i !== index))
-                      }
+                      onClick={() => {
+                        // 删掉一条之后后面的下标会前移：不清提示的话，「已发出」
+                        // 会跟着挪到上一个钩子身上 —— 比不显示更糟。
+                        setHookTestNotice(null);
+                        setHooks(settings.hooks.filter((_, i) => i !== index));
+                      }}
                     >
                       {m.delete}
                     </button>
@@ -6051,6 +6104,13 @@ export function SettingsPanel({ snapshot }: Props) {
                       </button>
                     ))}
                   </div>
+
+                  {/* 一个都没选时**就地**说清楚：视觉上「全灭」读起来像「什么都不发」，
+                      而这个值的语义恰好相反 —— 任何变化都触发，包括完成和空闲。
+                      说明原来只在页面最底下的 `hooksHint` 里，操作点在上面。 */}
+                  {hook.when.length === 0 && (
+                    <p className="hint hook-no-states">{m.hookNoStates}</p>
+                  )}
 
                   {/* 组过滤。和上面的状态过滤是两回事，所以单独一行带个小标题，
                       免得两排 chip 看起来像同一组条件。不选 = 看全局聚合。 */}
@@ -6324,13 +6384,37 @@ export function SettingsPanel({ snapshot }: Props) {
                     </>
                   )}
 
-                  {/* 最近一次结果。目标为空时无从匹配，不渲染 —— 宁可什么都不显示，
-                      也不要拿别的钩子的结果显示在这里。 */}
-                  {configured && (
-                    <span className="hook-result mono">
-                      {attempt ? attemptLine(m, attempt, now) : m.neverFired}
-                    </span>
-                  )}
+                  {/* 勿扰与静音挡不挡这一条。**钩子级**而不是全局：同一个人可以有
+                      两条相反用途的钩子 —— 发到手机的那条算打扰，发到团队群的
+                      那条算留档。默认关，保持「转发穿透勿扰」的原有行为。 */}
+                  <Row label={m.respectQuiet} hint={m.respectQuietHint}>
+                    <Switch
+                      on={hook.respect_quiet}
+                      onChange={(on) => updateHook(index, { respect_quiet: on })}
+                    />
+                  </Row>
+
+                  <div className="hook-foot">
+                    {/* 只测这一条。上面那颗「发送测试」会把每条已配置的各发一遍，
+                        配了五条的时候，点一下团队群就收到五条。 */}
+                    <button
+                      type="button"
+                      className="btn btn-tiny"
+                      onClick={() => testHook(index)}
+                    >
+                      {m.testThis}
+                    </button>
+                    {hookTestNotice?.index === index && (
+                      <span className="hint">{hookTestNotice.text}</span>
+                    )}
+                    {/* 最近一次结果。目标为空时无从匹配，不渲染 —— 宁可什么都不显示，
+                        也不要拿别的钩子的结果显示在这里。 */}
+                    {configured && (
+                      <span className="hook-result mono">
+                        {attempt ? attemptLine(m, attempt, now) : m.neverFired}
+                      </span>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -6343,10 +6427,11 @@ export function SettingsPanel({ snapshot }: Props) {
               </button>
               {testNotice && <span className="hint">{testNotice}</span>}
             </div>
-            <button type="button" className="btn" onClick={addHook}>
+            <button type="button" className="btn" onClick={() => addHook()}>
               {m.addHook}
             </button>
             <p className="hint">{m.hooksHint}</p>
+            <p className="hint">{m.commandHint}</p>
             <p className="hint">{m.presetHint}</p>
             <p className="hint">{m.hookGroupsHint}</p>
             <p className="hint">{m.headersHint}</p>

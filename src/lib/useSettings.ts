@@ -282,10 +282,19 @@ export type HookAction =
  * `when` 为空 = 任何状态变化都触发。值是状态名，含 `stale` / `offline` 这类
  * 派生状态（用户可能只想知道「会话沉默了」）。
  *
+ * `respect_quiet` = 这条钩子算「打扰我」：勿扰时段内、以及命中的组全被静音时
+ * 不发送。**默认 false**（转发穿透勿扰是原有行为，也是很多人「开会时也要收到」
+ * 的用法）。开关在每条钩子上，不在全局 —— 同一个人发到手机的那条算打扰，
+ * 发到团队群的那条算留档。
+ *
  * Rust 侧用 `#[serde(flatten)]`，所以 `type` 是和 `when` 平级的字段，
  * 而不是嵌在 `action` 对象里。
  */
-export type Hook = { when: string[]; groups: string[] } & HookAction;
+export type Hook = {
+  when: string[];
+  groups: string[];
+  respect_quiet: boolean;
+} & HookAction;
 
 /**
  * 一台物理灯（目前只支持 WLED）。
