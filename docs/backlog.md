@@ -177,7 +177,7 @@ D2（ntfy / Bark 预设）已作为**转发 preset** 落地（`plan-hub-round2.m
 | 精确定位终端 | **仅 macOS**；Win / Linux 只能「打开项目目录」 | `jump.rs:45`、`:64-73`；`README.md:99` |
 | 系统采集器 | **仅 macOS**，且只有会议 / 备份两个；`supported()` 为假时连开关都不摆 | `collect.rs:72-77`、`:214-219`；`plan-round4.md:610` |
 | Linux 提示音 | 恒关（dunst / GNOME 不认 XDG `sound-name`），设置等于没接 | `alerts.rs:263`；`architecture.md:394-396` |
-| 从灯上审批 | **只认 Claude Code + HTTP 式接入**；其余智能体（含 WorkBuddy）确认框仍留在自己界面 | `server.rs:550`；`api.md:1181-1192`；`README.md:107` |
+| 从灯上审批 | **不再只认 Claude Code**：端点按请求体形状分（有 `hook_event_name` → Claude 形状，否则走中立协议），Claude Code 由 SignalHub 代装命令式 hook，别家用 `signalhub ask` 自己接。**两条路的强度不同**：强闸门（hook 的 stdout 被当成决定）绕不过去；**弱闸门（`ask --tool … --detail …`）不是闸门**，没有 hook 在拦，只有调用方自愿遵守才成立 | `server.rs::parse_ask`；`api.md §4.17`；`hooks.rs::install_keeping_approval`；`lib/approvalPrompt.ts` |
 | 远程会话 | **只读**：不能审批、不能跳转 | `README.md:288`；`plan-multi-machine.md:274-275` |
 | ~~没有事件流水~~ | **2026-11-07 已解除**（见 §1.2 与 `architecture.md` §3.25.2）。「今日复盘」仍按聚合时长计时 —— 那是它的定义，不是限制；逐会话的问题交给「本周洞察」 | `events.rs`；`insights.ts` |
 | 审批面板的暴露面 | `web_approve` **不是安全边界**，真正的门是 token | `plan-approval.md:163-166`；`README.md:97` |

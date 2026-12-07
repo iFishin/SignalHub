@@ -70,7 +70,7 @@ Three channels that do not rely on colour: permission and error dots are **round
 
 **Make it yours** — six dot shapes, four sign outlines, eight card tints (four dark, four light), five skins, six independent light slots (a tick above and below each row plus four marks at the row's end, each with its own drawing style and one of nine triggers), eight effects (off / breathing / pulse / sweep / fade / double blink / heartbeat / hard blink), and a visible-sign limit (6 by default, 4–8; overflow folds into `+N`). Colour, shape and rhythm can also be overridden per state. Settings → Lamp.
 
-**Inbox & approvals** — long-press the lamp or `⌃⌥I` to open, ordered "needs you → running → just finished → idle": allow / deny, jump to the terminal tab, mute, clear, or "tell me when it's done", plus a one-line summary when you return after 10+ minutes away. "Approve from the lamp" moves Claude Code's confirmation onto the lamp (**off by default**); dangerous commands need an 800 ms hold, truncated ones can only be denied, and it **never answers "Allow" on your behalf**. Sessions that finish and then go quiet leave a "Recently finished" section at the end of the inbox and one small static dot on the lamp — no notification, no blinking, no count — so you can still check what completed while you were away. Opening the inbox marks them read; turn it off under Behavior → Finished receipts.
+**Inbox & approvals** — long-press the lamp or `⌃⌥I` to open, ordered "needs you → running → just finished → idle": allow / deny, jump to the terminal tab, mute, clear, or "tell me when it's done", plus a one-line summary when you return after 10+ minutes away. "Approve from the lamp" moves the "may I run this tool call?" prompt onto the lamp (**off by default**): SignalHub installs it for Claude Code, and other agents wire themselves up from a prompt. Dangerous commands need an 800 ms hold, truncated ones can only be denied, and it **never answers "Allow" on your behalf**. Sessions that finish and then go quiet leave a "Recently finished" section at the end of the inbox and one small static dot on the lamp — no notification, no blinking, no count — so you can still check what completed while you were away. Opening the inbox marks them read; turn it off under Behavior → Finished receipts.
 
 **Notifications** — fired when a state newly becomes "needs permission / attention / error", only on the transition and only after it persists 5 seconds (both configurable). Mute per group, set quiet hours, add a sound; clicking the notice opens the project folder. On Windows / Linux these can **stay on screen until dismissed**; on macOS you pick the alert style in System Settings. Three presets: re-push to your phone after an approval sticks for 60 s, hold notices while an agent is working, and turn the meeting sign blue and silent during a call.
 
@@ -205,6 +205,15 @@ signalhub install hooks my-agent
 ```
 
 Validation, preserving existing entries and atomic writes are handled by the command. Or use "Copy setup prompt" under Settings → Connect → Custom agents and let the agent configure itself. Field table: [docs/api.md §4.18](docs/api.md).
+
+**Approval (optional, off by default).** Beyond reporting, an agent can move the "may I run this tool call?" prompt onto the lamp. It is harder than reporting: reporting only needs a POST that lands, while approval needs a channel that can **block** and where your answer actually changes what the agent does next — and every agent documents that differently. So what you get here is a prompt the agent uses to wire itself up, not a support list that goes stale:
+
+```bash
+signalhub install approve claude-code                # Claude Code: SignalHub installs it (command mode, no token in its config)
+signalhub ask --tool Bash --detail "rm -rf build"    # anything that can run a shell: ask before acting
+```
+
+The second one is a **soft gate**: no hook is blocking, it only holds if the agent volunteers — do not report it as "the user approved this". Exit codes: `0` allow / `10` deny / `11` no answer. For agents not on the list, use "Copy approval prompt" under Settings → Connect → Approve from the lamp. Protocol and the difference between the two gates: [docs/api.md §4.17](docs/api.md).
 
 Put the CLI on your PATH first so the config gets a portable bare name: on macOS / Linux `ln -sfn "$(pwd)/src-tauri/target/debug/signalhub" ~/.local/bin/signalhub`; on Windows append `src-tauri\target\debug` to your user PATH and reopen the terminal. An absolute path works too, but once you move the binary the hooks silently stop working.
 

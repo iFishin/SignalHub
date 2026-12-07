@@ -92,7 +92,7 @@ Authorization: Bearer <token>
 | DELETE | `/v1/sessions/{session}` | 清除某个会话 | 需要 |
 | GET | `/v1/sessions` | 会话列表 | 需要 |
 | POST | `/v1/monitor` | 全局暂停 / 恢复 | 需要 |
-| POST | `/v1/approve/{agent}` | 从灯上审批的落点（Claude Code 的 `PermissionRequest`，见 §4.17） | 需要 |
+| POST | `/v1/approve/{agent}` | 从灯上审批的落点（认请求体形状，不认名字，见 §4.17） | 需要 |
 | GET | `/v1/approvals` | 当前挂着的待审批列表（含 `danger` 分类） | 需要 |
 | POST | `/v1/approvals/{id}` | 点「允许 / 拒绝」，拒绝可带理由（`{"decision":"deny","reason":"safer"}`） | 需要 |
 
@@ -348,7 +348,9 @@ signalhub monitor on|off                     全局暂停 / 恢复
 signalhub on | off                           monitor 的简写
 signalhub run [选项] -- <命令>               把一条命令包起来上报（见 §4.13）
 signalhub install hooks <agent>              写入智能体 hook 配置
+signalhub install approve <agent> [--http]   写入审批那条（默认命令式，§4.17）
 signalhub uninstall hooks <agent>            移除本工具写进去的 hook
+signalhub ask [选项]                         问一句「这个可以吗」，按退出码处理（§4.17）
 signalhub diagnose [智能体]                  打印一段排查文本（接不上时先跑它）
 signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体（§4.19）
 signalhub add-agent [选项]                   校验并追加一条自定义预设（§4.18）
@@ -387,6 +389,9 @@ signalhub status
 | `--interval <dur>` | `watch` 的轮询间隔，默认 500ms |
 | `--until <状态>` | `watch` 等到聚合变成该状态就退出 0 |
 | `--timeout <dur>` | `watch` 的等待上限，超时退出 1 |
+| `--stdin` | `ask`：从 stdin 读 Claude 生态的 hook 字段（`hook_event_name` / `session_id` / `tool_name` / `tool_input`） |
+| `--tool <name>` `--detail <text>` `--target <label>` `--danger <key>` | `ask`：显式传这几项。`--stdin` 用不上或字段对不上时才需要，**别指望它猜** |
+| `--format <claude\|json\|text>` | `ask` 的应答格式，默认 `text`（给人看）。见 §4.17 |
 
 ### 3.2 退出码
 
@@ -395,8 +400,12 @@ signalhub status
 | `0` | 成功 |
 | `1` | 参数错误或服务端返回错误 |
 | `3` | **app 未运行**（`~/.signalhub/port` 不存在或连接被拒） |
+| `10` | 只有 `ask`：**拒绝**，stdout 就是那句理由 |
+| `11` | 只有 `ask`：**没人答**（超时 / 开关关着 / 被顶掉） |
 
 退出码 3 独立于 1，让脚本能区分「我参数写错了」和「app 没开」这两种完全不同的情况。`--never-fail` 时恒返回 0；**`hook` 模式隐含该行为**——上报客户端不该有能力弄坏它监控的对象。
+
+`ask` 的 10 / 11 是它**唯一的意义所在**：调用方靠这两个码决定继续还是停下。所以它不吃 `--never-fail`（那会把「拒绝」变成「成功」），而机器格式（`--format claude|json`）在任何失败路径下都打印 `{}` 并退出 0 —— 这条更硬的约束是「别弄坏调用方的解析」，原因写 stderr。详见 §4.17。
 
 CLI 自己不校验状态名，而是原样转发给服务端：别名表只有一份（`state::Signal::parse`），因此不可能出现 CLI 与服务端理解不一致的情况。写错状态名会拿到服务端的 400 和它的错误文本。
 
@@ -548,10 +557,11 @@ Codex 也可以用 `config.toml` 写 hook，但这里刻意选独立的 `hooks.j
 **这份复用只到「状态映射」为止，不含「从灯上审批」（见 §4.17）。** 装进配置文件的
 `PermissionRequest` 是普通命令式 hook（`signalhub hook workbuddy`），只报一个
 `permission` 状态，不会等用户点、也不会回决定；桌面版实测也从未触发过这个事件。
-真要接，得先确认两件事：桌面版何时（或是否）发 `PermissionRequest`，以及它的 HTTP
-hook 认不认 `hookSpecificOutput.decision`。官方文档目前只写明 `PreToolUse` 的
-`permissionDecision`（命令式 hook 的 stdout）用于允许 / 拒绝，跟我们这条 HTTP 路径
-不是一回事。在这两件事有答案之前不做，避免多一个「拨了没反应」的开关。
+真要接，得先确认三件事：桌面版何时（或是否）发 `PermissionRequest`、它的 hook 能不
+能读 stdout 当决定、以及那个决定的字段名。官方文档目前只写明 `PreToolUse` 的
+`permissionDecision`（命令式 hook 的 stdout）用于允许 / 拒绝，跟我们这条路径不是
+一回事。在这三件事有答案之前不硬装，避免多一个「拨了没反应」的开关 —— 这一段里的
+**审批接入提示词**就是让智能体自己去查这三件事，查不到就明说查不到。
 
 **六条安全边界**（都有对应单测）：
 
@@ -1259,27 +1269,53 @@ schema 里**没有 `async`**，所以每条事件最多同步阻塞 `timeout`（
 
 ### 4.17 从灯上审批（`POST /v1/approve/{agent}`）
 
-Claude Code 每次要问「这个工具调用可以吗」时，`PermissionRequest` hook 打到这个
-端点，请求**挂在这里等**（最长 45 秒），直到有人在灯上点了允许 / 拒绝。
+智能体在「这个工具调用可以吗」那一刻打到这个端点，请求**挂在这里等**（最长 45 秒），
+直到有人在灯上点了允许 / 拒绝。
 
-**适用范围只有 Claude Code + HTTP 式接入**，四处各自把门：
+**端点不认名字，只认请求体的形状。** 判据只有一个：body 里有没有 `hook_event_name`。
 
-| 位置 | 限制 |
-|---|---|
-| `hooks::install_approve` | `agent != Agent::ClaudeCode` 直接返回「目前只支持 Claude Code」 |
-| `hooks::approve_url` | 落点写死 `/v1/approve/claude-code` |
-| `server::approve_request` | `agent != "claude-code"`（或事件不是 `PermissionRequest`、`approve_tools` 关着）回 `{}` |
-| 接入页 `SettingsPanel` | 开关只在 `agent.id === "claude-code" && agent.http` 时渲染 |
+| 请求体 | 谁在用 | 应答形状 |
+|---|---|---|
+| 带 `hook_event_name` | Claude Code 的 `PermissionRequest`，以及任何照这个形状写的 wrapper | `hookSpecificOutput` |
+| 不带它（**中立协议**） | 脚本、CI、别家自己写的 wrapper、`signalhub ask` | `{"decision":…}` |
 
-理由不是「漏了白名单」：**只有 Claude Code 的文档写清了 HTTP hook 可以回一个决定**。
-CSC 虽然能走 HTTP **上报**（§4.16），但它的指南只说了端点收到什么、没写返回的
-`hookSpecificOutput` 怎么被处理，所以审批这一条仍不开 —— 上报能通、确认框搬不过去，
-比两端都不支持更难查。其余几家（Codex / WorkBuddy…）虽然 `PermissionRequest` 事件在
-映射表里与 Claude Code 同构（`map_claude` 共用），但那只让灯能变红，不等于确认框能搬过来。
-尤其桌面版 WorkBuddy：本机 `hooks.log` 里从未出现过 `PermissionRequest`，红色来自
-`Notification` 的 `notification_type: "permission_prompt"`；官方 hooks 参考也只把
-`PermissionRequest` 列在事件家族枚举里，没有 HTTP hook 返回决策的格式说明。
-所以这些智能体保持「灯变红 + 按提醒设置发通知」，确认仍在它们自己的界面里完成。
+带 `hook_event_name` 的只认 `PermissionRequest` 一个事件；别的事件回 `{}` —— 它们不是
+「要用户批准」的那一刻，替它们回答问题等于伪造一个决定。
+
+中立协议的 body：
+
+```json
+{"session":"…","tool":"Bash","detail":"rm -rf build","target":"rm",
+ "truncated":false,"danger":"delete","cwd":"/Users/me/project"}
+```
+
+- **只有 `detail` 是必填的**（非空字符串）。缺它直接 400：没有可显示的东西就不该来问。
+- `tool` 缺省成 `ask`。`session` 缺省成 `ask-<agent>`（不叫 `default` —— 审批的账要能
+  和别的入口分开）。
+- `target` 是灯牌那一行里工具的短标签（`rm` / `Write`…）；不给就从 `detail` 第一个词取。
+- `danger` 取危险分类的**稳定键**（`delete` / `force-push` / `rewrite` / `sql` /
+  `pipe-shell` / `disk` / `privilege` / `permissions`）。有它就换成「红横幅 + 按住确认」
+  的强调方式；认不出来等于没给。**服务端不猜** —— 调用方最清楚自己要干什么。
+- `cwd` 决定这一问**归到哪个组**（`group_by = cwd` 时生效，和上报那条同一个字段、
+  同一段代码）。它不进详情 —— `detail` 只放要批准的那件事。
+
+**看不全就只能拒绝。** `detail` 超过 240 字符会被服务端截断；调用方自己截过就置
+`truncated: true`。两种情况都只允许拒绝 ——「我没看全，但你可以」是这个功能最不能有的答案。
+
+应答只有三种，两种形状各一份：
+
+| 决定 | Claude 形状 | 中立形状 |
+|---|---|---|
+| 允许 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` | `{"decision":"allow"}` |
+| 拒绝 | 同上，`"behavior":"deny","message":"<英文理由>"` | `{"decision":"deny","message":"<英文理由>"}` |
+| 没有决定 | `{}` | `{}` |
+
+`{}` 有三种情况：开关关着、超过 45 秒没人点、被同一会话的新请求顶掉。**永远不替用户
+说「允许」**，也永远不在不该报错的时候报错。
+
+那个开关是**应用级**的（`approve_tools`，默认关）：它关着的时候，上面每一条都回 `{}` ——
+不管请求来自 Claude Code 的 hook、`signalhub ask`，还是你自己写的 wrapper。形状的唯一
+区别是「回哪种应答」，闸门只有一道。
 
 它和上报端点的差别是安全模型，不是实现细节：
 
@@ -1290,26 +1326,44 @@ CSC 虽然能走 HTTP **上报**（§4.16），但它的指南只说了端点收
 | 默认 | 开着 | **关着**（`approve_tools`） |
 | 失败时 | 回 `200 {}` | 回 `{}`（没有决定，交回终端） |
 
-请求体就是 Claude Code 的 hook payload（`hook_event_name`、`session_id`、
-`tool_name`、`tool_input`）。响应：
+#### 怎么接：两种闸门，强度完全不同
 
-```json
-{ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
-                          "decision": { "behavior": "allow" } } }
+**强闸门 —— hook 的 stdout 被当成决定。** 这条路绕不过去：hook 阻塞在那里，回答直接
+改变智能体下一步做什么。
+
+- Claude Code：`signalhub install approve claude-code`。默认装命令式（hook 里是
+  `signalhub ask … --stdin --format claude`），**token 不进它的配置**；`--http` 是老的
+  HTTP 式（配置里会存那对 Bearer 头）。
+- 别家：写一条 command hook 跑
+
+  ```
+  signalhub ask --agent <你的 id> --stdin --format claude
+  ```
+
+  `--stdin` 读的是 Claude 生态的字段（`hook_event_name` / `session_id` / `tool_name` /
+  `tool_input`），所以任何同构的 hook 把 stdin 直接递进来就行；字段不一样就用 `--tool` /
+  `--detail` / `--target` / `--danger` 显式传，别指望它猜。
+- 形状能读但**不是** `hookSpecificOutput`：用 `--format json` 拿中立形状，自己写一层
+  翻译。
+
+**弱闸门 —— 动手之前先问一声，但它不是闸门。**
+
+```
+signalhub ask --tool Bash --detail "rm -rf build"
 ```
 
-```json
-{ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
-                          "decision": { "behavior": "deny",
-                                        "message": "Denied from SignalHub …" } } }
-```
+| 退出码 | 含义 |
+|---|---|
+| `0` | 允许 |
+| `10` | 拒绝，stdout 就是那句理由 |
+| `11` | 没人答（超时 / 开关关着 / 被顶掉）—— 按你自己的保守默认处理 |
+| `3` | 应用没在运行 |
+| `1` | 参数或服务端错误 |
 
-```json
-{}
-```
-
-三种情况回 `{}`：开关关着、超过 45 秒没人点、被同一会话的新请求顶掉。**永远不
-替用户说「允许」**，也永远不在不该报错的时候报错。
+这条路没有 hook 在拦：`ask` 只是调用方**自己主动**问了一句。所以只有它自愿遵守才成立，
+汇报时也不能说成「用户批准过了」。默认 `--format text`（给人看），`--format json` /
+`--format claude` 是机器格式：**任何失败路径都打印 `{}` 并退出 0**，原因写 stderr ——
+机器格式是给别人的程序读的，不能弄坏调用方。
 
 灯上两个接口（都要 token）：
 
@@ -1343,7 +1397,8 @@ CSC 虽然能走 HTTP **上报**（§4.16），但它的指南只说了端点收
   可选的 `x-signalhub-source` 请求头记录**是谁点的**：`web`（浏览器面板）或
   `lamp`（灯窗自己，走的是 Tauri 命令不是这条接口）。不带这个头记成 `api`。
 
-拒绝的理由会变成 `hookSpecificOutput.decision.message` 进模型上下文 ——
+拒绝的理由会变成应答里的 `message`（Claude 形状是
+`hookSpecificOutput.decision.message`，中立形状是 `decision.message`）进模型上下文 ——
 **那句是英文**（模型读英文），界面上的中文只是同一个键的另一面。
 
 命令全文只出现在这条本地接口和灯窗里；上报、通知、出站钩子带的都是那个短词。
@@ -1445,7 +1500,8 @@ hook），也不接收 token，只指向 `~/.signalhub/token`。
   它属于哪一家，再用那张表。
 - **只支持命令式接入。** `--http` 与「从灯上审批」都建立在「这一家的文档写清了
   它能回什么」之上，而用户自己加的那一条没人验证过 —— 界面上那两个按钮对自定义
-  条目不出现，CLI 会明确拒绝。
+  条目不出现，CLI 会明确拒绝。审批那条尤其如此：SignalHub 只代装内置的 Claude Code，
+  自定义条目要接就用 `signalhub ask` 自己写（见 §4.17）。
 - **不带 `SIGNALHUB_PID` 前缀。** 那个前缀只在实测过「`$PPID` 就是智能体自己」的
   Claude Code（Unix）上安全；把短命 shell 的进程号当成智能体，会让会话在第一次
   工具调用之后就被探活收掉 —— 比「沉默」糟得多。Windows 上自定义预设仍可能拿到

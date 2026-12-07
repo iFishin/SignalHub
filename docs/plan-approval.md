@@ -5,7 +5,11 @@
 
 ## 0. 现状边界
 
-- 只认 Claude Code 的 `PermissionRequest`；默认关（`approve_tools`）。
+- **端点不认名字，认请求体形状**（2026-11 起，见 `api.md` §4.17）：带
+  `hook_event_name` 的走 Claude 形状（只认 `PermissionRequest`），不带的走中立协议。
+  Claude Code 由 SignalHub 代装命令式 hook；别家用 `signalhub ask` 自己接 —— 强闸门
+  （hook 读 stdout）绕不过去，**弱闸门（动手前 `ask` 一下）不是闸门**。
+- 默认关（`approve_tools`，应用级总闸，管所有入口）。
 - 等 45 秒（配置里写 60），超时 / 被顶掉 / 开关关 / 绑局域网，一律回 `{}` 交回终端。
 - 详情超过 240 字符算截断，**只能拒绝**（规则在 `Registry::decide` 里挡，界面绕不过）。
 - 详情只进本地界面；状态上报只发短词；审批端点要 token。

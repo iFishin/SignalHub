@@ -2253,7 +2253,7 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **配置落在 `~/.dsh/hooks.json`** —— 我们自己的文件，不碰 `cordis.patch.yml`。那条 YAML 是用户挂载层，整份解析重写会丢注释和格式，违反模块头第二底线。代价是**接入按钮不是一键的**：用户还须自己装桥接包、把 `configPath` 指到这个绝对路径、再重启 `dsh`（桥接只在加载时读一次配置，进程级生效，暂不支持按 session 发现）。接入页在那一行直接写出这三步，免得「已接入」变成一次静默失败。
 
-**能力边界**：HTTP 式与「从灯上审批」只对 Claude Code 开放，这一家同样只有命令式；桥接处于官方标注的 developer preview，事件集与 payload 可能变动。真机上要用 `dsh` 跑一轮，确认回执出现在接入页，才算接通。
+**能力边界**：HTTP 式只对 Claude Code 开放，「从灯上审批」也只有 Claude Code 能由 SignalHub 代装（dsh 要接审批得自己用 `signalhub ask`，见 §3.35.45）；这一家同样只有命令式；桥接处于官方标注的 developer preview，事件集与 payload 可能变动。真机上要用 `dsh` 跑一轮，确认回执出现在接入页，才算接通。
 
 ### 3.35.31 完成回执：留痕不提醒，数据源复用事件流水
 
@@ -2582,6 +2582,32 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **防线**：`config.rs` 钉住「两个文件缺失时补写、内容一致时不补写、陈旧值按运行中的值改写」；`spool.rs` 钉住「越界时单个会话只剩最新一条且最老的安静会话仍在」「`append` 报告丢弃条数」「时间与字节两个上限仍然生效」；`signalhub.rs` 钉住「只有 401/403 算 rejected（400/404/409/422/500/502/503 都不是）」「rejected 的退出码等同未运行」；`server.rs` 钉住「空对象 / 只有会话名 / 空事件名 / 非 JSON 都 400，而 `hook_event_name` 与 `event` 两种正常 payload 仍 200」；`cli_text.rs` 钉住「模板里只有 `{}` 这一种占位符」。
 
+### 3.35.45 审批不再只认 Claude Code：从「加一段提示词」到换一层协议
+
+**来源**：用户问「目前支持在收件箱审批的功能还不够通用吧，能不能像接入那样搞一个提示词来接入」。先查了一遍代码：**加提示词解决不了**。审批当时锁在 Claude Code 上是**四个门各自写死同一家** ——`hooks::install_approve`（`agent != ClaudeCode` 直接返回）、`approve_url`（落点写死 `/v1/approve/claude-code`）、`server::approve_request`（`agent != "claude-code"` 回 `{}`）、接入页（开关只在 `agent.id === "claude-code" && agent.http` 时渲染）。四处都得拆，而且拆完还要有一条**别家真能走**的路。
+
+**一、端点改成「认形状，不认名字」。** 判据只有一条：body 里有没有 `hook_event_name`。有 → Claude 生态的 payload，只认 `PermissionRequest`，回 `hookSpecificOutput`；没有 → **中立协议**（`{session, tool, detail, target?, truncated?, danger?, cwd?}`），回 `{"decision":…}`。路径里那个 `agent` 只剩「记在谁的账上」这一个作用。两种形状的应答**共用一份实现**（`approve_output.rs`，CLI 用 `#[path]` 编进来）—— 应答形状写两遍，迟早只改一边。
+
+**为什么去名字比加白名单好**：白名单是「我们知道的那几家」，而用户手上那家往往是我们没听过的（内网 fork、自己写的 wrapper、CI 脚本）。形状是客观的，名字是主观的。
+
+**二、`signalhub ask` 是给别家的那条路。** 强闸门（hook 的 stdout 被当成决定）与弱闸门（动手前问一声）共用一条命令，区别只在退出码怎么用：`0` 允许 / `10` 拒绝（stdout 是理由）/ `11` 没人答（按自己的保守默认）/ `3` 应用没在运行 / `1` 参数或服务端错误。
+
+**机器格式永不弄坏调用方**：`--format claude|json` 在任何失败路径都打印 `{}` 并退出 0，原因写 stderr。反过来，`--never-fail` 对 `ask` **一律无效**（`never_fail()` 里专门判这一条）：把 10 压成 0 等于把「拒绝」说成「允许」，比「弄坏调用方」严重得多。
+
+**三、命令式安装把 token 挪出别人的配置。** `install approve claude-code` 默认的 hook 里是 `signalhub ask … --stdin --format claude`，CLI 每次自己读 `~/.signalhub/token`。`--http` 保留给「不想装 CLI」的人，代价写在文案里（配置里会有 Bearer 头）。命令 hook **没有 `async`、也没有 `onFailure`** —— 异步的 hook 不会等，也就永远拿不到决定。
+
+**`is_our_hook_command` 必须认 `ask`。** 它原来只认 `hook`，于是命令式审批 `uninstall` 不掉：那条 hook 留在配置里，此后**每次请求权限都把智能体卡满 60 秒**。这是本轮最容易漏的一处。
+
+**四、开关升成应用级，并补上「先开开关、后接入」这个洞。** `set_tool_approval(agent, on)` 换成 `set_approval_gate(on)`：只对 Claude Code 做一件事（`is_installed` 才写配置，没接入就一个字都不动），别家的接入靠提示词。
+
+改的时候发现一个**新的静默失效**：`install` / `install_http` 会把 `PermissionRequest` 写成普通上报 —— 也就是把之前装的审批**悄悄摘掉**。于是「先开开关、后接入」或者「接入中途点改用 HTTP」都得到同一个结果：界面「已接入」+ 开关开着，气泡永远不出现。补 `hooks::install_keeping_approval`：接入时如果开关开着，就把那条审批一起带上，`install_preset`（含 CLI）与 `install_agent_http_hooks` 都走它。**判据读磁盘上的设置**（`config::load_settings`）而不是某个内存快照 —— 应用落盘在改内存之前，而 CLI 那边根本没有内存快照，两个入口共用这一份才不会有第三种答案。
+
+**五、界面把开关从卡片挪到通用段落。** 接入页新增一节「从灯上审批」：开关 + 代价说明 + 一枚「复制审批接入提示词」（`lib/approvalPrompt.ts`，和接入提示词共用 `factPaths` / `cliFacts` 那批事实）。提示词里**不写支持清单**：清单发一版就过期，所以让它自己去查三件事（有没有「本来就要问你」的那一刻、stdout 能不能被当成决定读回去、最多等多久），并**允许和拒绝各测一次** —— 只测一次的话，「拒绝」那条其实一直没通。
+
+**弱闸门必须自己说清它不是闸门**（用户明确要求）：帮助文本、`docs/api.md` §4.17、提示词三处都写明它是自律而非拦截，汇报时不能说成「用户批准过了」。
+
+**防线**：`server.rs` 钉住「任何 agent id 走中立协议都有应答」「缺 `detail` 时 400」「截断的 detail 只能拒绝」「开关同样管中立那条路」；`hooks.rs` 钉住「命令式审批不异步、不带 token」「装得上也卸得掉（`ask` 也被认出来）」「普通接入会把审批那条覆盖掉 —— 这条测试就是 `install_keeping_approval` 存在的理由」；`signalhub.rs` 钉住「`ask` 的退出码不会被 `--never-fail` 压成 0」；`approvalPrompt.test.ts` 钉住「三条路、三种应答、两种语言、不许带凭据」。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置
@@ -2769,7 +2795,8 @@ SignalHub/
       ├─ collect.rs              内置采集器（B2）：会议中（CoreAudio / CMIO）、备份中（tmutil），每条一条线程
       ├─ rules.rs                B4 预设规则：授权卡住 60 秒补推、忙时静音、会议变蓝（不做表达式引擎）
       ├─ shortcuts.rs            全局快捷键：五个组合 + 抢到了没有（设置 →「系统」页读它）
-      ├─ approvals.rs            从灯上审批（C3）：登记表 + 决定 + 回给 Claude Code 的那段 JSON
+      ├─ approvals.rs            从灯上审批（C3）：登记表 + 决定 + 两种应答形状的分发
+      ├─ approve_output.rs       那三种应答**只有这一份**（app 与 CLI `ask` 共用，防漂移）
       ├─ approval_log.rs         审批审计（A1）：每日一个 jsonl、30 天轮转、0o600 ← 落盘在锁外
       ├─ panel.rs                只读 Web 面板（`GET /`）：模板 + 一次注入 ← 只有 server 用它
       ├─ panel.html              上面那份模板（编译期 `include_str!` 进二进制）
