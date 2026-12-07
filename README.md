@@ -221,7 +221,7 @@ signalhub install approve claude-code                # Claude Code：由 SignalH
 signalhub ask --tool Bash --detail "rm -rf build"    # 任何能跑 shell 的：动手前问一声
 ```
 
-第二条是**弱闸门**：没有 hook 在拦，只有它自愿遵守才成立 —— 别把它说成「用户批准过了」。退出码 `0` 允许 / `10` 拒绝 / `11` 没人答。清单里没有的智能体，用「设置 → 接入 → 从灯上审批 → 复制审批接入提示词」。协议与两种闸门的区别见 [docs/api.md §4.17](docs/api.md)。
+第二条是**弱闸门**：没有 hook 在拦，只有它自愿遵守才成立 —— 别把它说成「用户批准过了」。退出码 `0` 允许 / `10` 拒绝 / `11` 没人答。清单里没有的智能体，用「设置 → 接入 → 从灯上审批 → 复制审批提示词」。协议与两种闸门的区别见 [docs/api.md §4.17](docs/api.md)。
 
 建议先把 CLI 放进 PATH，这样写进配置的是可移植的裸名字：macOS / Linux 用 `ln -sfn "$(pwd)/src-tauri/target/debug/signalhub" ~/.local/bin/signalhub`；Windows 把 `src-tauri\target\debug` 追加进用户 PATH 再重开终端。绝对路径也能用，但二进制一挪动 hook 就会静默失效。
 

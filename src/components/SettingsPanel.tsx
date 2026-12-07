@@ -2934,7 +2934,7 @@ export function SettingsPanel({ snapshot }: Props) {
   };
 
   /**
-   * 复制「让智能体自己来配」的提示词。
+   * 复制「让智能体自己接上报」的提示词。
    *
    * **不用再 invoke**：清单、family、路径、端口都已经在组件的几份 hook 里了
    * （`detect_agents` / `custom_agents_info` / `get_endpoint`），拼一下就行。这也
@@ -2960,7 +2960,7 @@ export function SettingsPanel({ snapshot }: Props) {
   /** 接入页和指南页共用一枚按钮：文案、复制态、生成逻辑都不该分叉。 */
   const setupPromptButton = () => (
     <button type="button" className="btn" onClick={copySetupPrompt}>
-      {copied === "setup" ? m.copied : m.setupPromptCopy}
+      {copied === "setup" ? m.copiedSetupPrompt : m.setupPromptCopy}
     </button>
   );
 
@@ -2983,9 +2983,16 @@ export function SettingsPanel({ snapshot }: Props) {
     );
   };
 
+  /**
+   * 审批提示词：**行内小按钮**，不再套 `.setup-prompt` 那块三段式版式。
+   *
+   * 接入页上有两段提示词（这个和「自定义智能体」里的接入提示词），原来是同一个
+   * 版式、同一句「复制…提示词」，看着像同一个东西点两遍。这一段自己降成和旁边
+   * 开关同一行的控件，复制反馈也自带名称（`copiedApprovalPrompt`）。
+   */
   const approvalPromptButton = () => (
-    <button type="button" className="btn" onClick={copyApprovalPrompt}>
-      {copied === "approval" ? m.copied : m.approvalPromptCopy}
+    <button type="button" className="btn btn-tiny" onClick={copyApprovalPrompt}>
+      {copied === "approval" ? m.copiedApprovalPrompt : m.approvalPromptCopy}
     </button>
   );
 
@@ -5207,13 +5214,15 @@ export function SettingsPanel({ snapshot }: Props) {
                   </div>
                   <p className="hint">{m.approveToolsHint}</p>
 
-                  {/* 和接入提示词同一个版式：「让智能体自己来配」。
-                      审批这条尤其需要它 —— 每家的权限 hook 长得都不一样。 */}
-                  <div className="setup-prompt">
-                    <div className="setup-prompt-title">{m.approvalPromptTitle}</div>
-                    <p className="hint">{m.approvalPromptHint}</p>
-                    <div className="row">{approvalPromptButton()}</div>
+                  {/* 和上面那个开关**排成同一行**的控件，不走 `.setup-prompt`
+                      那套「标题 + 说明 + 大按钮」的版式 —— 那一页上还有一段接入
+                      提示词用的就是它，两段长得一样的话，用户分不清手上复制的
+                      是哪一个（这一段只讲审批，接入另一段）。 */}
+                  <div className="row">
+                    <span>{m.approvalPromptTitle}</span>
+                    {approvalPromptButton()}
                   </div>
+                  <p className="hint">{m.approvalPromptHint}</p>
                 </div>
 
                 {/* ---- 自定义智能体 ----
@@ -5227,7 +5236,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 <div className="section">
                   <div className="section-title">{m.customAgentsTitle}</div>
 
-                  {/* ---- 让智能体自己来配 ----
+                  {/* ---- 让智能体自己接上报 ----
                        「打开配置文件」是给已经懂的人准备的：得知道 agents.json 长什么样、
                        知道自己跟哪一家同构。第一次用的人恰恰卡在这一步，而他手上就有
                        一个最清楚答案的东西 —— 他正在用的那个智能体。把说明反过来写给

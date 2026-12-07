@@ -783,6 +783,14 @@ export interface Messages {
   apiExamples: string;
   copy: string;
   copied: string;
+  /**
+   * 复制成功那 1.5 秒里按钮上写的话，两枚提示词按钮各有一句。
+   *
+   * 接入页上同时存在「接入提示词」和「审批提示词」两个复制按钮 —— 都只显示一个
+   * 「已复制」的话，用户粘之前分不清手上是哪一个。让反馈自己带上名称。
+   */
+  copiedSetupPrompt: string;
+  copiedApprovalPrompt: string;
   openDocs: string;
   cliExample: string;
 
@@ -819,7 +827,7 @@ export interface Messages {
   customAgentProblems: Record<DraftProblem, string>;
   /** 写入结果：added / unchanged / replaced，参数是归一化后的 id */
   customAgentOutcome: (outcome: "added" | "unchanged" | "replaced", id: string) => string;
-  /** 「让智能体自己来配」那一块：标题、说明、按钮、指南页那句引导 */
+  /** 「让智能体自己接上报」那一块：标题、说明、按钮、指南页那句引导 */
   setupPromptTitle: string;
   setupPromptHint: string;
   setupPromptCopy: string;
@@ -2257,6 +2265,8 @@ export const MESSAGES: Record<Lang, Messages> = {
     apiExamples: "示例",
     copy: "复制",
     copied: "已复制",
+    copiedSetupPrompt: "已复制接入提示词",
+    copiedApprovalPrompt: "已复制审批提示词",
     openDocs: "完整文档（GitHub）",
     cliExample: `# 或者用 CLI：
 signalhub working --session build-1 --agent ci --message "compiling"
@@ -2303,9 +2313,9 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
         : outcome === "unchanged"
           ? `${id} 已存在且内容相同，没有改动文件。`
           : `已覆盖 ${id}，列表已刷新。`,
-    setupPromptTitle: "让智能体自己来配",
+    setupPromptTitle: "让智能体自己接上报",
     setupPromptHint:
-      "不确定自己用的这一家在不在清单里？把整段提示词粘给它，让它自己判断该走哪条路、写好配置、装好 hook。里面带着这台机器当前的清单、路径和端口，不用你先去查文档。",
+      "不确定自己用的这一家在不在清单里？把整段提示词粘给它，让它自己判断该走哪条路、写好配置、装好 hook。里面带着这台机器当前的清单、路径和端口，不用你先去查文档。**这一段只管把状态接进来，不含审批** —— 审批在上面的「从灯上审批」那一节，接法是另一段提示词。",
     setupPromptCopy: "复制接入提示词",
     setupPromptGuide:
       "清单里没有你用的智能体？复制一段提示词给它，让它自己判断并配好 —— 不用先读文档。",
@@ -2369,8 +2379,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       "这一项不挑智能体：Claude Code 由 SignalHub 代装（开关打开时顺手写进它的配置），别家用下面那段提示词自己接 —— 接法各家不同，所以给的是提示词而不是一张「支持清单」。开关是**唯一的总闸**：关着的时候，不管谁问（Claude Code 的 hook、signalhub ask、你自己写的 wrapper）都拿不到决定，只能按各自的保守默认处理。",
     approvalPromptTitle: "让智能体自己接审批",
     approvalPromptHint:
-      "审批比上报难：上报只要 POST 得通就成立，审批得先有一条「能停住、而且你的回答能改变它下一步」的通道，而这条通道每家写得都不一样。把这段提示词粘给它，让它先查清自己属于哪一种，再配、再**允许和拒绝各测一次** —— 只测一次的话，「拒绝」那条其实一直没通，你也不会知道。",
-    approvalPromptCopy: "复制审批接入提示词",
+      "这一段和「让智能体自己接上报」那段是两件事：那段负责把状态报进来，这段只管让确认框能搬到灯上 —— 已经接好、确认框却还留在自己界面里的智能体，才需要这一条。审批也比上报难：上报只要 POST 得通就成立，审批得先有一条「能停住、而且你的回答能改变它下一步」的通道，而这条通道每家写得都不一样。把这段提示词粘给它，让它先查清自己属于哪一种，再配、再**允许和拒绝各测一次** —— 只测一次的话，「拒绝」那条其实一直没通，你也不会知道。",
+    approvalPromptCopy: "复制审批提示词",
     approvalAllow: "允许",
     approvalDeny: "拒绝",
     approvalTooLong: "这条在灯上看不全，只能在终端里批准（或者在这里拒绝）",
@@ -3676,6 +3686,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     apiExamples: "Examples",
     copy: "Copy",
     copied: "Copied",
+    copiedSetupPrompt: "Setup prompt copied",
+    copiedApprovalPrompt: "Approval prompt copied",
     openDocs: "Full reference (GitHub)",
     cliExample: `# or use the CLI:
 signalhub working --session build-1 --agent ci --message "compiling"
@@ -3722,9 +3734,9 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
         : outcome === "unchanged"
           ? `${id} already exists with the same content; the file was left untouched.`
           : `Replaced ${id}; the list has been refreshed.`,
-    setupPromptTitle: "Let the agent set itself up",
+    setupPromptTitle: "Let the agent wire up reporting",
     setupPromptHint:
-      "Not sure whether your agent is on the list? Paste the whole prompt into it and let it pick the right route, write the config and install the hooks. It carries this machine's current adapter list, paths and port, so there is nothing to look up first.",
+      "Not sure whether your agent is on the list? Paste the whole prompt into it and let it pick the right route, write the config and install the hooks. It carries this machine's current adapter list, paths and port, so there is nothing to look up first. **This one only brings status reports in — it does not cover approval**, which has its own prompt under \"Approve from the lamp\" above.",
     setupPromptCopy: "Copy setup prompt",
     setupPromptGuide:
       "Your agent is not on the list? Copy a prompt into it and let it figure out the setup — no docs to read first.",
@@ -3787,7 +3799,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       "This one is not tied to a single agent: SignalHub installs it for Claude Code (the switch writes that hook into its config), and other agents use the prompt below to wire themselves up — the mechanics differ per agent, so what you get is a prompt, not a support list. The switch is the **one gate**: while it is off, nobody gets a decision (Claude Code's hook, signalhub ask, a wrapper of your own) and every caller falls back to its own conservative default.",
     approvalPromptTitle: "Let the agent wire up approval",
     approvalPromptHint:
-      "Approval is harder than reporting: reporting only needs a POST that lands, while approval needs a channel that can **block** and where your answer changes what the agent does next — and every agent documents that differently. Paste this prompt to yours and it will first work out which case it is in, then configure it, then **test allow and deny once each**. Testing only one of them means the deny path was never proven, and you would never find out.",
+      "This is a different job from the setup prompt: that one brings status reports in, this one only makes the confirmation box movable onto the lamp — it is for an agent that already reports, but still asks for permission in its own window. Approval is also harder than reporting: reporting only needs a POST that lands, while approval needs a channel that can **block** and where your answer changes what the agent does next — and every agent documents that differently. Paste this prompt to yours and it will first work out which case it is in, then configure it, then **test allow and deny once each**. Testing only one of them means the deny path was never proven, and you would never find out.",
     approvalPromptCopy: "Copy approval prompt",
     approvalAllow: "Allow",
     approvalDeny: "Deny",
