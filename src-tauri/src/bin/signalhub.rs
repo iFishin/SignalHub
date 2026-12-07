@@ -142,6 +142,16 @@ fn main() -> ExitCode {
 struct Failure {
     message: String,
     not_running: bool,
+    /// 服务端**明确拒绝**了这次请求（401 / 403）。
+    ///
+    /// 和「连不上」在结果上是一样的（这条事件没进状态机），但原因不同：
+    /// 盘上那对 `port` / `token` 是旧的（app 重启换了端口、或文件被别的东西
+    /// 改过）。所以它值得**重读一次再试**，而重试仍被拒就该攒起来 ——
+    /// 拒绝发生在处理之前，重放不会重复（issue #37）。
+    ///
+    /// 超时 / 5xx 刻意**不**算在这里：超时的请求可能已经被处理过，5xx 也可能是
+    /// 「部分生效后炸了」，重放会把已经前进的状态倒回去。
+    rejected: bool,
     /// 直接给定的退出码，**跳过 message / not_running 那套映射**。
     ///
     /// `run` 用它把被包命令的退出码原样传出去。这时 `message` 是空的：那不是
@@ -152,23 +162,29 @@ struct Failure {
 
 impl Failure {
     fn other(message: impl Into<String>) -> Self {
-        Self { message: message.into(), not_running: false, passthrough: None }
+        Self { message: message.into(), not_running: false, rejected: false, passthrough: None }
     }
 
     fn not_running(message: impl Into<String>) -> Self {
-        Self { message: message.into(), not_running: true, passthrough: None }
+        Self { message: message.into(), not_running: true, rejected: false, passthrough: None }
+    }
+
+    /// 认证被拒：请求**确定没被处理**，重读一次端点值得。
+    fn rejected(message: impl Into<String>) -> Self {
+        Self { message: message.into(), not_running: false, rejected: true, passthrough: None }
     }
 
     /// 把退出码原样传出去（见字段注释）。
     fn passthrough(code: u8) -> Self {
-        Self { message: String::new(), not_running: false, passthrough: Some(code) }
+        Self { message: String::new(), not_running: false, rejected: false, passthrough: Some(code) }
     }
 
     fn code(&self) -> u8 {
         if let Some(code) = self.passthrough {
             return code;
         }
-        if self.not_running {
+        // 认证被拒和「没跑起来」的后果一样：这条事件没进去，hook 侧该等它补上
+        if self.not_running || self.rejected {
             EXIT_NOT_RUNNING
         } else {
             EXIT_ERROR
@@ -492,7 +508,13 @@ fn expect_success(status: u16, body: &str) -> Result<Value, Failure> {
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| body.trim().to_string());
-    Err(Failure::other(fill(t().server_error, &[&status.to_string(), &detail])))
+    let message = fill(t().server_error, &[&status.to_string(), &detail]);
+    // 401 / 403 是**处理之前**就拒了：盘上的 port/token 那一对多半是旧的。
+    // 其余非 2xx 不当作「确定没进去」—— 见 `Failure::rejected` 的注释。
+    Err(match status {
+        401 | 403 => Failure::rejected(message),
+        _ => Failure::other(message),
+    })
 }
 
 // ---- 子命令 ----------------------------------------------------------------
@@ -1129,6 +1151,12 @@ fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
         // 这个项目最不能接受的一种失败。
         println!("{}", t().approve_needs_switch);
     }
+    if flags.http || flags.approve {
+        // 同样必须说：装了不等于「和命令式一样稳」。它同步阻塞、没有补报，
+        // 而用户是从「一行命令装好」那条路过来的，默认会以为两者只差个传输方式
+        // （issue #39 的附带发现：文档没写，只能靠撞上才知道）。
+        println!("{}", t().http_no_replay);
+    }
     println!("{}", fill(t().install_config, &[&report.path.display().to_string()]));
     if let Some(backup) = &report.backup {
         println!("{}", fill(t().install_backup, &[&backup.display().to_string()]));
@@ -1373,24 +1401,40 @@ fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
         Action::Clear => None,
     };
 
-    let result = send_action(flags, &action, report_body.as_ref(), &session);
+    let mut result = send_action(flags, &action, report_body.as_ref(), &session);
+
+    // 认证被拒（401/403）：盘上那对 `port` / `token` 很可能是旧的 —— app 重启后
+    // 端口会变，token 也可能被清理工具重写过。`send_action` 每次都从头 discover，
+    // 所以重读一次就是再调一次它，不必另写一条「刷新端点」的路径（issue #37）。
+    //
+    // 只重试一次：说明这对文件确实是坏的，再读一遍还是它。
+    if matches!(&result, Err(err) if err.rejected) {
+        result = send_action(flags, &action, report_body.as_ref(), &session);
+    }
 
     match &result {
         Ok(()) => log_hook(agent, &event, &session, &outcome),
-        // **只在「连不上」时攒起来**，而不是任何失败：
-        // - 4xx/5xx 是这次请求本身不对（或服务端明确拒绝），重放只会再错一次；
-        // - 超时也不攒：那个请求**可能已经被处理过了**，重放会造成重复，而重复的
-        //   一条会把已经前进的状态倒回去（一次迟到的 `done` 能让 `working` 复活）。
-        // 真正要救的场景是「app 没开 / 刚重启 / 还没启动」，那时是连接被拒，
-        // 判据正好就是 `not_running`（见 `classify`）。
-        Err(err) if err.not_running => {
+        // **在「连不上」和「服务端不认」时攒起来**，其余失败不攒：
+        // - 认证被拒说明请求在**处理之前**就被挡下了，这条确定没进状态机，
+        //   重放不会重复（这一条是 0.6.14 补的，见 issue #37）；
+        // - 其余 4xx/5xx 是这次请求本身不对（或服务端处理到一半炸了），重放只会再错一次；
+        // - 超时也不攒：那个请求**可能已经被处理过了**，重放会让状态倒退
+        //   （一次迟到的 `done` 能让 `working` 复活）。
+        Err(err) if err.not_running || err.rejected => {
             // 有请求体的一定是上报 —— `report_body` 就是照着 `action` 构造的
             let op = match report_body {
                 Some(body) => spool::SpoolOp::Report { body },
                 None => spool::SpoolOp::Clear { session: session.clone() },
             };
-            spool::append(&spool::Spooled::now(op));
-            log_hook(agent, &event, &session, &fill(t().hook_spooled, &[&err.message]));
+            let evicted = spool::append(&spool::Spooled::now(op));
+            // 丢过东西就换一句话：`hooks.log` 里那句「已暂存」如果永远一样，
+            // 用户就没有任何线索知道断线期间的事件没全保住（issue #38）。
+            let line = if evicted == 0 {
+                fill(t().hook_spooled, &[&err.message])
+            } else {
+                fill(t().hook_spooled_evicted, &[&err.message, &evicted.to_string()])
+            };
+            log_hook(agent, &event, &session, &line);
         }
         Err(err) => log_hook(agent, &event, &session, &fill(t().hook_failed, &[&err.message])),
     }
@@ -2408,6 +2452,27 @@ mod tests {
         assert_eq!(Failure::not_running("x").code(), EXIT_NOT_RUNNING);
         assert_eq!(Failure::other("x").code(), EXIT_ERROR);
         assert_eq!(Failure::not_running("x").code(), 3);
+        // 认证被拒的后果和「没跑起来」一样：这条事件没进去，该等补报
+        assert_eq!(Failure::rejected("x").code(), EXIT_NOT_RUNNING);
+    }
+
+    /// **401 / 403 才算「服务端明确拒绝」**，其余非 2xx 不是。
+    ///
+    /// 这条判据决定了两件相反的事：拒绝发生时事件确定没进状态机（可以攒着重放），
+    /// 而 5xx / 超时可能已经生效（重放会让状态倒退）。写成 `!accept / 2xx 全算拒绝`
+    /// 就会把后者也攒进去，表现为「app 卡了一下之后，灯上的状态莫名其妙回到几分钟前」。
+    #[test]
+    fn only_auth_rejections_are_marked_rejected() {
+        for status in [401u16, 403] {
+            let err = expect_success(status, r#"{"error":"nope"}"#).unwrap_err();
+            assert!(err.rejected, "{status} 应当算「确定没进去」");
+            assert!(!err.not_running, "{status} 不是「没运行」");
+        }
+        for status in [400u16, 404, 409, 422, 500, 502, 503] {
+            let err = expect_success(status, r#"{"error":"nope"}"#).unwrap_err();
+            assert!(!err.rejected, "{status} 不该被当成认证拒绝");
+        }
+        assert!(expect_success(200, "{}").is_ok());
     }
 
     #[test]

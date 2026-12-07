@@ -193,6 +193,8 @@ It touches **only the `hooks` key** of the agent's config, keeps everything else
 
 Restart the agent afterwards. Per-agent differences are in [docs/api.md §4](docs/api.md).
 
+**There is also an `--http` mode** (Claude Code and CSC): the config holds a local URL and the agent POSTs to it, which fixes "that command will not run inside the GUI process". The trade-off, spelled out: its schema has no `async`, so each event can block for up to 5 seconds, and when the app is not running the event is **dropped — no spool, no replay**, unlike command-style hooks. So **prefer command-style**; `--http` is for the two that genuinely cannot run the command.
+
 **An agent that is not on the list**: most are Claude Code clones, so register one with a single command:
 
 ```bash

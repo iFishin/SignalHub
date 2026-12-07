@@ -47,11 +47,37 @@ pub fn text(receipts: &Receipts, filter: Option<Agent>) -> String {
     //
     // 这一条容易被忽略但很关键：**应用没跑的时候，钩子的事件会攒在盘上**，等应用起来
     // 再补。所以「灯不亮」有一种可能是「东西都在 spool 里，而应用刚起来/没起来」。
+    //
+    // 规则要跟着数字一起说出来（issue #36）：用户看到「已暂存」会以为零丢失，
+    // 而实际有两个闸门 —— 上限 200 条（越界丢最老，「清空」类的最后状态一定在），
+    // 以及每条事件按**它自己状态的 TTL** 判过期（和灯上正常消失的时刻一致）。
+    // 不写清这两条，等于把「为什么少了几个会话」留给用户去猜。
     let _ = writeln!(out, "\n== 待补报（应用没跑时攒下的）==");
     match spool::path() {
         Some(path) if path.exists() => {
             let (records, bad) = spool::read_all(&path);
-            let _ = writeln!(out, "{} 条待补报，{bad} 条读不出", records.len());
+            let sessions: std::collections::BTreeSet<&str> = records
+                .iter()
+                .filter_map(|record| match &record.op {
+                    spool::SpoolOp::Clear { session } => Some(session.as_str()),
+                    spool::SpoolOp::Report { body } => body["session"].as_str(),
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "{} 条待补报（涉及 {} 个会话），{bad} 条读不出",
+                records.len(),
+                sessions.len()
+            );
+            let _ = writeln!(
+                out,
+                "  上限 {} 条：越界时丢最老的，同一会话只留最新一条",
+                spool::MAX_LINES
+            );
+            let _ = writeln!(
+                out,
+                "  补报时只应用未过期的：每条按它自己状态的 TTL 判（与灯上正常消失的时刻一致），过期的直接丢；清除会话的那条不看 TTL"
+            );
         }
         Some(_) => {
             let _ = writeln!(out, "没有（正常）");

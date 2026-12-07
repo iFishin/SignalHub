@@ -55,6 +55,7 @@ use notify::Notifier;
 use state::{state_ttl, GroupView, Report, Signal, Snapshot, Store};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, LogicalSize, Manager};
@@ -189,6 +190,20 @@ type SharedStats = Arc<Mutex<stats::Stats>>;
 ///
 /// 和 `SharedStore` 一样是 `Arc`：`server::spawn` 要拿到一个能活过它自己的句柄。
 type SharedBind = Arc<Mutex<bool>>;
+
+/// 服务**实际**绑到的端口；`0` = 还没绑好（启动早期）。
+///
+/// 端口原先只在 `server::spawn` 的局部闭包里活过一次，写完 `port` 文件就丢了 ——
+/// 于是「运行期把 port/token 弄丢之后补回来」这件事根本无从下手（issue #35：
+/// app 一直在监听，CLI 却一直报「没有在运行」）。现在绑成功就记在这儿，
+/// 心跳拿它核对盘上那份。
+type SharedPort = Arc<AtomicU16>;
+
+/// 运行中服务手里那个 token 的副本。
+///
+/// 自愈时**必须写这个值**，不能 `load_or_create_token`：文件被删时后者会生成一个
+/// 新的，而服务端校验的仍是旧的那个 —— 从此每条上报都 401，比文件缺失更难查。
+type SharedToken = Arc<String>;
 
 /// 当前界面语言的**共享**句柄。
 ///
@@ -2697,14 +2712,42 @@ fn set_palette_colors(app: tauri::AppHandle, colors: BTreeMap<String, String>) {
 fn set_local_clock(app: tauri::AppHandle, hour: u8, today: String) {
     app.state::<alerts::LocalHour>().set(hour.min(23));
 
-    // 先把 `State` 句柄绑出来：`app.state::<T>()` 返回的是个临时值，直接接 `.lock()`
-    // 会让那个临时值在这一句结束时就被释放，而锁还借着它 —— 借用检查过不了。
-    let handle = app.state::<SharedStats>();
-    let mut stats = handle.lock().expect("stats poisoned");
-    let now = Instant::now();
-    stats.rollover(now, &today);
-    if let Err(err) = stats.save(now) {
-        eprintln!("[signalhub] 保存统计失败: {err}");
+    {
+        // 先把 `State` 句柄绑出来：`app.state::<T>()` 返回的是个临时值，直接接 `.lock()`
+        // 会让那个临时值在这一句结束时就被释放，而锁还借着它 —— 借用检查过不了。
+        let handle = app.state::<SharedStats>();
+        let mut stats = handle.lock().expect("stats poisoned");
+        let now = Instant::now();
+        stats.rollover(now, &today);
+        if let Err(err) = stats.save(now) {
+            eprintln!("[signalhub] 保存统计失败: {err}");
+        }
+        // 出了这个块就把统计的锁放掉，再去做文件核对 —— 别持着锁等磁盘
+    }
+
+    // 同一条心跳再干一件事：核对 CLI 靠什么找到服务（issue #35）。用这条现成的
+    // 节拍而不是另起定时器，理由和上面落盘一样；而且「port 文件不见了」的后果是
+    // 每一条 hook 都失败，需要在分钟级被发现，不是小时级。
+    heal_discovery(&app);
+}
+
+/// 核对 `~/.signalhub/port` 与 `token` 还在不在，缺了 / 被改了就用**运行中的值**
+/// 补回来。
+///
+/// 端口为 `0` 表示还没绑好（启动早期），那时没有可信的端口可写，等下一分钟。
+/// 写失败只记一行：下一分钟还会再来，不值得为一次写盘失败去打扰用户。
+fn heal_discovery(app: &tauri::AppHandle) {
+    let port = app.state::<SharedPort>().load(Ordering::Acquire);
+    if port == 0 {
+        return;
+    }
+    let token = app.state::<SharedToken>();
+    match config::ensure_discovery(port, token.as_str()) {
+        Ok(true) => eprintln!(
+            "[signalhub] 补写了 ~/.signalhub 的 port / token（app 运行期间被删掉了）"
+        ),
+        Ok(false) => {}
+        Err(err) => eprintln!("[signalhub] 补写 port / token 失败: {err}"),
     }
 }
 
@@ -3461,6 +3504,9 @@ pub fn run() {
         // 位置记忆从盘上读回来（`LampWindows::load`），这样组灯一开就在上次的位置
         .manage(Mutex::new(lamps::LampWindows::load()))
         .manage(SharedBind::default())
+        // 实际监听端口 + 运行中的 token：心跳拿这两个核对盘上的 `port` / `token`
+        // 还在不在（见 `SharedPort` 的注释与 issue #35）
+        .manage(SharedPort::default())
         // 每个信号源「最近一次上报」的凭证：接入页要能回答「到底有没有在报」，
         // 而不是只说一句「文件写进去了」。
         .manage(Arc::new(receipts::Receipts::load()))
@@ -3638,6 +3684,9 @@ pub fn run() {
             // token 建不出来说明 ~/.signalhub 不可写。这是无法降级的配置问题，
             // 让启动直接失败并打出来，好过一个「能启动但上报接口静默不工作」的 app。
             let token = config::load_or_create_token()?;
+            // 自愈用的副本：心跳要拿**运行中这个值**把 token 写回去，而不是让
+            // `load_or_create_token` 在读不到时另生成一个（那会全线 401）。
+            app.manage(Arc::new(token.clone()));
 
             // 通知器只有一个构造入口（notify::compose），它把窗口尺寸、统计、
             // 托盘图标、系统通知、出站钩子、推事件这几件事一起管起来。
@@ -3730,6 +3779,7 @@ pub fn run() {
                     lang: app.state::<SharedLang>().inner().clone(),
                     approvals: app.state::<approvals::SharedApprovals>().inner().clone(),
                     titles: Arc::new(session_titles::SharedTitleCache::default()),
+                    port: app.state::<SharedPort>().inner().clone(),
                 },
                 token,
             );

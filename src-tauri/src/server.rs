@@ -13,6 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -65,6 +66,9 @@ pub struct Shared {
     /// 会话标题缓存：hook 每次工具调用都走，标题从 transcript 尾部读，
     /// 按 (路径, mtime, size) 缓存，避免反复读几 MB 的文件。
     pub titles: Arc<crate::session_titles::SharedTitleCache>,
+    /// 绑成功后回填**实际端口**，心跳拿它核对盘上的 `port` 文件还在不在
+    /// （见 `config::ensure_discovery` 与 issue #35）。
+    pub port: crate::SharedPort,
 }
 
 /// 绑定并开始服务。返回后不阻塞调用方。
@@ -81,6 +85,9 @@ pub fn spawn(notify: Notifier, shared: Shared, token: String) {
         .lock_or_recover()
         .lan_access;
     let host = bind_host(lan);
+
+    // 闭包里要写它，出 `Ctx` 之后 `shared` 已经被拆开了 —— 先拎出来
+    let port_slot = shared.port.clone();
 
     let ctx = Ctx {
         store: shared.store,
@@ -111,6 +118,9 @@ pub fn spawn(notify: Notifier, shared: Shared, token: String) {
         };
 
         let port = listener.local_addr().expect("无法读取监听地址").port();
+        // **先记进共享，再写盘**：心跳是靠它判断「该核对哪一份」的。顺序反过来的话，
+        // 盘上写成功、共享还是 0，下一次心跳会以为还没绑好而跳过核对。
+        port_slot.store(port, Ordering::Release);
         if let Err(err) = config::write_port(port) {
             eprintln!("[signalhub] 写入端口文件失败: {err}（CLI 将无法自动发现端口）");
         }
@@ -405,12 +415,34 @@ async fn hook_report(
     }
 
     let event = match serde_json::from_slice::<Value>(&body) {
-        Ok(payload) => apply_hook(&ctx, &agent, &payload),
+        // ---- 入参校验（issue #39）----
+        //
+        // 这个端点**免鉴权**（理由见 `router`），任何本机进程都能打。token 挡不住
+        // 这种人 —— 同一个用户下的进程本来就能读 `~/.signalhub/token`；但「什么都不带
+        // 也回 200」是另一回事：它让任何人零成本确认「这个端口是 SignalHub」，
+        // 也在 `hooks.log` 里塞满没有信息量的行。
+        //
+        // **只校验「是不是一个带事件名的 JSON 对象」**，不校验事件名在白名单里：
+        // 各家的事件名不同（`hook_event_name` / `event`，见 `hookmap::event_name`），
+        // 白名单得跟着适配器走；而认不出的事件本来就会走 `ignored` 那条路、不改状态。
+        // 这一步只挡「什么都没带」的那种请求。
+        Ok(payload)
+            if payload.is_object()
+                && crate::hookmap::event_name(&payload).is_some_and(|name| !name.trim().is_empty()) =>
+        {
+            apply_hook(&ctx, &agent, &payload)
+        }
+        Ok(_) => {
+            log_http_hook(&agent, "?", "?", "payload 缺少 hook_event_name / event，拒收");
+            return Err(ApiError::bad_request(
+                "hook payload 缺少 hook_event_name（或 event）",
+            ));
+        }
         Err(err) => {
             // 早返回：这一条已经有自己的日志了，落到下面会把「读不出 JSON」再记成
             // 「unknown agent」—— 两条互相矛盾的记录比没有记录更坏
             log_http_hook(&agent, "?", "?", &format!("body 不是 JSON: {err}"));
-            return Ok(Json(json!({})));
+            return Err(ApiError::bad_request("hook payload 不是合法 JSON"));
         }
     };
 
@@ -419,9 +451,9 @@ async fn hook_report(
         // 不明智能体（路径写错了）：留痕，让人能自己看出来
         None => log_http_hook(&agent, "?", "?", "unknown agent"),
     }
-    // **永远回 200 空对象**：这是上报端点，没有任何决定要交给智能体；报错只会在
-    // 对方的界面上留下一行属于我们的故障。上面那个 403 是唯一的例外，而且它只
-    // 发生在端点整个关着的时候（那种情况下请求方本来就该知道）。
+    // **认得的事件永远回 200 空对象**：这是上报端点，没有任何决定要交给智能体；
+    // 报错只会在对方的界面上留下一行属于我们的故障。403（端点整个关着）和
+    // 400（连事件名都没带）是例外，而且它们都是「请求方本来就该知道」的那种。
     Ok(Json(json!({})))
 }
 
@@ -1149,6 +1181,37 @@ mod tests {
         assert_eq!(status, 200);
     }
 
+    /// **免鉴权的端点至少要拒收「什么都没带」的请求**（issue #39）。
+    ///
+    /// 原来 `{}` 也回 200 —— 任何本机进程零成本就能确认「这个端口是 SignalHub」，
+    /// 顺带把 `hooks.log` 塞满没有信息量的行。这里钉住三件事：空对象 400、
+    /// 只有别家字段的 400、正常 payload 仍然 200（不能把接入弄哑）。
+    #[tokio::test]
+    async fn the_hook_endpoint_rejects_payloads_without_an_event_name() {
+        let server = start().await;
+        let path = "/v1/hooks/claude-code";
+
+        for (label, body) in [
+            ("空对象", "{}"),
+            ("只有会话名", r#"{"session_id":"x"}"#),
+            ("事件名是空串", r#"{"hook_event_name":"  ","session_id":"x"}"#),
+            ("不是 JSON", "not json at all"),
+        ] {
+            let (status, _) = call(&server, "POST", path, None, false, Some(body)).await;
+            assert_eq!(status, 400, "{label} 应当被拒，实际 {status}");
+        }
+
+        // 拒收不能把正常接入弄哑：Claude Code 用 `hook_event_name`，
+        // Gemini 那一族用 `event`，两种都必须还能进。
+        for body in [
+            r#"{"hook_event_name":"PreToolUse","session_id":"a"}"#,
+            r#"{"event":"BeforeTool","session_id":"b"}"#,
+        ] {
+            let (status, _) = call(&server, "POST", path, None, false, Some(body)).await;
+            assert_eq!(status, 200, "正常 payload 被拒了: {body}");
+        }
+    }
+
     impl TestServer {
         /// 模拟用户在设置面板里拨「按目录 / 按会话分组」——改的是服务器手里那一份，
         /// 走的是同一条共享路径，不是另造一个快照。
@@ -1267,18 +1330,19 @@ mod tests {
 
     /// **认不出来也绝不报错给智能体。** 这是上报端点，我们没有任何决定要交给它；
     /// 一个 4xx 会让 hook 在对方的界面上留下一行报错，而那是我们的问题，不是它的。
+    ///
+    /// **「什么都没带」不在这条里**：`v0.6.14` 起空 body / 非 JSON / 没有事件名都回
+    /// 400（issue #39）。这条测试原来把三种噪音也写成 200，那是被 issue 推翻的那个
+    /// 行为 —— 现在噪音归 `the_hook_endpoint_rejects_payloads_without_an_event_name`，
+    /// 这里只留「请求本身是合法的，只是我们不处理」。
     #[tokio::test]
     async fn the_http_hook_answers_ok_to_everything_it_cannot_use() {
         let server = start().await;
         let cases = [
             // 事件名不认识（明确忽略）
             ("claude-code", json!({ "hook_event_name": "SomethingNew" }).to_string()),
-            // payload 不合法
-            ("claude-code", "{ 这不是 json".to_string()),
-            // 路径里的智能体名写错了
+            // 路径里的智能体名写错了（body 本身合法）
             ("nope", json!({ "hook_event_name": "PreToolUse" }).to_string()),
-            // 空的
-            ("claude-code", String::new()),
         ];
         for (agent, body) in cases {
             let (status, text) = call(

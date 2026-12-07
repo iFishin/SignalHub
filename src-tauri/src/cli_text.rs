@@ -101,6 +101,8 @@ pub struct CliText {
     pub approve_needs_token: &'static str,
     /// `install hooks --approve` 装完之后：真正的闸门在应用里
     pub approve_needs_switch: &'static str,
+    /// HTTP 式接入装好之后的取舍说明（同步、无补报）
+    pub http_no_replay: &'static str,
     /// `install hooks <自定义预设> --http/--approve`：那两条它走不了
     pub custom_command_only: &'static str,
     /// `diagnose <自定义预设>`：诊断没有为它单独出一档
@@ -147,6 +149,8 @@ pub struct CliText {
     pub hook_failed: &'static str,
     /// 同上的「失败: …」，但这一条**已经攒下来**等 app 启动后重放（`{}` 是原因）
     pub hook_spooled: &'static str,
+    /// 两个 `{}`：失败原因、这次丢掉的条数
+    pub hook_spooled_evicted: &'static str,
 
     // ---- 牌上的「正在做什么」 ----
     //
@@ -195,8 +199,8 @@ pub const ZH: CliText = CliText {
     too_many_args: "多余的参数: {}",
 
     app_not_running: "SignalHub 没有在运行",
-    no_port_file: "{}（找不到 ~/.signalhub/port）",
-    no_token_file: "{}（找不到 ~/.signalhub/token）",
+    no_port_file: "{}（找不到 ~/.signalhub/port；如果确认它在跑，多半是这个文件被删了 —— 重启 app 会补写，运行中的 app 每分钟也会自查一次）",
+    no_token_file: "{}（找不到 ~/.signalhub/token；同上，重启 app 或等它自查补写）",
     read_port_failed: "读取端口失败: {}",
     read_token_failed: "读取 token 失败: {}",
 
@@ -234,10 +238,11 @@ pub const ZH: CliText = CliText {
     dry_run_suffix: "（演练，未写入任何文件）",
     install_command: "  命令  {}",
     unknown_source: "不认识的信号源类型 {}；只认 agent / system / custom",
-    http_needs_port: "读不到上报服务的端口（{err}）—— 应用还没跑起来，写进去的地址一定是错的。",
+    http_needs_port: "读不到上报服务的端口（{}）—— 应用还没跑起来，写进去的地址一定是错的。",
 
-    approve_needs_token: "读不到 token（{err}）—— 应用还没跑起来。审批那条 hook 要带 token，没有它写进去的配置会被拒。",
+    approve_needs_token: "读不到 token（{}）—— 应用还没跑起来。审批那条 hook 要带 token，没有它写进去的配置会被拒。",
     approve_needs_switch: "  还要在 SignalHub 的「接入」页打开「从灯上审批」那个开关 —— 它是默认关的，而且是真正的闸门：关着的时候端点什么都不说，每次还是回终端里问你。",
+    http_no_replay: "  注意：HTTP 式是**同步**的（对方 schema 里没有 async），每条事件最多等 5 秒；app 没在跑时事件**直接丢掉**，不像命令式那样攒着等补报。能用命令式就用命令式。",
     custom_command_only: "自定义预设（~/.signalhub/agents.json 里的那一条）只支持命令式接入：--http / --approve 要建立在「这一家的文档写清了它能回什么」之上，而你自己加的那一条没人验证过。去掉这个选项再来一次。",
     diagnose_no_custom: "{} 是自定义预设，diagnose 还没有为它单独出一档 —— 它按内置那家的路径去查，拿它来查自定义的会显示错误的配置路径。配置路径、命令、最近一次上报这三样在「接入」页那一行上就是全的。",
 
@@ -270,7 +275,8 @@ pub const ZH: CliText = CliText {
     read_stdin_failed: "读取 stdin 失败: {}",
     stdin_not_json: "stdin 不是合法 JSON: {}",
     hook_failed: "失败: {}",
-    hook_spooled: "失败: {}（已存下，app 启动后自动补上）",
+    hook_spooled: "失败: {}（已暂存，但**不是全都记得住**：上限 200 条，app 起来后只补报未过期的部分）",
+    hook_spooled_evicted: "失败: {}（已暂存，但这次为腾位置丢掉了 {} 条更早的记录）",
 
     tool_v_exec: "执行",
     tool_v_edit: "改",
@@ -386,8 +392,8 @@ pub const EN: CliText = CliText {
     too_many_args: "Unexpected extra arguments: {}",
 
     app_not_running: "SignalHub is not running",
-    no_port_file: "{} (no ~/.signalhub/port)",
-    no_token_file: "{} (no ~/.signalhub/token)",
+    no_port_file: "{} (no ~/.signalhub/port; if it is running, that file was probably deleted — restarting the app rewrites it, and a running app re-checks every minute)",
+    no_token_file: "{} (no ~/.signalhub/token; same as above — restart the app, or wait for its own check)",
     read_port_failed: "Could not read the port: {}",
     read_token_failed: "Could not read the token: {}",
 
@@ -425,10 +431,11 @@ pub const EN: CliText = CliText {
     dry_run_suffix: " (dry run, nothing written)",
     install_command: "  command  {}",
     unknown_source: "Unknown source type {}; only agent / system / custom are accepted",
-    http_needs_port: "Cannot read the report service port ({err}) — the app is not running, so the URL we would write is certainly wrong.",
+    http_needs_port: "Cannot read the report service port ({}) — the app is not running, so the URL we would write is certainly wrong.",
 
-    approve_needs_token: "Cannot read the token ({err}) — the app is not running. The approval hook carries a token, and without one the entry we write would be rejected.",
+    approve_needs_token: "Cannot read the token ({}) — the app is not running. The approval hook carries a token, and without one the entry we write would be rejected.",
     approve_needs_switch: "  Also turn on \"Approve from the lamp\" on the Connect page in SignalHub — it is off by default and it is the real gate: while it is off the endpoint says nothing, and every question still goes to the terminal.",
+    http_no_replay: "  Note: the HTTP mode is synchronous (the other side's schema has no async), so each event can block for up to 5 seconds; when the app is not running the event is dropped outright, unlike command-style hooks which spool and replay. Prefer command-style when you can.",
     custom_command_only: "A custom preset (an entry in ~/.signalhub/agents.json) only supports command-style hooks: --http and --approve rely on that agent's documented response format, and nobody has verified the one you added. Drop the flag and run it again.",
     diagnose_no_custom: "{} is a custom preset, and diagnose has no section for it yet — it looks everything up under the built-in agent's paths, so running it for a custom preset would show the wrong config path. The config path, the command and the last report are all on that row in the Connect page.",
 
@@ -461,7 +468,8 @@ pub const EN: CliText = CliText {
     read_stdin_failed: "Could not read stdin: {}",
     stdin_not_json: "stdin is not valid JSON: {}",
     hook_failed: "failed: {}",
-    hook_spooled: "failed: {} (saved; it will be replayed when the app starts)",
+    hook_spooled: "failed: {} (saved, but **not all of it will survive**: the cap is 200 records, and only the unexpired ones get replayed when the app starts)",
+    hook_spooled_evicted: "failed: {} (saved, but this one dropped {} older records to make room)",
 
     tool_v_exec: "Running",
     tool_v_edit: "Editing",
@@ -646,6 +654,58 @@ mod tests {
         }
     }
 
+    /// **占位符只能写成 `{}`。**
+    ///
+    /// [`fill`] 只认这一个形状。写成 `{err}` 有两个后果，都很贵：release 构建里
+    /// 原样吐出 `{err}` 字面量；debug 构建里 `fill` 的 `debug_assert_eq!` 直接
+    /// panic —— 「模板里有几个 `{}`」和「调用点传了几个参数」对不上。
+    ///
+    /// 2026-12 的 `install hooks --http` 正是栽在这里（`http_needs_port` /
+    /// `approve_needs_token` 写着 `{err}`），而且只在「app 没跑就先装 --http」
+    /// 这条路上出现，平时碰不到、被用户撞上了才发现。
+    ///
+    /// 所以这里不盯着那两个字段，而是把「出现了别的形状的占位符」本身当成错误：
+    /// 换个字段、换个写法，同样的错还会再来一次。
+    #[test]
+    fn placeholders_are_only_bare_braces() {
+        // 判据：`{` 与最近的 `}` 之间全是标识符字符 —— 那就是「看起来像占位符」
+        // 的那种。正文里的 JSON 示例（`{"url":"…"}`）中间有 `"` 和 `:`，不会误伤。
+        fn offending(text: &str) -> Option<String> {
+            let mut rest = text;
+            while let Some(open) = rest.find('{') {
+                rest = &rest[open + 1..];
+                let Some(close) = rest.find('}') else { break };
+                let inner = &rest[..close];
+                if !inner.is_empty()
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Some(format!("{{{inner}}}"));
+                }
+                rest = &rest[close..];
+            }
+            None
+        }
+
+        for (name, zh) in field_values(&ZH) {
+            assert_eq!(
+                offending(zh),
+                None,
+                "{name} 的中文那份里有非 `{{}}` 占位符：{}",
+                zh
+            );
+        }
+        for (name, en) in field_values(&EN) {
+            assert_eq!(
+                offending(en),
+                None,
+                "{name} 的英文那份里有非 `{{}}` 占位符：{}",
+                en
+            );
+        }
+    }
+
     fn field_values(t: &CliText) -> Vec<(&'static str, &'static str)> {
         // 手写一遍字段清单：宏能省掉它，但那样就得引入一个宏只为这个测试，
         // 而且字段一多宏本身也会变得不好读。漏掉一个字段的代价是**少检查一条**，
@@ -698,6 +758,15 @@ mod tests {
             ("install_command", t.install_command),
             ("unknown_source", t.unknown_source),
             ("http_needs_port", t.http_needs_port),
+            ("approve_needs_token", t.approve_needs_token),
+            ("approve_needs_switch", t.approve_needs_switch),
+            ("http_no_replay", t.http_no_replay),
+            ("tool_v_exec", t.tool_v_exec),
+            ("tool_v_edit", t.tool_v_edit),
+            ("tool_v_read", t.tool_v_read),
+            ("tool_v_search", t.tool_v_search),
+            ("tool_v_net", t.tool_v_net),
+            ("tool_doing", t.tool_doing),
             ("custom_command_only", t.custom_command_only),
             ("diagnose_no_custom", t.diagnose_no_custom),
             ("install_config", t.install_config),
@@ -738,6 +807,8 @@ mod tests {
             ("read_stdin_failed", t.read_stdin_failed),
             ("stdin_not_json", t.stdin_not_json),
             ("hook_failed", t.hook_failed),
+            ("hook_spooled", t.hook_spooled),
+            ("hook_spooled_evicted", t.hook_spooled_evicted),
             ("help", t.help),
         ]
     }

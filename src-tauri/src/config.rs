@@ -381,6 +381,49 @@ pub fn write_port(port: u16) -> io::Result<()> {
     atomic_write(&port_file()?, &port.to_string(), None)
 }
 
+/// 核对并补回「CLI 靠什么找到服务」的那两个文件：`port` 与 `token`。
+///
+/// 它们是**启动时写一次**的，运行期丢了没人补。用户删掉 `~/.signalhub`、或者
+/// 被清理工具扫掉之后，app 还好好活着、还在监听、还在写 `stats.json`，而每一条
+/// hook 都报「SignalHub 没有在运行」，事件全落进 spool 等一个不会来的重启
+/// （issue #35：用户看到的正是「hooks 接好了却毫无反应」）。
+///
+/// 这里做的是**核对**而不是「再写一遍」：内容对就不碰盘。调用点是前端每分钟
+/// 两次的心跳，无条件重写会让这两个文件一天被写几千次，而它们的读者是
+/// 「刚启动、要连上来」的 CLI —— 一次 rename 撞上去就是一个读不到端口的时刻。
+///
+/// token 一定要用**运行中那个值**，不能 `load_or_create_token`：文件被删时它会
+/// 生成一个新的，而服务端手里拿的还是旧的那个，于是 CLI 拿新 token 去问、
+/// 服务端按旧的校验，变成全线 401 —— 比文件缺失更难查。
+///
+/// 返回是否真的补写过，调用方拿它决定要不要留一句日志。
+pub fn ensure_discovery(port: u16, token: &str) -> io::Result<bool> {
+    let dir = data_dir()?;
+    ensure_discovery_in(&dir, port, token)
+}
+
+/// 指定目录的版本，单测用（不碰用户真实的 `~/.signalhub`）。
+pub(crate) fn ensure_discovery_in(dir: &Path, port: u16, token: &str) -> io::Result<bool> {
+    let port_text = port.to_string();
+    let port_path = dir.join("port");
+    let port_ok = fs::read_to_string(&port_path)
+        .map(|raw| raw.trim() == port_text)
+        .unwrap_or(false);
+    if !port_ok {
+        atomic_write(&port_path, &port_text, None)?;
+    }
+
+    let token_path = dir.join("token");
+    let token_ok = fs::read_to_string(&token_path)
+        .map(|raw| raw.trim() == token)
+        .unwrap_or(false);
+    if !token_ok {
+        write_private(&token_path, token)?;
+    }
+
+    Ok(!port_ok || !token_ok)
+}
+
 /// hook 调用日志的路径。
 ///
 /// 存在的原因很实际：出问题时（「灯为什么显示成这样」）需要知道**哪些事件
@@ -3393,12 +3436,67 @@ mod tests {
         fn file(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
+
+        /// 目录本身 —— 要传给「按目录工作」的函数（如 `ensure_discovery_in`）。
+        fn path(&self) -> &Path {
+            &self.0
+        }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// 两个发现文件被删掉之后要能自己补回来（issue #35）。
+    ///
+    /// 用户看到的是「hooks 都接好了、日志里却每条都说 app 没在运行」，而此时
+    /// app 明明在监听、还在写 stats —— 只差这两个文件。
+    #[test]
+    fn ensure_discovery_restores_missing_files() {
+        let dir = TempDir::new();
+        let base = dir.path();
+
+        assert!(
+            ensure_discovery_in(base, 41320, "abc123").unwrap(),
+            "两个都缺，这一次要写"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.file("port")).unwrap().trim(),
+            "41320"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.file("token")).unwrap().trim(),
+            "abc123"
+        );
+
+        // 内容已经对了：心跳每分钟两次，这里再写就是白写盘
+        assert!(
+            !ensure_discovery_in(base, 41320, "abc123").unwrap(),
+            "内容一致时不该再写"
+        );
+    }
+
+    /// 端口换了（上次绑到系统分配的临时端口）、或者 token 被别人改过 ——
+    /// 都要按**运行中那个值**改回来，不能顺着盘上的旧值走。
+    #[test]
+    fn ensure_discovery_rewrites_stale_values() {
+        let dir = TempDir::new();
+        let base = dir.path();
+
+        ensure_discovery_in(base, 41320, "abc123").unwrap();
+        // 模拟：app 重启后绑到了别的端口；token 又被某个工具改成了别的值
+        // （`load_or_create_token` 在读不到时会生成新的，那正是这里要防的错）
+        assert!(ensure_discovery_in(base, 50800, "def456").unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.file("port")).unwrap().trim(),
+            "50800"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.file("token")).unwrap().trim(),
+            "def456"
+        );
     }
 
     #[test]

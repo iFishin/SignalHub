@@ -201,6 +201,8 @@ signalhub install hooks claude-code --dry-run   # 先看看会改什么
 
 装完重启智能体即可生效。各家差异（哪家没有「需要授权」事件、字段名不一样）见 [docs/api.md §4](docs/api.md)。
 
+**还有个 `--http` 模式**（Claude Code 与 CSC）：配置里写的是一条本地 URL，智能体自己 POST 过来，解决「那条命令在 GUI 进程里跑不起来」。代价要说清：它的 schema 没有 `async`，每条事件最多同步阻塞 5 秒；app 没在跑时**直接丢事件，不像命令式那样攒着等补报**。所以**能用命令式就用命令式**，`--http` 留给命令式确实跑不起来的那两家。
+
 **清单里没有的智能体**：大多是 Claude Code 的同构克隆，一条命令登记即可：
 
 ```bash
