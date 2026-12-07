@@ -152,6 +152,20 @@ pub struct CliText {
     /// 两个 `{}`：失败原因、这次丢掉的条数
     pub hook_spooled_evicted: &'static str,
 
+    // ---- ask（从灯上审批的阻塞提问）----
+    /// 打印到 stdout 的那一个词。**给机器读**，所以中英两份必须一样。
+    pub ask_allow: &'static str,
+    /// 服务端没带 message 时的兜底（正常路径不会走到）。
+    pub ask_denied_fallback: &'static str,
+    pub ask_needs_detail: &'static str,
+    pub ask_bad_format: &'static str,
+    /// 两个 `{}`：收到的键、可用的键
+    pub ask_bad_danger: &'static str,
+    pub ask_not_permission: &'static str,
+    pub ask_no_answer: &'static str,
+    /// `install approve` 的标题。两个 `{}`：智能体名、已安装 / 演练后缀
+    pub approve_install_title: &'static str,    pub approve_install_hint: &'static str,
+
     // ---- 牌上的「正在做什么」 ----
     //
     // 由工具事件 payload 里的 `tool_name` / `tool_input` 生成，见 `tool_summary`。
@@ -278,6 +292,16 @@ pub const ZH: CliText = CliText {
     hook_spooled: "失败: {}（已暂存，但**不是全都记得住**：上限 200 条，app 起来后只补报未过期的部分）",
     hook_spooled_evicted: "失败: {}（已暂存，但这次为腾位置丢掉了 {} 条更早的记录）",
 
+    ask_allow: "allow",
+    ask_denied_fallback: "Denied from SignalHub (the desk lamp). Do not retry this call; ask the user what to do instead.",
+    ask_needs_detail: "ask 需要 --detail（要问用户的那件事），或者用 --stdin 从智能体的 hook payload 里取",
+    ask_bad_format: "--format 只支持 claude / json / text，收到 {}",
+    ask_bad_danger: "--danger 不认识 {}；可用: {}",
+    ask_not_permission: "这不是 PermissionRequest（本来就不需要问用户），没有发出请求",
+    ask_no_answer: "没有拿到决定：没人点、超时、「从灯上审批」开关关着，或者 SignalHub 没在运行。看 hooks.log 或接入页那一行。",
+    approve_install_title: "{} 的审批 hook（命令式）{}",
+    approve_install_hint: "  命令式审批不把 token 写进配置：CLI 每次自己去 ~/.signalhub/token 读。装完还要在接入页打开「从灯上审批」。",
+
     tool_v_exec: "执行",
     tool_v_edit: "改",
     tool_v_read: "读",
@@ -307,14 +331,18 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   signalhub status [--json]          查询当前聚合状态
   signalhub watch [选项]             跟随状态变化（终端里盯着，或 CI 里等状态）
   signalhub run [选项] -- <命令>     把一条命令包起来上报（通用适配，见下）
+  signalhub ask [选项]               阻塞地问用户一句：灯上点允许 / 拒绝（见下）
   signalhub clear --session <id>     清除某个会话
   signalhub monitor on|off           全局暂停 / 恢复监控
   signalhub on | off                 monitor 的简写
   signalhub install hooks <智能体>   把 hook 写进智能体的配置文件
                                      加 --http 改用 HTTP 方式（不需要命令，
                                      Claude Code / CSC 支持；应用要在跑）
-                                     加 --approve 装「从灯上审批」（隐含 --http，
-                                     要应用在跑；见 README「从灯上审批」）
+                                     加 --approve 装「从灯上审批」（HTTP 式，
+                                     隐含 --http，要应用在跑）
+  signalhub install approve <智能体> 装「从灯上审批」的命令式版本：hook 调
+                                     signalhub ask，token 不写进配置
+                                     （默认命令式，加 --http 用老的 HTTP 式）
   signalhub uninstall hooks <智能体> 移除本工具写进去的 hook
   signalhub diagnose [智能体]        打印一段排查文本（接不上时先跑它）
   signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体，给出未知名目录的预设草稿
@@ -347,14 +375,27 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   --marker <path>   add-agent：可选，判断装没装你的目录痕迹
   --command <name>  add-agent：可选，PATH 上的命令名
   --replace         add-agent：同 id 已存在且内容不同时覆盖（默认拒绝）
-  --never-fail      任何错误都以退出码 0 结束（hook 模式隐含此行为）
+  --never-fail      任何错误都以退出码 0 结束（hook 模式隐含此行为；ask 除外）
   -h, --help        显示本帮助
   -V, --version     显示版本
 
+ask 的选项:
+  --stdin           从 stdin 读智能体的 hook payload（命令式审批用这个）
+  --tool <name>     这次调用是什么工具（默认 ask）
+  --detail <text>   要问用户的那一行（没有 --stdin 时必填；太长会被截断，
+                    截断过的只能拒绝 —— 看不全的东西不给一键放行）
+  --target <word>   牌上的短词，默认从 detail 里取第一个实词
+  --danger <key>    标一个危险分类：delete / force-push / rewrite / sql /
+                    pipe-shell / disk / privilege / permissions
+  --format <fmt>    claude（Claude Code 的 hook 应答）/ json（中立的
+                    {\"decision\":…}）/ text（默认，打印一行，看退出码）
+
 退出码:
-  0  成功
+  0  成功（ask 在 text 格式下表示「允许」）
   1  参数错误或服务端返回错误
   3  SignalHub 没有在运行
+  10 ask：用户拒绝了（stdout 上是拒绝理由那句话）
+  11 ask：没有拿到决定（没人点 / 超时 / 开关关着）
 
   run 是唯一例外：它把被包命令的退出码原样传出去。包一层不能改被包命令的语义，
   否则 CI 里 `signalhub run -- make test` 会永远是绿的。
@@ -369,6 +410,23 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
 
   被包命令自己的选项写在 -- 之后 —— 那之后的一切都原样交给它，不会被当成
   我们的选项解析。
+
+从灯上审批（signalhub ask）:
+  两种接法，区别是「绕不绕得过去」：
+
+  强闸门 —— 智能体的 hook 能读 stdout 当决定，装上就绕不过去：
+    signalhub install approve claude-code
+    （默认命令式，hook 里是 signalhub ask claude-code --stdin --format claude；
+      加 --http 是老的 HTTP 式，别人的配置里会存 token）
+
+  弱闸门 —— 任何能跑 shell 的都能用，但靠它自觉，**不是闸门**：
+    signalhub ask --tool Bash --detail \"rm -rf build\"
+    退出码 0 = 允许，10 = 拒绝，11 = 没人答。把这句话写进它自己的规矩里，
+    它才会在动手之前来问。脚本 / CI / MCP 工具用同一条。
+    **别给 ask 加 --never-fail**：它会把 10 压成 0，等于把「拒绝」说成「允许」，
+    所以这条命令自己会忽略它。
+
+  开关是「从灯上审批」（接入页），默认关；关着的时候上面两种都拿不到决定。
 
 智能体: {}
   install hooks 会改动它们的配置文件，写之前自动备份，且只动 hooks 这一个键。
@@ -471,6 +529,16 @@ pub const EN: CliText = CliText {
     hook_spooled: "failed: {} (saved, but **not all of it will survive**: the cap is 200 records, and only the unexpired ones get replayed when the app starts)",
     hook_spooled_evicted: "failed: {} (saved, but this one dropped {} older records to make room)",
 
+    ask_allow: "allow",
+    ask_denied_fallback: "Denied from SignalHub (the desk lamp). Do not retry this call; ask the user what to do instead.",
+    ask_needs_detail: "ask needs --detail (what you want to ask the user), or --stdin to read it from an agent's hook payload",
+    ask_bad_format: "--format accepts claude / json / text, got {}",
+    ask_bad_danger: "--danger does not know {}; available: {}",
+    ask_not_permission: "This is not a PermissionRequest (nothing needs asking), so no request was sent",
+    ask_no_answer: "No decision: nobody clicked, it timed out, \"Approve from the lamp\" is off, or SignalHub is not running. Check hooks.log or the row on the Connect page.",
+    approve_install_title: "{} approval hook (command style){}",
+    approve_install_hint: "  Command-style approval keeps the token out of the config: the CLI reads ~/.signalhub/token itself each time. Turn on \"Approve from the lamp\" on the Connect page afterwards.",
+
     tool_v_exec: "Running",
     tool_v_edit: "Editing",
     tool_v_read: "Reading",
@@ -500,6 +568,7 @@ Usage:
   signalhub status [--json]          Query the current aggregate
   signalhub watch [options]          Follow state changes (watch in a terminal, or wait in CI)
   signalhub run [options] -- <cmd>   Wrap a command and report for it (see below)
+  signalhub ask [options]            Block and ask the user: allow / deny on the lamp
   signalhub clear --session <id>     Clear a session
   signalhub monitor on|off           Pause / resume monitoring globally
   signalhub on | off                 Shorthand for monitor
@@ -508,7 +577,11 @@ Usage:
                                      (no command needed; Claude Code and CSC;
                                      the app must be running)
                                      add --approve for approval-from-the-lamp
-                                     (implies --http; see README)
+                                     in HTTP mode (implies --http)
+  signalhub install approve <agent>  Install approval-from-the-lamp in command
+                                     mode: the hook calls signalhub ask, and the
+                                     token stays out of the config
+                                     (command mode by default; --http for the old way)
   signalhub uninstall hooks <agent>  Remove the hooks this tool wrote
   signalhub diagnose [agent]         Print a troubleshooting block (run this first)
   signalhub discover [--json] [--root <dir>]  Read-only scan of installed agents, with preset drafts for unknown dirs
@@ -542,14 +615,28 @@ Options:
   --marker <path>   add-agent: optional directory whose presence means installed
   --command <name>  add-agent: optional executable name on PATH
   --replace         add-agent: overwrite an existing id when contents differ
-  --never-fail      Exit 0 on any error (implied by hook mode)
+  --never-fail      Exit 0 on any error (implied by hook mode; never for ask)
   -h, --help        Show this help
   -V, --version     Show the version
 
+ask options:
+  --stdin           Read an agent's hook payload from stdin (command-mode approval)
+  --tool <name>     What tool this call is (default ask)
+  --detail <text>   The line to show the user (required without --stdin; too long
+                    gets truncated, and a truncated detail can only be denied —
+                    nothing you cannot read in full gets a one-click allow)
+  --target <word>   The short word on the sign; defaults to the first real word
+  --danger <key>    Tag a danger kind: delete / force-push / rewrite / sql /
+                    pipe-shell / disk / privilege / permissions
+  --format <fmt>    claude (Claude Code's hook reply) / json (neutral
+                    {\"decision\":…}) / text (default: one line, read the exit code)
+
 Exit codes:
-  0  success
+  0  success (for ask in text format: allowed)
   1  bad arguments, or the server returned an error
   3  SignalHub is not running
+  10 ask: the user denied it (stdout carries the deny message)
+  11 ask: no decision (nobody clicked / timed out / the switch is off)
 
   run is the one exception: it passes the wrapped command's exit code straight
   through. Wrapping must not change what the command means, or
@@ -567,6 +654,26 @@ Wrapping any command (signalhub run):
 
   The wrapped command's own options go after -- : everything past that is handed
   over untouched rather than parsed as ours.
+
+Approval from the lamp (signalhub ask):
+  Two ways in, and the difference is whether it can be bypassed.
+
+  Hard gate - the agent's hook can read stdout as the decision, so it cannot skip:
+    signalhub install approve claude-code
+    (command mode by default; the hook is signalhub ask claude-code --stdin
+     --format claude. Add --http for the old HTTP mode, which stores a token in
+     someone else's config.)
+
+  Soft gate - anything that can run a shell, but it is self-discipline, NOT a gate:
+    signalhub ask --tool Bash --detail \"rm -rf build\"
+    Exit code 0 = allow, 10 = deny, 11 = no answer. Put that rule into the agent's
+    own instructions and it will ask before acting. Scripts / CI / MCP tools use
+    the same command.
+    **Do not add --never-fail to ask**: it would squash 10 into 0, which reports a
+    deny as an allow - so the command ignores that flag entirely.
+
+  The switch is \"Approve from the lamp\" on the Connect page, off by default; while
+  it is off neither route gets a decision.
 
 Agents: {}
   install hooks edits their config files; it backs each one up first and only
@@ -809,6 +916,15 @@ mod tests {
             ("hook_failed", t.hook_failed),
             ("hook_spooled", t.hook_spooled),
             ("hook_spooled_evicted", t.hook_spooled_evicted),
+            ("ask_allow", t.ask_allow),
+            ("ask_denied_fallback", t.ask_denied_fallback),
+            ("ask_needs_detail", t.ask_needs_detail),
+            ("ask_bad_format", t.ask_bad_format),
+            ("ask_bad_danger", t.ask_bad_danger),
+            ("ask_not_permission", t.ask_not_permission),
+            ("ask_no_answer", t.ask_no_answer),
+            ("approve_install_title", t.approve_install_title),
+            ("approve_install_hint", t.approve_install_hint),
             ("help", t.help),
         ]
     }

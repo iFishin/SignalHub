@@ -898,11 +898,23 @@ export interface Messages {
   agentModeHttp: string;
   /** DeepSeek Harness 的前置条件：官方不内置这套 hook，要用户自己挂桥接插件 */
   deepseekHarnessHint: string;
+  /** 「从灯上审批」那一节的标题 */
+  approveSectionTitle: string;
   /** 从灯上审批：那个开关 */
   approveTools: string;
   approveToolsHint: string;
-  /** 接入页顶部的适用范围说明：开关只在 Claude Code 那一行出现，别家的人得看得到 */
-  approveScopeHint: string;
+  /**
+   * 这一节的范围说明。
+   *
+   * 原来它叫 `approveScopeHint`，说的是「只支持 Claude Code，所以开关只出现在
+   * 那张卡片里」—— 现在开关是**应用级**的（管 Claude 的 hook、`signalhub ask`、
+   * 别家自己写的 wrapper），这段话跟着改成「管谁、不管谁」。
+   */
+  approveSectionHint: string;
+  /** 「让智能体自己接审批」：标题、说明、复制按钮 */
+  approvalPromptTitle: string;
+  approvalPromptHint: string;
+  approvalPromptCopy: string;
   /** 待审批气泡里的按钮 / 说明 */
   approvalAllow: string;
   approvalDeny: string;
@@ -2349,11 +2361,16 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     agentModeHttp: "接入方式 HTTP：不经过本地命令，所以「程序被挪走 / 不在 PATH 上」这类失败不存在（免安装版尤其推荐）。代价：开了「允许局域网访问」时这个端点会关掉。",
     deepseekHarnessHint:
       "DeepSeek Harness 本身不带这类 hook：先装官方桥接插件 dsh-hooks-claude-code，在 profile 的 cordis.patch.yml 里把 configPath 指到 ~/.dsh/hooks.json，再重启 dsh。上面的按钮只负责写这份 hooks.json，不会改你的 YAML。",
-    approveTools: "从灯上审批",
+    approveSectionTitle: "从灯上审批",
+    approveTools: "允许在灯上批准",
     approveToolsHint:
-      "Claude Code 每次要问你批准某个工具调用时，把那个确认框搬到灯上：灯上弹一条气泡，点「允许」或「拒绝」。这是唯一会改变智能体行为的开关 —— 开着的时候它会**等你**（最多 45 秒），没人点就交回终端里的确认框。命令全文只出现在本机这个窗口里，状态上报仍然只有那个短词。",
-    approveScopeHint:
-      "「从灯上审批」目前只支持 Claude Code，而且要用 HTTP 方式接入 —— 所以那个开关只出现在它的卡片里。其他智能体（含 WorkBuddy）需要授权时，灯照样变红、通知照样发，但确认框仍在智能体自己的界面里，请回到那边点允许 / 拒绝。",
+      "开着的时候，智能体要问你批准某个工具调用，确认框就搬到灯上：灯上弹一条气泡，点「允许」或「拒绝」。这是唯一会改变智能体行为的开关 —— 它会**等你**（Claude Code 最多 45 秒），没人点就交回终端里的确认框。命令全文只出现在本机这个窗口里，状态上报仍然只有那个短词。",
+    approveSectionHint:
+      "这一项不挑智能体：Claude Code 由 SignalHub 代装（开关打开时顺手写进它的配置），别家用下面那段提示词自己接 —— 接法各家不同，所以给的是提示词而不是一张「支持清单」。开关是**唯一的总闸**：关着的时候，不管谁问（Claude Code 的 hook、signalhub ask、你自己写的 wrapper）都拿不到决定，只能按各自的保守默认处理。",
+    approvalPromptTitle: "让智能体自己接审批",
+    approvalPromptHint:
+      "审批比上报难：上报只要 POST 得通就成立，审批得先有一条「能停住、而且你的回答能改变它下一步」的通道，而这条通道每家写得都不一样。把这段提示词粘给它，让它先查清自己属于哪一种，再配、再**允许和拒绝各测一次** —— 只测一次的话，「拒绝」那条其实一直没通，你也不会知道。",
+    approvalPromptCopy: "复制审批接入提示词",
     approvalAllow: "允许",
     approvalDeny: "拒绝",
     approvalTooLong: "这条在灯上看不全，只能在终端里批准（或者在这里拒绝）",
@@ -3762,11 +3779,16 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     agentModeHttp: "Mode: HTTP. No local command is involved, so \"the program was moved\" or \"it is not on PATH\" cannot happen (recommended for the portable build). The trade-off: this endpoint is switched off while \"Allow LAN access\" is on.",
     deepseekHarnessHint:
       "DeepSeek Harness has no built-in hooks of this kind: install the official bridge plugin dsh-hooks-claude-code, point configPath in your profile's cordis.patch.yml at ~/.dsh/hooks.json, then restart dsh. The button above only writes that hooks.json — your YAML is left alone.",
-    approveTools: "Approve from the lamp",
+    approveSectionTitle: "Approve from the lamp",
+    approveTools: "Allow approving on the lamp",
     approveToolsHint:
-      "When Claude Code wants to ask you to approve a tool call, the confirmation box moves onto the lamp: a bubble appears, and you click Allow or Deny. This is the only switch that changes how the agent behaves — while it is on, the agent **waits for you** (up to 45 seconds); if nobody answers, the question goes back to the terminal. The full command appears only in this local window; what gets reported is still just the short phrase.",
-    approveScopeHint:
-      "Approve from the lamp currently supports Claude Code only, and only with the HTTP install mode — that is why the switch appears on that card alone. For other agents, including WorkBuddy, a permission request still turns the lamp red and still fires a notification, but the confirmation stays in the agent's own window; go there to allow or deny.",
+      "While this is on, when an agent wants to ask you to approve a tool call the confirmation box moves onto the lamp: a bubble appears, and you click Allow or Deny. This is the only switch that changes how the agent behaves — it **waits for you** (Claude Code: up to 45 seconds); if nobody answers, the question goes back to the terminal. The full command appears only in this local window; what gets reported is still just the short phrase.",
+    approveSectionHint:
+      "This one is not tied to a single agent: SignalHub installs it for Claude Code (the switch writes that hook into its config), and other agents use the prompt below to wire themselves up — the mechanics differ per agent, so what you get is a prompt, not a support list. The switch is the **one gate**: while it is off, nobody gets a decision (Claude Code's hook, signalhub ask, a wrapper of your own) and every caller falls back to its own conservative default.",
+    approvalPromptTitle: "Let the agent wire up approval",
+    approvalPromptHint:
+      "Approval is harder than reporting: reporting only needs a POST that lands, while approval needs a channel that can **block** and where your answer changes what the agent does next — and every agent documents that differently. Paste this prompt to yours and it will first work out which case it is in, then configure it, then **test allow and deny once each**. Testing only one of them means the deny path was never proven, and you would never find out.",
+    approvalPromptCopy: "Copy approval prompt",
     approvalAllow: "Allow",
     approvalDeny: "Deny",
     approvalTooLong: "Too long to show here — approve it in the terminal (or deny it here)",

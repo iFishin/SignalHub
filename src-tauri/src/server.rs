@@ -562,81 +562,214 @@ fn new_approval_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// 审批端点：Claude Code 的 `PermissionRequest` hook 打到这里，**这一条会等到有人点**。
+/// 一次「要不要让你点」的请求，已经从中立 / Claude 两种请求体里摊平。
 ///
-/// 和上报端点（`/v1/hooks/{agent}`）分开是刻意的，而且是安全要求：
+/// **摊平是这一层唯一的职责**：下面的登记表、灯、历史只认这几个字段 —— 它不认识
+/// `tool_input`，也不认识哪一家的名字。
+struct Ask {
+    agent: String,
+    session: String,
+    tool: String,
+    target: String,
+    detail: String,
+    truncated: bool,
+    danger: Option<&'static str>,
+    /// 回答按哪种形状写出去。
+    dialect: Dialect,
+    /// 日志里那格事件名：Claude 是 `PermissionRequest`，中立协议是 `ask`。
+    event: &'static str,
+}
+
+/// 回答的形状。`Claude` 是**唯一有文档可循**的方言；`Neutral` 什么方言都不说，
+/// 由调用方（`signalhub ask --format` 或它自己写的 wrapper）去翻。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    Claude,
+    Neutral,
+}
+
+/// 把请求体摊平。判据是**有没有 `hook_event_name`** —— 那是 Claude 生态的 hook
+/// payload 才有的键，而中立协议刻意不带它。
 ///
-/// - **要 token。** 上报端点不能要（那条配置写在用户的 Claude Code 配置里，而那个
-///   文件不该放秘密）；这一条替用户做决定，所以必须有凭证 —— 没有 token 的本地进程
-///   不该能替用户点「允许」。token 由 `hooks::install_approve` 写进配置。
-/// - **默认关。** 关着的时候照常回 200 但**什么都不说**（`{}`），Claude Code 走自己
-///   的询问流程：装了 hook 也不改变任何行为。
-/// - **只认「它本来就要问你」的那一刻**（`PermissionRequest`）。`PreToolUse` 会拦下
-///   本来不需要批准的事，那是替用户做决定，不是把确认框搬个地方。
-/// - **出任何问题都不报错给智能体**：回 `{}`。报错只会在对方界面上留一行属于我们的
-///   故障，而它自己那个询问框本来就是对的答案。
+/// - `Ok(Some(_))`：这一条要问用户。
+/// - `Ok(None)`：请求合法，但不是「它本来就要问你」的那一刻（`PreToolUse` 之类）——
+///   回「没有决定」，让对方照自己的流程走。
+/// - `Err(_)`：请求本身不成立（中立协议缺 `detail`、body 不是对象）→ 400。
+///   **这一条只对中立协议做**：Claude 那边的失败一律回 `{}`（报错只会在对方界面上
+///   留一行属于我们的故障），而中立协议的调用方是我们自己的 CLI，它需要知道原因。
+fn parse_ask(agent: &str, payload: &Value) -> Result<Option<Ask>, String> {
+    if payload.get("hook_event_name").is_some() {
+        if payload["hook_event_name"].as_str() != Some("PermissionRequest") {
+            return Ok(None);
+        }
+        let tool = payload["tool_name"].as_str().unwrap_or("").trim().to_string();
+        let input = &payload["tool_input"];
+        let cwd = crate::hookmap::cwd_of(payload);
+        let (detail, truncated) = crate::hookmap::approval_detail(&tool, input, cwd.as_deref());
+        let target = crate::hookmap::tool_target(input)
+            .unwrap_or_else(|| crate::hookmap::clip(&tool, crate::hookmap::TOOL_NAME_MAX));
+        return Ok(Some(Ask {
+            agent: agent.to_string(),
+            session: crate::hookmap::session_id(payload).unwrap_or_else(|| agent.to_string()),
+            tool: crate::hookmap::clip(&tool, crate::hookmap::TOOL_NAME_MAX),
+            target,
+            detail,
+            truncated,
+            // 危险分类只用来**强调**（红横幅 + 按住确认），不改变能不能放行 ——
+            // 那是 `truncated` 的事。两者分开，误报的代价才只是「多按一下」。
+            danger: crate::hookmap::danger(&tool, input),
+            dialect: Dialect::Claude,
+            event: "PermissionRequest",
+        }));
+    }
+
+    let Some(object) = payload.as_object() else {
+        return Err("请求体必须是 JSON 对象".to_string());
+    };
+    let detail = object
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "中立请求体里 detail 必须是非空字符串".to_string())?;
+    let tool = object
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| crate::hookmap::clip(text, crate::hookmap::TOOL_NAME_MAX))
+        .unwrap_or_else(|| "ask".to_string());
+    let target = object
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| crate::hookmap::clip(text, crate::hookmap::TARGET_MAX))
+        .or_else(|| crate::hookmap::first_word(detail.lines().next().unwrap_or("")))
+        .unwrap_or_else(|| tool.clone());
+    // 和 `approval_detail` 同一把尺子：**看不全就不给放行**。调用方自己说截断过的
+    // （`truncated: true`）也算 —— 它比我们更清楚原文有多长。
+    let clipped = crate::hookmap::clip(detail, crate::hookmap::DETAIL_MAX);
+    let truncated =
+        object.get("truncated").and_then(Value::as_bool).unwrap_or(false) || clipped != detail;
+    Ok(Some(Ask {
+        agent: agent.to_string(),
+        session: object
+            .get("session")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("ask-{agent}")),
+        tool,
+        target,
+        detail: clipped,
+        truncated,
+        danger: object
+            .get("danger")
+            .and_then(Value::as_str)
+            .and_then(crate::hookmap::danger_key),
+        dialect: Dialect::Neutral,
+        event: "ask",
+    }))
+}
+
+/// 审批端点：**这一条会等到有人点**。
+///
+/// 两种请求体，一个登记表、一条历史、一个开关：
+///
+/// - **Claude 生态的 hook payload**（带 `hook_event_name`）：`PermissionRequest`
+///   那一刻，回 Claude Code 的 `hookSpecificOutput`。装上就绕不过去，是**强闸门**。
+/// - **中立协议**（`{session, tool, detail, …}`）：`signalhub ask`、脚本、CI、
+///   别家自己写的翻译层都走它。回 `{decision}` / `{}`，方言由调用方去翻。
+///
+/// 不再按 agent 名字放行或拦截：**认的是请求体的形状，不是发送方的名字**。别家能不能
+/// 真的把决定用上，取决于它自己的 hook 怎么处理返回值 —— 那件事只有它自己验得了，
+/// 所以文档与「接入提示词」都要求先验证再宣布成功（见 `docs/api.md` §4.17）。
+///
+/// 三条底线照旧：
+///
+/// - **要 token。** 上报端点不能要（那条配置写在会被 commit 的 `settings.json` 里）；
+///   这一条替用户做决定，所以必须有凭证。
+/// - **默认关**（`approve_tools`）。关着时回 `{}`，谁也不会替用户做决定。
+///   一个开关管所有入口 —— Claude 的 hook、`signalhub ask`、脚本，一个样。
+/// - **出问题不报错给对方**：回 `{}`。唯一的例外是中立协议的参数错误 → 400，
+///   因为那边的调用方是工具链，它需要知道「我写错了」。
 async fn approve_request(
     State(ctx): State<Ctx>,
     Path(agent): Path<String>,
     body: axum::body::Bytes,
-) -> Json<Value> {
+) -> Response {
     let payload = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-    let event = payload["hook_event_name"].as_str().unwrap_or("?").to_string();
-    let session = crate::hookmap::session_id(&payload).unwrap_or_else(|| agent.clone());
+    let event = crate::hookmap::event_name(&payload).unwrap_or("ask");
+    let session = crate::hookmap::session_id(&payload)
+        .or_else(|| payload["session"].as_str().map(str::to_string))
+        .unwrap_or_else(|| agent.clone());
 
     // 局域网访问打开时和上报端点一样整条关掉：这一条**替用户做决定**，比只写状态
     // 严重得多。要 token 是第二道防线（见 `router` 里那一层）。
     if *ctx.bind.lock().expect("bind poisoned") {
-        log_http_hook(&agent, &event, &session, "approve: 局域网访问开着，端点关着");
-        return Json(crate::approvals::response(None));
+        log_http_hook(&agent, event, &session, "approve: 局域网访问开着，端点关着");
+        return Json(crate::approvals::response(None)).into_response();
     }
 
-    let enabled = ctx.settings.lock_or_recover().approve_tools;
-    if !enabled || agent != "claude-code" || event != "PermissionRequest" {
-        let why = if !enabled {
-            "approve: off"
-        } else {
-            "approve: 不是 PermissionRequest，不管"
-        };
-        log_http_hook(&agent, &event, &session, why);
-        return Json(crate::approvals::response(None));
+    if !ctx.settings.lock_or_recover().approve_tools {
+        // **一个开关管所有入口。** 分开管的话，关掉开关也挡不住脚本往灯上弹气泡，
+        // 而这个开关存在的全部意义就是「不让任何东西替用户做决定」。
+        log_http_hook(&agent, event, &session, "approve: off");
+        return Json(crate::approvals::response(None)).into_response();
     }
 
-    let tool = payload["tool_name"].as_str().unwrap_or("").trim().to_string();
-    let input = &payload["tool_input"];
-    // 只算一次：详情那一行要它（`Bash` 的工作目录），上报也要它。
-    let cwd = crate::hookmap::cwd_of(&payload);
-    let (detail, truncated) = crate::hookmap::approval_detail(&tool, input, cwd.as_deref());
-    let target = crate::hookmap::tool_target(input)
-        .unwrap_or_else(|| crate::hookmap::clip(&tool, crate::hookmap::TOOL_NAME_MAX));
-    // 危险分类只用来**强调**（红横幅 + 按住确认），不改变能不能放行 —— 那是
-    // `truncated` 的事。两者分开，误报的代价才只是「多按一下」。
-    let danger = crate::hookmap::danger(&tool, input);
+    let ask = match parse_ask(&agent, &payload) {
+        Ok(Some(ask)) => ask,
+        Ok(None) => {
+            log_http_hook(&agent, event, &session, "approve: 不是 PermissionRequest，不管");
+            return Json(crate::approvals::response(None)).into_response();
+        }
+        Err(err) => {
+            log_http_hook(
+                &agent,
+                event,
+                &session,
+                &format!("approve: 请求体不成立（{err}）"),
+            );
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+        }
+    };
+
     let id = new_approval_id();
     let pending = crate::approvals::Pending::new(
         id.clone(),
-        session.clone(),
-        agent.clone(),
-        tool,
-        target,
-        detail,
-        truncated,
-        danger,
+        ask.session.clone(),
+        ask.agent.clone(),
+        ask.tool.clone(),
+        ask.target.clone(),
+        ask.detail.clone(),
+        ask.truncated,
+        ask.danger,
     );
 
     // 灯上先变黄 —— 走的是和上报完全相同的那条路（凭证、兜底分组、推送都跟着来）。
-    // 这条上报**只带那个短词**（`hook_message`），命令全文只进本地界面。
+    // 这条上报**只带短词**，`detail` 只进本地界面。
+    let message = match ask.dialect {
+        // Claude：原来的「工具动词 + 短词」（`执行 npm`）
+        Dialect::Claude => hook_message(&ctx, &payload),
+        // 中立：只有短词。认得出动词就按动词说，认不出就不带 ——
+        // **绝不把 detail 塞进状态**，那是「只发状态」那条红线。
+        Dialect::Neutral => crate::hookmap::tool_verb(&ask.tool)
+            .map(|verb| crate::lang::tool_doing(ctx.lang.get(), verb, &ask.target)),
+    };
     ingest(
         &ctx,
         Report {
             state: Signal::Permission,
-            session: Some(session.clone()),
+            session: Some(ask.session.clone()),
             group: None,
-            agent: Some(agent.clone()),
+            agent: Some(ask.agent.clone()),
             source: Some("agent".to_string()),
-            cwd,
+            cwd: crate::hookmap::cwd_of(&payload),
             name: None,
-            message: hook_message(&ctx, &payload),
+            message,
             ttl_ms: None,
             pid: None,
             machine: None,
@@ -645,7 +778,7 @@ async fn approve_request(
     );
 
     let rx = ctx.approvals.open(pending);
-    log_http_hook(&agent, &event, &session, "approve: 等你点");
+    log_http_hook(&ask.agent, ask.event, &ask.session, "approve: 等你点");
     let decision = crate::approvals::wait(rx).await;
     if decision.is_none() {
         // 没人点，这一条到此为止。**按 id 收**：同一个会话可能刚又来了一条（新的
@@ -654,16 +787,16 @@ async fn approve_request(
         ctx.approvals.expire(&id);
     }
 
-    // 点完之后把牌子从「等你」改回「在干活」：无论允许还是拒绝，智能体都已经往下走了。
+    // 点完之后把牌子从「等你」改回「在干活」：无论允许还是拒绝，对方都已经往下走了。
     // 后面的事件（PostToolUse 之类）会把它修正成更准确的状态。
     if decision.is_some() {
         ingest(
             &ctx,
             Report {
                 state: Signal::Working,
-                session: Some(session.clone()),
+                session: Some(ask.session.clone()),
                 group: None,
-                agent: Some(agent.clone()),
+                agent: Some(ask.agent.clone()),
                 source: Some("agent".to_string()),
                 cwd: None,
                 name: None,
@@ -678,10 +811,14 @@ async fn approve_request(
     let outcome = match decision {
         Some(crate::approvals::Decision::Allow) => "approve: 允许",
         Some(crate::approvals::Decision::Deny(_)) => "approve: 拒绝",
-        None => "approve: 没人点，交回 Claude Code 自己问",
+        None => "approve: 没人点，交回对方的询问流程",
     };
-    log_http_hook(&agent, &event, &session, outcome);
-    Json(crate::approvals::response(decision.as_ref()))
+    log_http_hook(&ask.agent, ask.event, &ask.session, outcome);
+    match ask.dialect {
+        Dialect::Claude => Json(crate::approvals::response(decision.as_ref())),
+        Dialect::Neutral => Json(crate::approvals::neutral_response(decision.as_ref())),
+    }
+    .into_response()
 }
 
 /// 现在有几条在等。灯上那个气泡读它（IPC 走同一个函数）。
@@ -2240,6 +2377,151 @@ mod tests {
         assert!(body.contains("\"ok\":true"), "{body}");
         let (_, body) = waiting.await.unwrap();
         assert!(body.contains("\"behavior\":\"deny\""), "{body}");
+    }
+
+    /// 中立协议：**任何 agent 名字都行**，回的是中立形状而不是 Claude 的
+    /// `hookSpecificOutput`。这条链是「通用」的全部落点 —— 应用这一层从此不认识
+    /// 任何一家的字段名，方言由调用方（CLI / 别家自己的 wrapper）去翻。
+    #[tokio::test]
+    async fn the_neutral_protocol_answers_in_its_own_shape_for_any_agent() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        let port = server.port;
+        let token = server.token.clone();
+        let body = json!({
+            "session": "ci-1",
+            "tool": "Bash",
+            "detail": "rm -rf build",
+            "target": "rm",
+        })
+        .to_string();
+
+        let waiting = tokio::spawn(async move {
+            call_at(port, "POST", "/v1/approve/ci-script", Some(&token), Some(&body)).await
+        });
+
+        let id = wait_for_approval(&server).await;
+        // 灯上先变黄，而且**只有短词**：detail 不进状态
+        let (_, state) = call(&server, "GET", "/v1/state", Some(&server.token), false, None).await;
+        assert!(state.contains("\"permission\""), "{state}");
+        assert!(!state.contains("rm -rf build"), "命令全文不该进状态：{state}");
+
+        let (status, body) = call(
+            &server,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&server.token),
+            false,
+            Some("{\"decision\":\"allow\"}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(body.contains("\"ok\":true"), "{body}");
+
+        let (status, body) = waiting.await.unwrap();
+        assert_eq!(status, 200);
+        // 中立形状：一个扁平的 decision，没有 hookSpecificOutput
+        assert!(body.contains("\"decision\":\"allow\""), "{body}");
+        assert!(
+            !body.contains("hookSpecificOutput"),
+            "中立协议不该假装成 Claude 的方言：{body}"
+        );
+        assert!(server.approvals.list().is_empty());
+    }
+
+    /// 中立协议**必须**带一句能看的 `detail`：没有它，灯上那条气泡就是一片空白，
+    /// 而用户要在那上面点「允许」。这一条回 400（不是 `{}`）—— 调用方是我们自己的
+    /// 工具链，它需要知道「我写错了」，而不是等到超时才发现没人答。
+    #[tokio::test]
+    async fn the_neutral_protocol_rejects_a_body_with_nothing_to_show() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        for body in [
+            json!({ "session": "ci-1", "tool": "Bash" }).to_string(),
+            json!({ "session": "ci-1", "detail": "   " }).to_string(),
+            "不是 JSON".to_string(),
+        ] {
+            let (status, text) = call(
+                &server,
+                "POST",
+                "/v1/approve/ci-script",
+                Some(&server.token),
+                false,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(status, 400, "body={body} → {text}");
+            assert!(text.contains("\"error\""), "{text}");
+        }
+        assert!(server.approvals.list().is_empty());
+    }
+
+    /// 中立协议同样守住「看不全就不给放行」：截断可以是调用方说的（它更清楚原文
+    /// 多长），也可以是我们这边超了 `DETAIL_MAX` 截的 —— 两种都算。
+    #[tokio::test]
+    async fn a_truncated_neutral_detail_cannot_be_allowed() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        let port = server.port;
+        let token = server.token.clone();
+        let body = json!({
+            "session": "ci-1",
+            "detail": "deploy production",
+            "truncated": true,
+        })
+        .to_string();
+        let waiting = tokio::spawn(async move {
+            call_at(port, "POST", "/v1/approve/ci-script", Some(&token), Some(&body)).await
+        });
+
+        let id = wait_for_approval(&server).await;
+        let (_, list) = call(&server, "GET", "/v1/approvals", Some(&server.token), false, None).await;
+        assert!(list.contains("\"allowable\":false"), "{list}");
+
+        let (_, body) = call(
+            &server,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&server.token),
+            false,
+            Some("{\"decision\":\"allow\"}"),
+        )
+        .await;
+        assert!(body.contains("\"ok\":false"), "{body}");
+
+        let (_, body) = call(
+            &server,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&server.token),
+            false,
+            Some("{\"decision\":\"deny\",\"reason\":\"unsafe\"}"),
+        )
+        .await;
+        assert!(body.contains("\"ok\":true"), "{body}");
+        let (_, body) = waiting.await.unwrap();
+        assert!(body.contains("\"decision\":\"deny\""), "{body}");
+        assert!(body.contains("unsafe"), "拒绝理由要带到中立应答里：{body}");
+    }
+
+    /// **一个开关管所有入口。** 关着的时候，Claude 的 hook 和 `signalhub ask`
+    /// 得到的是同一个答案：`{}`（没有决定），而且什么也不登记。
+    #[tokio::test]
+    async fn the_approval_switch_gates_the_neutral_route_too() {
+        let server = start().await;
+        let body = json!({ "session": "ci-1", "detail": "rm -rf build" }).to_string();
+        let (status, text) = call(
+            &server,
+            "POST",
+            "/v1/approve/ci-script",
+            Some(&server.token),
+            false,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(text.trim(), "{}", "关着的时候不能替用户做决定");
+        assert!(server.approvals.list().is_empty());
     }
 
     /// 局域网访问打开时和上报端点一样整条关掉：这一条**替用户做决定**，

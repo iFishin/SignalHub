@@ -517,6 +517,26 @@ pub fn danger(tool: &str, input: &Value) -> Option<&'static str> {
     classify_command(&command)
 }
 
+/// 危险分类的键是不是我们认识的那八个。
+///
+/// 给中立审批协议用（`signalhub ask --danger delete`）：调用方给的是**键**，不是命令，
+/// 所以没法像 [`danger`] 那样从命令文本里分类。认不出来一律 `None` —— 宁可少画一条
+/// 红横幅，也不要让一个拼错的键变成一个界面不认识的值（前端会去查文案，查不到就
+/// 什么都不显示，而那条记录永远留在历史里）。
+pub fn danger_key(raw: &str) -> Option<&'static str> {
+    const KEYS: [&str; 8] = [
+        "disk",
+        "delete",
+        "force-push",
+        "rewrite",
+        "sql",
+        "pipe-shell",
+        "privilege",
+        "permissions",
+    ];
+    KEYS.iter().copied().find(|key| *key == raw)
+}
+
 /// 命令分类。**按后果从重到轻排**：一条命令同时命中两条时，报更重的那个
 /// （`sudo rm -rf /` 是「删数据」，不是「提权」）。
 fn classify_command(command: &str) -> Option<&'static str> {

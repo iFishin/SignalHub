@@ -63,7 +63,13 @@ function under(dir: string, name: string): string {
   return dir.includes("\\") ? `${dir}\\${name}` : `${dir}/${name}`;
 }
 
-function factPaths(ctx: OnboardingContext) {
+/**
+ * 事实的那一半：数据目录、配置文件、端口、日志。
+ *
+ * **导出给审批提示词用**：两份提示词要说的是同一台机器上的同一批文件，
+ * 各写一遍就会在「Windows 反斜杠」「拿不到 IPC 时怎么回退」这些地方分叉。
+ */
+export function factPaths(ctx: OnboardingContext) {
   const rawDir = ctx.dataDir || FALLBACK_DIR;
   // 真实路径已经自带平台信息；只有回退到 `~/.signalhub` 时才补那句 Windows 说明。
   const dir = ctx.dataDir ? rawDir : `${rawDir} (Windows: %USERPROFILE%\\.signalhub)`;
@@ -90,7 +96,7 @@ function factPaths(ctx: OnboardingContext) {
  * 绝对路径一律加引号：Windows 上解压到「新建文件夹 (2)」这种带空格的名字是常态，
  * 不加引号会被 shell 拆成两个参数 —— 那正是「接入提示词照着做却跑不起来」。
  */
-function cliFacts(cli: string | null) {
+export function cliFacts(cli: string | null) {
   const raw = cli?.trim() ?? "";
   const portable = raw.length > 0 && /[\\/]/.test(raw);
   return {

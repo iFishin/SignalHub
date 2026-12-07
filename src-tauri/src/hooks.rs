@@ -1517,7 +1517,7 @@ pub fn install_approve(
     }
     let url = hook_url(agent, port);
     let approve = HookSpec::Approve {
-        url: approve_url(port),
+        url: approve_url(port, agent),
         token: token.to_string(),
     };
     let path = config_path(agent)?;
@@ -1540,6 +1540,90 @@ pub fn install_approve(
     }
 
     install_at(agent, &HookSpec::Http { url }, Some(&approve), &path, dry_run)
+}
+
+/// 命令式「从灯上审批」：把 `signalhub ask … --format claude` 装进
+/// `PermissionRequest`，**token 不写进别人的配置**。
+///
+/// 只给 Claude Code 装。别家不是「漏了白名单」，而是**没有一家写清了 hook 的返回值
+/// 怎么被处理**：装一条看起来能用、点了没反应的 hook，比不装更难查。别家走
+/// 「接入」页的「复制审批接入提示词」，由它自己验证自己的机制 —— 那是唯一诚实的路。
+///
+/// `http_port` 是**当前上报用的那条路**：用户原来用 HTTP 式上报，就别在开审批时
+/// 偷偷把它换回命令式 —— 那会连带改掉他所有的上报 hook，而界面上只说了「打开审批」。
+/// `Some(port)` = 上报继续走 HTTP，`None` = 命令式。
+pub fn install_approve_command(
+    agent: Agent,
+    http_port: Option<u16>,
+    dry_run: bool,
+) -> Result<Report, String> {
+    if agent != Agent::ClaudeCode {
+        return Err(
+            "命令式审批目前只给 Claude Code 装它自己的形状（PermissionRequest + \
+             hookSpecificOutput）。别家：要么用 `signalhub ask --detail \"…\"` 让它动手前\
+             问一声（弱闸门，靠它自觉），要么在 SignalHub「接入」页复制「审批接入提示词」\
+             自己写一层翻译 —— 别家的文档没写 hook 能回什么，硬装一个看起来能用、\
+             实际点了没反应的东西，比不装更难查。"
+                .to_string(),
+        );
+    }
+    let path = config_path(agent)?;
+    let report = match http_port {
+        Some(port) => HookSpec::Http {
+            url: hook_url(agent, port),
+        },
+        None => HookSpec::Command(resolve_hook_command(agent)),
+    };
+    let approve = HookSpec::ApproveCommand(approve_command(agent));
+    install_at(agent, &report, Some(&approve), &path, dry_run)
+}
+
+/// 关掉审批：把 `PermissionRequest` 那条摘掉，**上报照旧**（不改用户选的传输方式）。
+///
+/// 不能直接复用 `install_approve_command` 的反面：那会重新写一遍上报 hook，而
+/// 「关审批」不该动上报 —— 用户会看到「我只是关了个审批，怎么接入方式也变了」。
+pub fn uninstall_approval(agent: Agent, dry_run: bool) -> Result<Report, String> {
+    let path = config_path(agent)?;
+    let report = match installed_http(agent) {
+        Some(true) => {
+            let port = crate::config::read_port().map_err(|err| {
+                format!("读不到上报服务的端口（应用还没跑起来？）: {err}")
+            })?;
+            HookSpec::Http {
+                url: hook_url(agent, port),
+            }
+        }
+        _ => HookSpec::Command(resolve_hook_command(agent)),
+    };
+    install_at(agent, &report, None, &path, dry_run)
+}
+
+/// 「接入」这一步**要不要顺带保留审批那条**。
+///
+/// 为什么需要它：`install` / `install_http` 会把 `PermissionRequest` 写成普通上报
+/// —— 也就是**悄悄摘掉**之前装的那条审批。而「从灯上审批」是**应用级的开关**，
+/// 用户拨它的时候未必刚接入过：先开开关、后接入，或者接入中途点「改用 HTTP」，
+/// 都会走到这里。摘掉之后界面显示「已接入」、开关也开着，气泡却永远不会出现 ——
+/// 又一种静默失效，而且比「没接入」更难分辨。
+///
+/// 判据读**磁盘上的设置**（[`crate::config::load_settings`]），不是某个内存快照：
+/// 应用落盘在改内存之前（见 `lib.rs` 的 `persist_settings`），而 CLI 那边根本没有
+/// 内存快照 —— 两个入口共用这一份，答案才不会分叉。
+///
+/// 只对 Claude Code 成立：那是唯一一家我们写得了审批的。别家的接法是一段提示词
+/// （见 `docs/api.md` §4.17），写不进它们的配置。
+pub fn install_keeping_approval(
+    agent: Agent,
+    http_port: Option<u16>,
+    dry_run: bool,
+) -> Result<Report, String> {
+    if agent == Agent::ClaudeCode && crate::config::load_settings().approve_tools {
+        return install_approve_command(agent, http_port, dry_run);
+    }
+    match http_port {
+        Some(port) => install_http(agent, port, dry_run),
+        None => install(agent, dry_run),
+    }
 }
 
 /// 用户自己的 HTTP hook 白名单里允不允许这个 URL。
@@ -1609,8 +1693,27 @@ fn hook_url(agent: Agent, port: u16) -> String {
 }
 
 /// 审批端点的地址（C3）。
-fn approve_url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/v1/approve/claude-code")
+fn approve_url(port: u16, agent: Agent) -> String {
+    format!(
+        "http://127.0.0.1:{port}/v1/approve/{}",
+        agent_name_for_cli(agent)
+    )
+}
+
+/// 命令式审批写进配置的那条命令：`… ask --agent <id> --stdin --format claude`。
+///
+/// **为什么用 `--stdin`**：hook 的 payload 就是 stdin，省掉在 shell 里拼参数 ——
+/// 命令全文里可能有引号、`$`、换行，拼进命令行就得替对方正确转义，而那是
+/// 「看起来能跑、实际传错」的经典入口。`hookmap::approval_detail` 已经认得这些。
+///
+/// `--format claude` 是唯一有文档的形状。别家想用，走「接入」页的审批提示词
+/// 自己写一层翻译 —— 这里不假装懂它们。
+fn approve_command(agent: Agent) -> String {
+    format!(
+        "{} ask --agent {} --stdin --format claude",
+        quote_program(&cli_program()),
+        agent_name_for_cli(agent)
+    )
 }
 
 /// 写进配置里的超时。**必须比 `approvals::WAIT`（45 秒）长**：反过来的话对方会先
@@ -1747,9 +1850,12 @@ impl Preset {
 
 /// 装一个预设。自定义的只支持**命令式**：HTTP 式与「从灯上审批」都建立在
 /// 「这一家的文档写清了它能回什么」之上，而自定义的那一家没人验证过。
+///
+/// 内置走 [`install_keeping_approval`]（命令式）—— 接入时如果「从灯上审批」
+/// 开着，`PermissionRequest` 那条要一起写上，否则这条接入会把审批悄悄摘掉。
 pub fn install_preset(preset: &Preset, dry_run: bool) -> Result<Report, String> {
     match preset {
-        Preset::Builtin(agent) => install(*agent, dry_run),
+        Preset::Builtin(agent) => install_keeping_approval(*agent, None, dry_run),
         Preset::Custom(custom) => {
             let path = custom.config_path()?;
             // 不带进程号前缀：`$PPID` 只实测过 Claude Code 那一家（见
@@ -2238,15 +2344,20 @@ fn is_our_http_handler(handler: &Value) -> bool {
 
 /// 判断一条命令是不是我们自己写进去的。
 ///
-/// 只认「第一个词是 signalhub 二进制」且「参数里有 hook」。这样既不会误删
+/// 只认「第一个词是 signalhub 二进制」且「参数里有 hook 或 ask」。这样既不会误删
 /// 用户自己的 hook，也能在二进制路径变化后（重装、挪目录）照样认得出来
 /// —— 所以不能拿完整命令串做相等比较。
+///
+/// **`ask` 也要认**：命令式审批装的是 `signalhub ask --agent …`，漏掉它的后果是
+/// 「卸载之后那条审批 hook 还留在配置里」，而它会在每次请求权限时卡 60 秒。
 fn is_our_hook_command(command: &str) -> bool {
     let Some(program) = first_token(command) else {
         return false;
     };
     binary_name(program) == "signalhub"
-        && command.split_whitespace().any(|token| token == "hook")
+        && command
+            .split_whitespace()
+            .any(|token| token == "hook" || token == "ask")
 }
 
 /// 取出可执行文件名，两种路径分隔符都认。
@@ -2323,6 +2434,12 @@ pub enum HookSpec {
     /// 带 `Authorization`（这一条替用户做决定）、`timeout: 60`（要够人从屏幕上
     /// 挪到灯上点一下）、`onFailure: "continue"`（端点不在时回到终端里那个确认框）。
     Approve { url: String, token: String },
+    /// 命令式审批：hook 跑 `signalhub ask … --format claude`，stdout 就是决定。
+    ///
+    /// 和 `Approve` 的差别是**凭据不写进别人的配置**：CLI 每次自己去
+    /// `~/.signalhub/token` 读（见 `install_approve_command`）。代价是 CLI 必须在
+    /// 一条能跑到的路径上 —— 装的时候写绝对路径，和命令式接入一样。
+    ApproveCommand(String),
 }
 
 impl HookSpec {
@@ -2332,6 +2449,7 @@ impl HookSpec {
             HookSpec::Command(command) => command.clone(),
             HookSpec::Http { url } => url.clone(),
             HookSpec::Approve { url, .. } => url.clone(),
+            HookSpec::ApproveCommand(command) => command.clone(),
         }
     }
 
@@ -2347,6 +2465,11 @@ impl HookSpec {
             // 按 URL 判断就够：两条端点不一样，所以「已经装的是哪一种」分得开
             HookSpec::Approve { url, .. } => {
                 slot.get("url").and_then(Value::as_str) == Some(url.as_str())
+            }
+            // 命令式审批按**命令串**比：和 `Command` 一样，路径变了就该更新
+            // （重装 / 挪目录之后旧路径已经跑不起来，而那条 hook 会静默失效）。
+            HookSpec::ApproveCommand(command) => {
+                slot.get("command").and_then(Value::as_str) == Some(command.as_str())
             }
         }
     }
@@ -2414,6 +2537,19 @@ impl HookSpec {
                     "timeout": APPROVE_TIMEOUT_SECS,
                     "onFailure": "continue",
                     "headers": { "Authorization": format!("Bearer {token}") },
+                })
+            }
+            HookSpec::ApproveCommand(command) => {
+                // 命令式：**没有 `async`**（异步 hook 不会等，等于永远拿不到决定），
+                // 也没有 `onFailure` —— 那是 HTTP hook 的字段，命令 hook 的 schema
+                // 里没有它（写进去只会让整条 handler 被对方校验掉）。
+                //
+                // 失败时的降级由 CLI 自己保证：`ask --format claude` 在任何失败路径上
+                // 都打印 `{}` 并退出 0 —— 「没有决定」正是对方的回退信号。
+                json!({
+                    "type": "command",
+                    "command": command,
+                    "timeout": APPROVE_TIMEOUT_SECS,
                 })
             }
         }
@@ -3856,7 +3992,7 @@ mod tests {
     #[test]
     fn the_approval_handler_carries_the_token_and_a_longer_timeout() {
         let spec = HookSpec::Approve {
-            url: approve_url(41320),
+            url: approve_url(41320, Agent::ClaudeCode),
             token: "tok-123".to_string(),
         };
         let body = spec.body(Agent::ClaudeCode);
@@ -3869,6 +4005,98 @@ mod tests {
         assert_eq!(body["headers"]["Authorization"], "Bearer tok-123");
     }
 
+    /// 命令式审批的形状：**没有 `async`**（异步 hook 不会等，等于永远拿不到决定）、
+    /// **没有 `headers`**（token 不进别人的配置，CLI 自己读）、超时和 HTTP 式一样。
+    #[test]
+    fn the_command_style_approval_never_asyncs_and_never_carries_a_token() {
+        let spec = HookSpec::ApproveCommand(
+            "signalhub ask --agent claude-code --stdin --format claude".to_string(),
+        );
+        let body = spec.body(Agent::ClaudeCode);
+        assert_eq!(body["type"], "command");
+        assert_eq!(body["timeout"], APPROVE_TIMEOUT_SECS);
+        assert!(
+            body.get("async").is_none(),
+            "异步 hook 不会等，审批永远拿不到决定: {body}"
+        );
+        assert!(body.get("headers").is_none(), "命令式不该带凭据: {body}");
+        assert!(body.get("onFailure").is_none(), "命令 hook 的 schema 里没有它: {body}");
+    }
+
+    /// 装进配置 → 只看 `PermissionRequest` 那一条 → 卸载能把 `ask` 那条也认出来。
+    ///
+    /// 第三段是这次最容易漏的：`is_our_hook_command` 原来只认 `hook` 这个子命令，
+    /// 于是 `ask` 那条卸载不掉 —— 它会在每次请求权限时把智能体卡 60 秒。
+    #[test]
+    fn the_command_style_approval_installs_and_uninstalls_cleanly() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let approve = HookSpec::ApproveCommand(approve_command(Agent::ClaudeCode));
+        install_at(
+            Agent::ClaudeCode,
+            &HookSpec::Command(resolve_hook_command(Agent::ClaudeCode)),
+            Some(&approve),
+            &path,
+            false,
+        )
+        .unwrap();
+
+        let root = read(&path);
+        let permission = &root["hooks"]["PermissionRequest"][0]["hooks"][0];
+        assert_eq!(permission["type"], "command");
+        assert!(
+            permission["command"]
+                .as_str()
+                .unwrap()
+                .contains("ask --agent claude-code --stdin --format claude"),
+            "{permission}"
+        );
+        assert!(permission.get("async").is_none());
+        // 上报那条仍然是异步的（两条的取舍不同，别写成同一个）
+        let report = &root["hooks"]["PreToolUse"][0]["hooks"][0];
+        assert_eq!(report["async"], true);
+
+        uninstall_at(&path, false).unwrap();
+        let root = read(&path);
+        assert!(
+            root["hooks"].get("PermissionRequest").is_none(),
+            "卸载之后那条审批 hook 不该还在: {}",
+            root["hooks"]
+        );
+    }
+
+    /// **普通「接入」会把审批那条写回普通上报** —— 这正是
+    /// [`install_keeping_approval`] 存在的原因。
+    ///
+    /// 这条测试盯的是一个**很难发现**的失效：用户先开了「从灯上审批」，后来又点了
+    /// 「重新接入」或「改用 HTTP」。界面上两件事都成功了（「已接入」+ 开关开着），
+    /// 但 `PermissionRequest` 那条被换回了上报，于是每次请求权限都**不再**弹到灯上
+    /// —— 而且没有任何报错。所以这里先把结论钉在 `install_at` 这一层：不加
+    /// `approve` 参数就是覆盖。上层（`install_keeping_approval`）负责在开关开着时
+    /// 把那条带上。
+    #[test]
+    fn a_plain_install_overwrites_the_approval_entry() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let report = HookSpec::Command(resolve_hook_command(Agent::ClaudeCode));
+        let approve = HookSpec::ApproveCommand(approve_command(Agent::ClaudeCode));
+
+        install_at(Agent::ClaudeCode, &report, Some(&approve), &path, false).unwrap();
+        let permission = read(&path)["hooks"]["PermissionRequest"][0]["hooks"][0].clone();
+        assert!(
+            permission["command"].as_str().unwrap().contains("ask"),
+            "{permission}"
+        );
+
+        // 第二次「接入」不带 approve（普通 install 就是这样）
+        install_at(Agent::ClaudeCode, &report, None, &path, false).unwrap();
+        let permission = read(&path)["hooks"]["PermissionRequest"][0]["hooks"][0].clone();
+        assert!(
+            !permission["command"].as_str().unwrap().contains("ask"),
+            "普通接入之后那条审批已经被换掉了，测试的前提变了: {permission}"
+        );
+    }
+
     /// **只有 `PermissionRequest` 那一条换成审批端点**，其余事件照旧走上报端点
     /// （它们不带 token，也不该带）。
     #[test]
@@ -3876,7 +4104,7 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.file("settings.json");
         let approve = HookSpec::Approve {
-            url: approve_url(41320),
+            url: approve_url(41320, Agent::ClaudeCode),
             token: "tok-123".to_string(),
         };
         install_at(
@@ -3917,7 +4145,7 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.file("settings.json");
         let approve = HookSpec::Approve {
-            url: approve_url(41320),
+            url: approve_url(41320, Agent::ClaudeCode),
             token: "tok-123".to_string(),
         };
         install_at(

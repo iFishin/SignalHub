@@ -513,9 +513,10 @@ export interface Settings {
   /**
    * **从灯上审批工具调用**（默认关）。
    *
-   * 全项目唯一会改变智能体行为的开关：打开之后 Claude Code 每次要问你批准某个
-   * 工具调用时，确认框会被搬到灯上。开关本身由 Rust 的 `set_tool_approval` 改
-   * （它同时改配置里的 hook），这里只是读出来画那个开关。
+   * 会改变智能体行为的开关：打开之后，智能体问「这个工具调用可以吗」时确认框会被
+   * 搬到灯上。它是**应用级的总闸**，管所有入口（Claude Code 的 hook、`signalhub
+   * ask`、别家自己写的 wrapper）；开关本身由 Rust 的 `set_approval_gate` 改
+   * （它同时替 Claude Code 写 / 摘配置里那条审批 hook），这里只是读出来画开关。
    */
   approve_tools: boolean;
   /**

@@ -92,6 +92,7 @@ import {
 import { nameChanged, withGroupName } from "../lib/groupMeta";
 import { HOOK_SCENES, cloneHook, hookSceneLabel } from "../lib/hookPresets";
 import { buildOnboardingPrompt } from "../lib/onboardingPrompt";
+import { buildApprovalPrompt } from "../lib/approvalPrompt";
 import {
   checkAgentDraft,
   EMPTY_AGENT_DRAFT,
@@ -2409,22 +2410,34 @@ export function SettingsPanel({ snapshot }: Props) {
   };
 
   /**
-   * 装 / 卸**从灯上审批**（C3）。
+   * 翻**「从灯上审批」的总开关**（它不属于某一张卡片，见下面那一节）。
    *
-   * 走的是 Rust 的 `set_tool_approval` —— 它一次做完两件事（改配置里的 hook、
-   * 改设置里那个开关），**而且开关由它落盘**。所以这里不 `patch({approve_tools})`：
-   * 那样会出现「设置里开着、配置里没 hook」（点了没反应）或者反过来，两种都是静默的。
+   * 走的是 Rust 的 `set_approval_gate` —— 它一次做完两件事（改 Claude Code 配置里
+   * 那条 `PermissionRequest`、改设置里这个开关），**而且开关由它落盘**。所以这里
+   * 不 `patch({approve_tools})`：那样会出现「设置里开着、配置里没 hook」（点了没反应）
+   * 或者反过来，两种都是静默的。
+   *
+   * 返回值可能是 `null`：Claude Code 没接入时它只翻开关、一个字都不写别人的配置。
+   * 那种情况下没有任何「写入结果」可显示，界面也就不该冒出一行「新增 0 个事件」。
    *
    * 失败时**开关会停在原处**（Rust 是先改配置、后落盘，任何一步失败都返回 Err）——
    * 界面只需要把那句话说给用户听。
    */
-  const toggleApproval = (agent: AgentStatus, on: boolean) => {
+  const toggleApprovalGate = (on: boolean) => {
     setError(null);
-    setBusyAgent(agent.id);
-    invoke<HookChange>("set_tool_approval", { agent: agent.id, on })
-      .then(finishAgentChange(agent))
-      .catch(reported)
-      .finally(() => setBusyAgent(null));
+    invoke<HookChange | null>("set_approval_gate", { on })
+      .then((change) => {
+        if (!change) return;
+        // 能替用户写配置的只有 Claude Code 一家，所以结果就记在它名下。
+        setAgentChanges((prev) => ({ ...prev, "claude-code": change }));
+      })
+      .finally(() => {
+        // 无论改没改配置，列表和回执都要重取：`installed` / `http` / 回执那一行
+        // 都可能因为这一步变了（开关打开会改写它的配置）。
+        refreshAgents();
+        refreshReceipts();
+      })
+      .catch(reported);
   };
 
   /**
@@ -2948,6 +2961,31 @@ export function SettingsPanel({ snapshot }: Props) {
   const setupPromptButton = () => (
     <button type="button" className="btn" onClick={copySetupPrompt}>
       {copied === "setup" ? m.copied : m.setupPromptCopy}
+    </button>
+  );
+
+  /**
+   * 复制「让智能体自己接审批」的提示词。
+   *
+   * 和接入提示词同一批事实来源（`onboardingPrompt` 导出的 `factPaths` /
+   * `cliFacts`），只是不问「你叫什么、配置在哪」而问「你的权限 hook 能不能被
+   * 当成决定读回去」。**同样不带 token**：这段要粘进聊天框。
+   */
+  const copyApprovalPrompt = () => {
+    copy(
+      "approval",
+      buildApprovalPrompt({
+        lang,
+        dataDir: endpoint?.dir ?? null,
+        port: endpoint?.port ?? null,
+        cli: endpoint?.cli ?? null,
+      }),
+    );
+  };
+
+  const approvalPromptButton = () => (
+    <button type="button" className="btn" onClick={copyApprovalPrompt}>
+      {copied === "approval" ? m.copied : m.approvalPromptCopy}
     </button>
   );
 
@@ -4992,9 +5030,6 @@ export function SettingsPanel({ snapshot }: Props) {
                 <div className="section">
                   <div className="section-title">{m.agentsTitle}</div>
                   <p className="hint">{m.agentsHint}</p>
-                  {/* 审批开关只在 Claude Code 那张卡片里出现，别家（尤其 WorkBuddy）
-                      的用户翻遍这一页也找不到。把适用范围写在页首，省得以为功能坏了。 */}
-                  <p className="hint">{m.approveScopeHint}</p>
                   {sortedAgents.map((agent) => {
                     const busy = busyAgent === agent.id;
                     const change = agentChanges[agent.id];
@@ -5081,23 +5116,6 @@ export function SettingsPanel({ snapshot }: Props) {
                               {agent.http ? m.agentModeHttp : m.agentModeCommand}
                             </span>
                           )}
-                          {/* **从灯上审批**（C3）。只在**已经用 HTTP 方式接入**时出现：
-                              审批就是 HTTP hook 回一个决定，命令式那条路上没有这个东西
-                              —— 摆一个拨了没反应的开关比不摆更坏。
-                              默认关，而且它改的是**智能体自己的配置**（不只是 SignalHub
-                              的行为），所以代价写在 hint 里，见 i18n 的 approveToolsHint。 */}
-                          {agent.id === "claude-code" && agent.installed && agent.http && (
-                            <>
-                              <div className="row">
-                                <span>{m.approveTools}</span>
-                                <Switch
-                                  on={settings.approve_tools}
-                                  onChange={(on) => toggleApproval(agent, on)}
-                                />
-                              </div>
-                              <p className="hint">{m.approveToolsHint}</p>
-                            </>
-                          )}
                           {/* 「试一下」的结果：和回执是两个问题 —— 回执问「最近有没有在报」，
                               这一行答「现在这条链路还通不通」。 */}
                           {probeResults[agent.id] && (
@@ -5168,6 +5186,34 @@ export function SettingsPanel({ snapshot }: Props) {
                       </div>
                     );
                   })}
+                </div>
+
+                {/* ---- 从灯上审批 ----
+                    **不挂在任何一张卡片上。** 开关是应用级的闸门，管的是所有入口
+                    （Claude Code 的 `PermissionRequest`、`signalhub ask`、别家自己
+                    写的 wrapper）。原来它只在 Claude Code 那一行、而且要「HTTP 方式
+                    接入」过才出现 —— 别家的用户翻遍这一页只会以为这个功能自己用不了。
+
+                    「能替用户写配置的只有 Claude Code 一家」这一条写在 hint 里，
+                    **不摆支持清单**：别家的接法是一段提示词，清单发一版就过期。 */}
+                <div className="section">
+                  <div className="section-title">{m.approveSectionTitle}</div>
+                  <p className="hint">{m.approveSectionHint}</p>
+                  <div className="row">
+                    <span>{m.approveTools}</span>
+                    {/* 拨这一下会**改写 Claude Code 的配置**（如果它接入着），
+                        所以收尾要重取列表与回执 —— 见 `toggleApprovalGate`。 */}
+                    <Switch on={settings.approve_tools} onChange={toggleApprovalGate} />
+                  </div>
+                  <p className="hint">{m.approveToolsHint}</p>
+
+                  {/* 和接入提示词同一个版式：「让智能体自己来配」。
+                      审批这条尤其需要它 —— 每家的权限 hook 长得都不一样。 */}
+                  <div className="setup-prompt">
+                    <div className="setup-prompt-title">{m.approvalPromptTitle}</div>
+                    <p className="hint">{m.approvalPromptHint}</p>
+                    <div className="row">{approvalPromptButton()}</div>
+                  </div>
                 </div>
 
                 {/* ---- 自定义智能体 ----

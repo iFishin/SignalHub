@@ -17,8 +17,9 @@
 //! 端点在 `server.rs`（`POST /v1/approve/{agent}`，**要 token**，和免鉴权的上报端点
 //! 分开）；装进 Claude Code 配置里的那一条见 `hooks::install_approve`。
 
+use crate::approve_output::Outcome;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -443,24 +444,31 @@ fn now_ms() -> u64 {
 /// 只能靠不给决定来表达。
 pub fn response(decision: Option<&Decision>) -> Value {
     match decision {
-        Some(Decision::Allow) => json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "allow" },
-            }
-        }),
-        Some(Decision::Deny(reason)) => json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {
-                    "behavior": "deny",
-                    // 这条是**给模型看的**（官方文档：deny 的 message 会交给 Claude），
-                    // 所以用英文 —— 它进的是模型的上下文，不是界面文案。
-                    "message": reason.message(),
-                },
-            }
-        }),
-        None => json!({}),
+        Some(Decision::Allow) => crate::approve_output::claude(Outcome::Allow),
+        Some(Decision::Deny(reason)) => {
+            let message = reason.message();
+            crate::approve_output::claude(crate::approve_output::Outcome::Deny(&message))
+        }
+        None => crate::approve_output::claude(crate::approve_output::Outcome::NoAnswer),
+    }
+}
+
+/// 中立协议的应答（`signalhub ask` / 脚本 / 别家自己的翻译层）。
+///
+/// 和 [`response`] 的差别只有一层：那个说的是 Claude Code 的方言，这个什么方言都不说 ——
+/// `{"decision":"allow"}` / `{"decision":"deny","message":…}` / `{}`（没有决定）。
+/// 各家怎么把它翻成自己的形状，由调用方（CLI 的 `--format` 或它自己的 wrapper）负责；
+/// **应用这一层不该认识任何一家的字段名**，否则「通用」就只是把 `claude-code` 换个名字。
+///
+/// `{}` 仍然是「没有决定」的唯一表达 —— 开关关着、超时、被顶掉，三种情况一个样。
+pub fn neutral_response(decision: Option<&Decision>) -> Value {
+    match decision {
+        Some(Decision::Allow) => crate::approve_output::neutral(Outcome::Allow),
+        Some(Decision::Deny(reason)) => {
+            let message = reason.message();
+            crate::approve_output::neutral(crate::approve_output::Outcome::Deny(&message))
+        }
+        None => crate::approve_output::neutral(crate::approve_output::Outcome::NoAnswer),
     }
 }
 
@@ -476,6 +484,7 @@ pub async fn wait(rx: tokio::sync::oneshot::Receiver<Decision>) -> Option<Decisi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 写进 Claude Code 配置里的超时**必须比我们内部那个截止时间长**：反过来的话
     /// 对方会先超时，我们那个「等用户点」的窗口永远走不满 —— 表现是「灯上的按钮

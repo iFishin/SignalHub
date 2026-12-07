@@ -33,6 +33,13 @@ mod config;
 #[path = "../hooks.rs"]
 mod hooks;
 
+// 审批应答的形状（Claude 方言 / 中立方言）。**和 app 侧共用一份** ——
+// 两个产出方（HTTP 端点、`ask --format claude`）抄两份就会漂移，而漂移的表现是
+// 「换一种安装方式后审批忽然不生效」。
+#[allow(dead_code)]
+#[path = "../approve_output.rs"]
+mod approve_output;
+
 // 用户自定义的智能体预设（`~/.signalhub/agents.json`）。CLI 也要读它：
 // `signalhub hook <自定义 id>` 得知道用哪一家的映射表，`install hooks <自定义 id>`
 // 也得能装 —— 否则「一键接入」只在图形界面里成立，终端里的人做不到同一件事。
@@ -118,10 +125,7 @@ const EXIT_NOT_RUNNING: u8 = 3;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-
-    // hook 模式天然 never-fail。从原始参数判断，这样即使参数是坏的也成立。
-    let never_fail = args.first().is_some_and(|arg| arg == "hook")
-        || args.iter().any(|arg| arg == "--never-fail");
+    let never_fail = never_fail(&args);
 
     let code = match run(&args) {
         Ok(()) => EXIT_OK,
@@ -136,6 +140,23 @@ fn main() -> ExitCode {
     };
 
     ExitCode::from(if never_fail { EXIT_OK } else { code })
+}
+
+/// 这次调用要不要把任何错误都吞成 0。
+///
+/// 两个来源：`hook` 模式**天然**这样（上报客户端不该有能力弄坏它监控的对象，所以
+/// 从原始参数判断 —— 参数是坏的也成立），以及显式给的 `--never-fail`。
+///
+/// **`ask` 是唯一的例外，而且必须是例外。** 它的退出码**就是**它的回答：10 是拒绝。
+/// 把 10 压成 0，等于把一个「不行」说成「行」—— 那比「弄坏调用方」严重得多。所以
+/// 这里按整条命令行里有没有 `ask` 来判，而不是按第一个位置参数：选项可以写在子命令
+/// 前面（`signalhub --port 1 ask …`），那种写法也得算。
+fn never_fail(args: &[String]) -> bool {
+    if args.iter().any(|arg| arg == "ask") {
+        return false;
+    }
+    args.first().is_some_and(|arg| arg == "hook")
+        || args.iter().any(|arg| arg == "--never-fail")
 }
 
 #[derive(Debug)]
@@ -235,6 +256,18 @@ struct Flags {
     add_command: Option<String>,
     /// 同 id 已存在且内容不同时才允许覆盖（默认拒绝）
     replace: bool,
+    /// `ask`：从 stdin 读智能体的 hook payload（命令式审批就是它的 hook 命令）。
+    stdin: bool,
+    /// `ask`：这次调用是什么工具。缺省 `ask`。
+    ask_tool: Option<String>,
+    /// `ask`：要问用户的那一行。没有 `--stdin` 时必填。
+    ask_detail: Option<String>,
+    /// `ask`：牌上的短词。缺省从 detail 里取第一个实词。
+    ask_target: Option<String>,
+    /// `ask`：危险分类的键，只用来强调，不影响能不能放行。
+    ask_danger: Option<String>,
+    /// `ask`：回答用哪种方言。`claude` / `json` / `text`（默认）。
+    ask_format: Option<String>,
 }
 
 fn take_value(args: &[String], index: &mut usize, name: &str) -> Result<String, Failure> {
@@ -301,6 +334,12 @@ impl Flags {
                     flags.add_command = Some(take_value(args, &mut index, "--command")?)
                 }
                 "--replace" => flags.replace = true,
+                "--stdin" => flags.stdin = true,
+                "--tool" => flags.ask_tool = Some(take_value(args, &mut index, "--tool")?),
+                "--detail" => flags.ask_detail = Some(take_value(args, &mut index, "--detail")?),
+                "--target" => flags.ask_target = Some(take_value(args, &mut index, "--target")?),
+                "--danger" => flags.ask_danger = Some(take_value(args, &mut index, "--danger")?),
+                "--format" => flags.ask_format = Some(take_value(args, &mut index, "--format")?),
                 "--never-fail" => {} // main 已经从原始参数里处理过了
                 // `--` 之后**原样收下、不再解析** —— `run` 用它把命令和我们的选项
                 // 分开。**这条必须在下面那个兜底分支之前**：`--` 自己也以 `--` 开头，
@@ -348,11 +387,12 @@ fn parse_ttl(raw: &str) -> Result<u64, Failure> {
 
 fn run(args: &[String]) -> Result<(), Failure> {
     // 用户把 --help 写进 hook 命令里是个真实的手滑，而 hook 的 stdout 一个字
-    // 都不能有，所以这种情况下帮助信息改走 stderr。
-    let running_as_hook = args.first().is_some_and(|arg| arg == "hook");
+    // 都不能有，所以这种情况下帮助信息改走 stderr。`ask` 同理：它也可能被装成
+    // 一条 hook（`--format claude` 时 stdout 必须是那条 JSON）。
+    let stdout_is_machine = args.first().is_some_and(|arg| arg == "hook" || arg == "ask");
 
     if args.is_empty() || args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        if running_as_hook {
+        if stdout_is_machine {
             eprint!("{}", help());
         } else {
             print!("{}", help());
@@ -382,6 +422,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "status" => status(&flags),
         "watch" => watch(&flags),
         "run" => run_command(&flags),
+        "ask" => ask(&flags),
         "clear" => clear(&flags),
         "monitor" => match rest.first().map(String::as_str) {
             Some("on") => monitor(true, &flags),
@@ -397,6 +438,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "off" => monitor(false, &flags),
         "install" => match rest.first().map(String::as_str) {
             Some("hooks") => install_hooks(required_agent(rest, "install hooks")?, &flags),
+            Some("approve") => install_approve(required_agent(rest, "install approve")?, &flags),
             other => Err(Failure::other(fill(
                 t().only_hooks,
                 &["install", other.unwrap_or(t().nothing)],
@@ -427,12 +469,18 @@ fn run(args: &[String]) -> Result<(), Failure> {
 
 /// 连本机的明文请求，所以关掉 ureq 的默认 TLS 特性就够了。
 fn client() -> ureq::Agent {
+    client_with(CALL_TIMEOUT)
+}
+
+/// 自定义超时的版本 —— `ask` 要等用户点，最长 45 秒，`CALL_TIMEOUT` 那 1.5 秒
+/// 是给上报用的。其他参数一模一样：状态码自己判（要拿服务端的 `{"error":…}`）。
+fn client_with(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         // 自己判状态码：默认行为会把 4xx/5xx 变成错误，那样就拿不到
         // 服务端返回的 {"error": "..."} 文本了
         .http_status_as_error(false)
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_per_call(Some(CALL_TIMEOUT))
+        .timeout_per_call(Some(timeout))
         .build();
     ureq::Agent::new_with_config(config)
 }
@@ -649,6 +697,261 @@ fn report(state: &str, flags: &Flags) -> Result<(), Failure> {
             ]
         )
     );
+    Ok(())
+}
+
+// ---- 从灯上审批（ask） -----------------------------------------------------
+
+/// 服务端等一个决定的截止时间是 45 秒（`approvals::WAIT`）。这里必须比它长：
+/// 短了就是我们这边先超时、灯上那条还挂着，而用户点它什么也不会发生。
+const ASK_TIMEOUT: Duration = Duration::from_secs(50);
+
+/// text 格式下「用户拒绝」的退出码。**和 1 分开**：拒绝是一个有效的答案，
+/// 不是工具链出错了 —— 智能体读退出码时这两件事必须分得开。
+const EXIT_DENIED: u8 = 10;
+/// text 格式下「没有拿到决定」：没人点、超时、开关关着。
+const EXIT_NO_ANSWER: u8 = 11;
+
+/// `danger` 的合法键，给报错文案用。真正的判定在 `hookmap::danger_key`。
+const DANGER_KEYS: &str = "delete / force-push / rewrite / sql / pipe-shell / disk / privilege / permissions";
+
+/// `ask` 的回答用哪种方言。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskFormat {
+    /// Claude Code 的 hook 应答（唯一有文档可循的形状）。
+    Claude,
+    /// 中立的 `{"decision":…}`，让别家自己翻。
+    Json,
+    /// 给人（和「动手前问一声」的智能体）看的一行 + 退出码。
+    Text,
+}
+
+impl AskFormat {
+    fn parse(raw: Option<&str>) -> Result<Self, Failure> {
+        match raw {
+            None | Some("text") => Ok(Self::Text),
+            Some("claude") => Ok(Self::Claude),
+            Some("json") => Ok(Self::Json),
+            // 拼错了**当场报错**：静默退回 text 会让装成 hook 的那条命令打印人话，
+            // 而对方的 stdout 解析器只会把会话弄坏。
+            Some(other) => Err(Failure::other(fill(t().ask_bad_format, &[other]))),
+        }
+    }
+
+    /// stdout 是给机器读的（JSON）。这种模式下**任何时候都不许弄坏对方的智能体**：
+    /// 失败也回 `{}`、退出 0，原因写 stderr。
+    fn machine(self) -> bool {
+        !matches!(self, Self::Text)
+    }
+}
+
+/// `signalhub ask` —— 阻塞地问用户一句，灯上点允许 / 拒绝。
+///
+/// 两种用法，区别是「绕不绕得过去」：
+///
+/// - `--stdin --format claude`：装进智能体的 hook 里，stdout 就是它的决定。
+///   **强闸门**，它绕不过去。
+/// - `--detail "…"`：直接说「我要做这件事，你点一下」，退出码就是答案。
+///   任何能跑 shell 的都能用，但它靠对方自觉 —— **不是闸门**，文档与提示词都写明了。
+fn ask(flags: &Flags) -> Result<(), Failure> {
+    let format = AskFormat::parse(flags.ask_format.as_deref())?;
+    let agent = flags.agent.clone().unwrap_or_else(|| "ask".to_string());
+
+    let body = match ask_body(flags, &agent) {
+        Ok(Some(body)) => body,
+        // 合法，但不是「它本来就要问你」的那一刻。机器格式按对方的「没有决定」回
+        // `{}`；text 格式要说清为什么没问（否则人只会看到一句「没人答」）。
+        Ok(None) => {
+            return match format {
+                AskFormat::Text => Err(Failure::other(t().ask_not_permission)),
+                AskFormat::Claude | AskFormat::Json => {
+                    finish(format, approve_output::Outcome::NoAnswer)
+                }
+            }
+        }
+        Err(failure) => return ask_failure(format, failure),
+    };
+
+    let endpoint = match Endpoint::discover(flags) {
+        Ok(endpoint) => endpoint,
+        Err(failure) => return ask_failure(format, failure),
+    };
+    let timeout = flags
+        .timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(ASK_TIMEOUT);
+
+    let response = client_with(timeout)
+        .post(&endpoint.url(&format!(
+            "/approve/{}",
+            encode_path_segment(&agent)
+        )))
+        .header("Authorization", &endpoint.auth())
+        .header("Content-Type", "application/json")
+        .send(body.to_string());
+
+    let (status, text) = match response {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            match response.body_mut().read_to_string() {
+                Ok(text) => (status, text),
+                Err(err) => {
+                    return ask_failure(
+                        format,
+                        Failure::other(fill(t().read_response_failed, &[&err.to_string()])),
+                    )
+                }
+            }
+        }
+        Err(err) => return ask_failure(format, classify(err)),
+    };
+    let parsed = match expect_success(status, &text) {
+        Ok(parsed) => parsed,
+        Err(failure) => return ask_failure(format, failure),
+    };
+
+    let outcome = match parsed["decision"].as_str() {
+        Some("allow") => approve_output::Outcome::Allow,
+        Some("deny") => approve_output::Outcome::Deny(
+            parsed["message"]
+                .as_str()
+                .unwrap_or(t().ask_denied_fallback),
+        ),
+        _ => approve_output::Outcome::NoAnswer,
+    };
+    finish(format, outcome)
+}
+
+/// 组中立请求体。`Ok(None)` = 这一条不该问（不是 `PermissionRequest`）。
+///
+/// **`--stdin` 只读 Claude 生态的 payload**：它存在的理由就是「命令式审批」那条路，
+/// 而今天只有 Claude Code 的文档写清了 hook 能回决定。别家要接，要么用 `--detail`
+/// 自己说话（弱闸门），要么自己写一层 wrapper 去翻中立协议（提示词里说清了）。
+fn ask_body(flags: &Flags, agent: &str) -> Result<Option<Value>, Failure> {
+    if flags.stdin {
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
+        let payload: Value = serde_json::from_str(&input)
+            .map_err(|err| Failure::other(fill(t().stdin_not_json, &[&err.to_string()])))?;
+        // 只认「它本来就要问你」的那一刻。`PreToolUse` 之类一律不拦 ——
+        // 那是替用户做决定，不是把确认框搬个地方。
+        if let Some(event) = event_name(&payload)
+            && event != "PermissionRequest"
+        {
+            return Ok(None);
+        }
+        let tool = ["tool_name", "toolName", "tool"]
+            .iter()
+            .find_map(|key| payload[*key].as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let input_value = ["tool_input", "toolInput", "arguments"]
+            .iter()
+            .find_map(|key| payload.get(*key))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let cwd = cwd_of(&payload);
+        let (detail, truncated) = hookmap::approval_detail(&tool, &input_value, cwd.as_deref());
+        let mut body = json!({
+            "session": session_id(&payload).unwrap_or_else(|| format!("ask-{agent}")),
+            "tool": if tool.is_empty() { "ask".to_string() } else { tool.clone() },
+            "detail": detail,
+            "truncated": truncated,
+        });
+        if let Some(target) = tool_target(&input_value) {
+            body["target"] = json!(target);
+        }
+        if let Some(danger) = hookmap::danger(&tool, &input_value) {
+            body["danger"] = json!(danger);
+        }
+        if let Some(cwd) = cwd {
+            body["cwd"] = json!(cwd);
+        }
+        return Ok(Some(body));
+    }
+
+    let Some(detail) = flags
+        .ask_detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return Err(Failure::other(t().ask_needs_detail));
+    };
+    let mut body = json!({
+        "session": flags.session.clone().unwrap_or_else(|| format!("ask-{}", std::process::id())),
+        "tool": flags.ask_tool.clone().unwrap_or_else(|| "ask".to_string()),
+        "detail": detail,
+    });
+    if let Some(target) = &flags.ask_target {
+        body["target"] = json!(target);
+    }
+    if let Some(danger) = &flags.ask_danger {
+        // 拼错的键当场报错：服务端会静默丢掉认不出的键，而「红横幅少了一条」
+        // 是没人会去查的事故。
+        if hookmap::danger_key(danger).is_none() {
+            return Err(Failure::other(fill(
+                t().ask_bad_danger,
+                &[danger, DANGER_KEYS],
+            )));
+        }
+        body["danger"] = json!(danger);
+    }
+    // 工作目录决定归到哪个组。**默认取当前目录** —— 智能体在自己的项目里跑这条
+    // 命令，灯上那块牌就该落在那个项目上，而不是 `default`。
+    let cwd = flags
+        .cwd
+        .clone()
+        .or_else(|| std::env::current_dir().ok().map(|path| path.display().to_string()));
+    if let Some(cwd) = cwd {
+        body["cwd"] = json!(cwd);
+    }
+    Ok(Some(body))
+}
+
+/// 把结果写出去。**这是唯一决定 stdout 长什么样的地方**：
+/// - `claude` / `json`：stdout 上只有那条 JSON（hook 的 stdout 不能有别的）；
+/// - `text`：允许时 stdout 打一个 `allow`，拒绝时打那句理由 —— 两者都给智能体读；
+///   没有决定则走 stderr + 退出码 11（没有答案不算「成功」）。
+fn finish(format: AskFormat, outcome: approve_output::Outcome<'_>) -> Result<(), Failure> {
+    match format {
+        AskFormat::Claude => {
+            println!("{}", approve_output::claude(outcome));
+            Ok(())
+        }
+        AskFormat::Json => {
+            println!("{}", approve_output::neutral(outcome));
+            Ok(())
+        }
+        AskFormat::Text => match outcome {
+            approve_output::Outcome::Allow => {
+                println!("{}", t().ask_allow);
+                Ok(())
+            }
+            approve_output::Outcome::Deny(message) => {
+                println!("{message}");
+                Err(Failure::passthrough(EXIT_DENIED))
+            }
+            approve_output::Outcome::NoAnswer => {
+                eprintln!("{}", t().ask_no_answer);
+                Err(Failure::passthrough(EXIT_NO_ANSWER))
+            }
+        },
+    }
+}
+
+/// 失败路径。**机器格式下永远不弄坏它监控的对象**：回一个「没有决定」并退出 0，
+/// 原因写 stderr（对方的界面不会看到我们的故障，用户查日志时又找得到）。
+fn ask_failure(format: AskFormat, failure: Failure) -> Result<(), Failure> {
+    if !format.machine() {
+        return Err(failure);
+    }
+    eprintln!("signalhub: {}", failure.message);
+    // 两种机器格式的「没有决定」都是 `{}`
+    println!("{}", json!({}));
     Ok(())
 }
 
@@ -1126,7 +1429,10 @@ fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
         let port = config::read_port().map_err(|err| {
             Failure::other(fill(t().http_needs_port, &[&err.to_string()]))
         })?;
-        hooks::install_http(agent, port, flags.dry_run).map_err(Failure::other)?
+        // `install_keeping_approval`：如果「从灯上审批」开着，`PermissionRequest`
+        // 那条要一起保留 —— 否则「改用 HTTP」会把已经装好的审批悄悄摘掉。
+        hooks::install_keeping_approval(agent, Some(port), flags.dry_run)
+            .map_err(Failure::other)?
     } else {
         hooks::install_preset(&preset, flags.dry_run).map_err(Failure::other)?
     };
@@ -1158,6 +1464,15 @@ fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
         println!("{}", t().http_no_replay);
     }
     println!("{}", fill(t().install_config, &[&report.path.display().to_string()]));
+    print_install_tail(&report, preset.name());
+    Ok(())
+}
+
+/// 安装结果的后半段：备份 / 新增 / 更新 / 跳过 / 重启 / PATH 提醒。
+///
+/// 两种安装（收状态 / 审批）的这几行一模一样，抽出来免得一处改了另一处忘。
+/// **不打印标题和命令**：那两行两者的措辞不同（审批要额外说开关和 token 的取舍）。
+fn print_install_tail(report: &hooks::Report, name: &str) {
     if let Some(backup) = &report.backup {
         println!("{}", fill(t().install_backup, &[&backup.display().to_string()]));
     }
@@ -1178,7 +1493,7 @@ fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
     } else if report.dry_run {
         println!("{}", t().dry_run_footer);
     } else {
-        println!("{}", fill(t().install_restart, &[preset.name()]));
+        println!("{}", fill(t().install_restart, &[name]));
     }
 
     // 没在 PATH 里就只能写绝对路径，此时二进制一挪动 hook 就失效——这种失效
@@ -1189,6 +1504,65 @@ fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
         println!("{}", t().path_warning_2);
         println!("{}", t().path_warning_3);
     }
+}
+
+/// `install approve <agent>`：装「从灯上审批」。
+///
+/// **默认命令式**：hook 里是 `signalhub ask … --stdin --format claude`，token 留在
+/// `~/.signalhub/token` 里，不写进别人的配置。加 `--http` 是老的 HTTP 式
+/// （配置里会有那对 Bearer 头）。
+fn install_approve(raw: &str, flags: &Flags) -> Result<(), Failure> {
+    let preset = hooks::Preset::parse(raw).map_err(Failure::other)?;
+    let agent = preset.family();
+    // 自定义预设没法用：审批要建立在这家的文档写清了「hook 能回什么」之上，
+    // 而用户自己加的那一条没人验证过（和 `--http` / `--approve` 同一条理由）。
+    if preset.is_custom() {
+        return Err(Failure::other(t().custom_command_only.to_string()));
+    }
+
+    let report = if flags.http {
+        let port = config::read_port()
+            .map_err(|err| Failure::other(fill(t().http_needs_port, &[&err.to_string()])))?;
+        let token = config::read_token()
+            .map_err(|err| Failure::other(fill(t().approve_needs_token, &[&err.to_string()])))?;
+        hooks::install_approve(agent, port, &token, flags.dry_run)
+    } else {
+        // **不动用户选的上报方式**：原来是 HTTP 式上报，就把 port 传进去；
+        // 否则审批开关一打开，所有上报 hook 会悄悄从 HTTP 变回命令式。
+        let http_port = match hooks::installed_http(agent) {
+            Some(true) => Some(
+                config::read_port()
+                    .map_err(|err| Failure::other(fill(t().http_needs_port, &[&err.to_string()])))?,
+            ),
+            _ => None,
+        };
+        hooks::install_approve_command(agent, http_port, flags.dry_run)
+    }
+    .map_err(Failure::other)?;
+
+    println!(
+        "{}",
+        fill(
+            t().approve_install_title,
+            &[
+                preset.name(),
+                if report.dry_run { t().dry_run_suffix } else { t().installed },
+            ]
+        )
+    );
+    if let Some(command) = &report.command {
+        println!("{}", fill(t().install_command, &[command]));
+    }
+    // **必须说**：装了 hook 不等于审批生效，真正的闸门是那个开关（默认关）。
+    println!("{}", t().approve_needs_switch);
+    if flags.http {
+        // HTTP 式还有两个额外的取舍（同步、没补报、配置里存 token）。
+        println!("{}", t().http_no_replay);
+    } else {
+        println!("{}", t().approve_install_hint);
+    }
+    println!("{}", fill(t().install_config, &[&report.path.display().to_string()]));
+    print_install_tail(&report, preset.name());
     Ok(())
 }
 
@@ -1504,6 +1878,27 @@ mod tests {
     use super::*;
     // 只有这条用例用得着（非测试构建里是死代码，所以不放进上面的导入表）
     use crate::hookmap::TARGET_MAX;
+
+    /// **`ask` 的退出码不能被 `--never-fail` 压成 0。**
+    ///
+    /// 10 是「拒绝」。压成 0 等于把「不行」说成「行」——而这条路径的调用方（智能体
+    /// 的 hook、wrapper、脚本）多半只看退出码，它没有第二次机会知道真相。所以这条
+    /// 判断按整条命令行里有没有 `ask` 来做，选项写在子命令前面也得算。
+    #[test]
+    fn ask_never_turns_a_denial_into_a_success() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // hook 天然 never-fail，参数坏了也要成立
+        assert!(never_fail(&args(&["hook", "claude-code"])));
+        assert!(!never_fail(&args(&["working"])));
+        assert!(never_fail(&args(&["working", "--never-fail"])));
+
+        // ask 一律不吃：显式给了也不吃，写在前面也不吃
+        assert!(!never_fail(&args(&["ask", "--tool", "Bash"])));
+        assert!(!never_fail(&args(&["ask", "--never-fail"])));
+        assert!(!never_fail(&args(&["--never-fail", "ask"])));
+        assert!(!never_fail(&args(&["--port", "8787", "ask"])));
+    }
 
     /// 会话名进 URL 路径前必须编码：`feature/x` 会变成另一个路径，中文和空格
     /// 会拼出非法 URI —— 两种都表现为 `clear` 静默地没清掉（issue #17）。
@@ -2490,7 +2885,7 @@ mod tests {
                 "hook", "status", "watch", "run", "clear", "monitor", "install", "uninstall",
                 "claude-code", "9.9.9", "--never-fail", "--ttl", "--dry-run", "--until",
                 "--timeout", "--interval", "--group", "--session", "--agent", "--port",
-                "--source",
+                "--source", "ask", "--stdin", "--detail", "--format", "--danger",
                 exit_heading,
             ] {
                 assert!(text.contains(expected), "{name} 帮助文本缺少 {expected}");

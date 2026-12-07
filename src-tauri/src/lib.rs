@@ -1,6 +1,7 @@
 mod agents;
 mod alerts;
 mod approval_log;
+mod approve_output;
 mod approvals;
 mod callme;
 mod callme_local;
@@ -2007,6 +2008,10 @@ impl From<hooks::Report> for HookChange {
 /// 与 CLI 的 `install hooks <agent>` **走同一段逻辑**（`hooks::install_preset`）——
 /// 界面和命令行两条入口共用实现，行为不会分叉。`agent` 既可以是内置的名字，
 /// 也可以是 `~/.signalhub/agents.json` 里自己加的那一条。
+///
+/// 「从灯上审批」开着时，Claude Code 的 `PermissionRequest` 会被一起写上（见
+/// `hooks::install_keeping_approval`）—— 否则「先开开关、后接入」这条顺序会得到
+/// 一个「已接入、开关也开着、气泡却永远不出现」的状态。
 #[tauri::command]
 fn install_agent_hooks(agent: String) -> Result<HookChange, String> {
     hooks::install_preset(&hooks::Preset::parse(&agent)?, false).map(HookChange::from)
@@ -2028,20 +2033,11 @@ fn install_agent_hooks(agent: String) -> Result<HookChange, String> {
 fn install_agent_http_hooks(agent: String) -> Result<HookChange, String> {
     let port = config::read_port()
         .map_err(|err| format!("读不到上报服务的端口（应用还没跑起来？）: {err}"))?;
-    hooks::install_http(hooks::Agent::parse(&agent)?, port, false).map(HookChange::from)
+    // `Some(port)`：上报走 HTTP，审批那条仍是命令式（见 `install_keeping_approval`）
+    hooks::install_keeping_approval(hooks::Agent::parse(&agent)?, Some(port), false)
+        .map(HookChange::from)
 }
 
-/// 装 / 卸「从灯上审批」（C3）。
-///
-/// **一次调用做完两件事**：改配置里的 hook、改设置里那个开关。分开的话会出现
-/// 「hook 装上了但开关还关着」（审批永远不生效）或者反过来（开关开着但没有 hook
-/// 会打过来）—— 两种都是静默的，用户只会觉得「这个功能坏了」。
-///
-/// 关掉的时候**装回普通的 HTTP 式接入**，而不是卸载：`PermissionRequest` 那一条
-/// 刚才被换成了审批端点，直接卸掉会让「它本来要问你」这个事件从此没人上报。
-/// 用户想彻底移除，用旁边的「移除接入」。
-///
-/// 端口和 token 都在 Rust 这边读（见 [`install_agent_http_hooks`] 的同一条理由）。
 /// 「接入」页里那一节：这台机器上做得到的采集器。
 #[tauri::command]
 fn list_collectors(app: tauri::AppHandle) -> Vec<collect::CollectorView> {
@@ -2232,30 +2228,54 @@ fn callme_mark_read(
     Ok(())
 }
 
+/// 翻「从灯上审批」这个**总开关**，顺手替 Claude Code 装 / 摘审批那条 hook。
+///
+/// **落盘和写配置放在同一次调用里。** 分开的话会出现「开关开着但没有 hook 会打
+/// 过来」或者「hook 装上了但开关还关着」（审批永远不生效）—— 两种都是静默的，
+/// 用户只会觉得这个功能坏了。
+///
+/// 返回值 `Option<HookChange>`：`None` = 这次只翻了开关、没动任何人的配置。
 #[tauri::command]
-fn set_tool_approval(
-    app: tauri::AppHandle,
-    agent: String,
-    on: bool,
-) -> Result<HookChange, String> {
-    let agent = hooks::Agent::parse(&agent)?;
-    let port = config::read_port()
-        .map_err(|err| format!("读不到上报服务的端口（应用还没跑起来？）: {err}"))?;
-
-    let report = if on {
-        let token = config::read_token()
-            .map_err(|err| format!("读不到 token（应用还没跑起来？）: {err}"))?;
-        hooks::install_approve(agent, port, &token, false)?
+fn set_approval_gate(app: tauri::AppHandle, on: bool) -> Result<Option<HookChange>, String> {
+    // 「从灯上审批」是**应用级**的闸门：关着的时候，任何入口来问（Claude Code 的
+    // `PermissionRequest`、`signalhub ask`、别家自己写的 wrapper）拿到的都是 `{}`
+    // —— 没有决定，调用方按自己的保守默认处理（见 `server.rs` 的
+    // `approve_request`）。所以它不属于某一张卡片，界面把它摆在通用段落里。
+    //
+    // 顺手替 Claude Code 装 / 摘 `PermissionRequest` 那条 —— 那是唯一一家我们能
+    // 代劳的（别家的接法是一段提示词，见 `lib/approvalPrompt.ts`）。
+    //
+    // **它没接入就一个字都不写**：为了关一个开关而凭空往别人的配置里塞一条上报
+    // hook，是这一页最不该发生的事。返回值 `None` 就是「这次只翻了开关」。
+    let change = if hooks::is_installed(hooks::Agent::ClaudeCode) {
+        // **不改用户选的上报方式。** 原来走 HTTP 式就把端口传进去，让上报继续走
+        // HTTP —— 只往 `PermissionRequest` 那一条塞审批。
+        //
+        // 审批本身**永远用命令式**：token 留在 `~/.signalhub/token` 里，不写进
+        // 别人的配置。
+        let report = if on {
+            let http_port = match hooks::installed_http(hooks::Agent::ClaudeCode) {
+                Some(true) => Some(config::read_port().map_err(|err| {
+                    format!("读不到上报服务的端口（应用还没跑起来？）: {err}")
+                })?),
+                _ => None,
+            };
+            hooks::install_approve_command(hooks::Agent::ClaudeCode, http_port, false)?
+        } else {
+            // 关掉时**摘掉那条审批、把 `PermissionRequest` 装回普通上报**，而不是
+            // 连上报一起卸掉：那个「它本来要问你」的事件从此没人上报，灯就瞎了一块。
+            hooks::uninstall_approval(hooks::Agent::ClaudeCode, false)?
+        };
+        Some(HookChange::from(report))
     } else {
-        // 回到「只上报」：那一条 PermissionRequest 又变回上报端点
-        hooks::install_http(agent, port, false)?
+        None
     };
 
     // 开关跟着一起改。**落盘失败就说出来**：配置已经改了而开关没改，比不做还糟。
     let mut settings = (*current_settings(&app)).clone();
     settings.approve_tools = on;
     persist_settings(&app, settings)?;
-    Ok(HookChange::from(report))
+    Ok(change)
 }
 
 #[tauri::command]
@@ -3609,7 +3629,7 @@ pub fn run() {
             update::install_update,
             install_agent_hooks,
             install_agent_http_hooks,
-            set_tool_approval,
+            set_approval_gate,
             list_collectors,
             set_collector,
             list_machines,
