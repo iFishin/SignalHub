@@ -189,7 +189,7 @@ signalhub install hooks claude-code      # also: csc / codex / cursor / gemini /
 signalhub install hooks claude-code --dry-run   # see what it would change first
 ```
 
-It touches **only the `hooks` key** of the agent's config, keeps everything else byte for byte, and backs the file up to `*.signalhub-backup` first. Running it twice does not duplicate entries; if the command changed it updates in place; invalid JSON aborts. Undo with `signalhub uninstall hooks claude-code`. Goose / opencode / Pi / Hermes use a plugin mechanism (a directory or file of our own) and never touch shared config.
+It touches **only the `hooks` key** of the agent's config, keeps everything else byte for byte, and backs the file up to `*.signalhub-backup` first (written once, never overwritten, and `uninstall` leaves it alone). Running it twice does not duplicate entries; if the command changed it updates in place; invalid JSON aborts. Undo with `signalhub uninstall hooks claude-code`. Goose / opencode / Pi / Hermes use a plugin mechanism (a directory or file of our own) and never touch shared config.
 
 Restart the agent afterwards. Per-agent differences are in [docs/api.md §4](docs/api.md).
 

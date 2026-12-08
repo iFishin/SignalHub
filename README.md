@@ -197,7 +197,7 @@ signalhub install hooks claude-code      # 也支持 csc / codex / cursor / gemi
 signalhub install hooks claude-code --dry-run   # 先看看会改什么
 ```
 
-它只动智能体配置文件里的 `hooks` 键，其余原样保留，写之前自动备份到 `*.signalhub-backup`；重复执行不产生重复条目，命令变了原地更新，配置不是合法 JSON 就中止。卸载用 `signalhub uninstall hooks claude-code`。Goose / opencode / Pi / Hermes 走插件机制（装的是我们自己的一个目录或文件），不碰共享配置，卸载时整份删掉。
+它只动智能体配置文件里的 `hooks` 键，其余原样保留，写之前自动备份到 `*.signalhub-backup`（只在第一次写，之后不再覆盖，卸载也不碰它）；重复执行不产生重复条目，命令变了原地更新，配置不是合法 JSON 就中止。卸载用 `signalhub uninstall hooks claude-code`。Goose / opencode / Pi / Hermes 走插件机制（装的是我们自己的一个目录或文件），不碰共享配置，卸载时整份删掉。
 
 装完重启智能体即可生效。各家差异（哪家没有「需要授权」事件、字段名不一样）见 [docs/api.md §4](docs/api.md)。
 

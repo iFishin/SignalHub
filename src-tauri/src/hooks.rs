@@ -2244,7 +2244,10 @@ fn uninstall_at(path: &Path, dry_run: bool) -> Result<Report, String> {
         return Ok(empty(dry_run));
     }
 
-    let backup = if dry_run { None } else { write_backup(path, Some(&text))? };
+    // **不写备份**：`.signalhub-backup` 的语义是「装之前的那份原文」，卸载再
+    // 写一遍会把它换成「装了 hook 的版本」（issue #40）。若它已经在，就把路径
+    // 报给界面 —— 用户还能凭它手动还原。
+    let backup = if dry_run { None } else { keep_backup(path) };
     if !dry_run {
         write_json(path, &root)?;
     }
@@ -2596,17 +2599,36 @@ fn sync_timeout(agent: Agent) -> u32 {
 
 // ---- 落盘 ------------------------------------------------------------------
 
+fn backup_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.signalhub-backup", path.display()))
+}
+
+/// 写「改之前的那份原文」。
+///
+/// **第一次写下的那份就是原文，之后一律不再覆盖**（issue #40）。这个名字
+/// （`<配置>.signalhub-backup`）承诺的是「装之前长什么样」：再写一遍就把它换成
+/// 「装了 hook 的版本」，原文永久丢失，而文件名还在骗人 —— 拿它还原等于把
+/// hook 装回去。已经存在就原样留着，只把路径报回去（界面仍能告诉用户备份在哪）。
 fn write_backup(path: &Path, existing: Option<&str>) -> Result<Option<PathBuf>, String> {
     let Some(existing) = existing else {
         // 原本没有这个文件，没什么可备份的
         return Ok(None);
     };
-    let backup = PathBuf::from(format!("{}.signalhub-backup", path.display()));
+    let backup = backup_path(path);
+    if backup.exists() {
+        return Ok(Some(backup));
+    }
     // 备份也走原子写：它是在改原文件**之前**写的，写坏了就等于没有备份 ——
     // 而它存在的全部意义就是「原文件改坏了还能救回来」。
     crate::config::atomic_write(&backup, existing, None)
         .map_err(|err| format!("写备份 {} 失败: {err}", backup.display()))?;
     Ok(Some(backup))
+}
+
+/// **只找不写**：卸载时用它，绝不碰已有的备份。
+fn keep_backup(path: &Path) -> Option<PathBuf> {
+    let backup = backup_path(path);
+    backup.exists().then_some(backup)
 }
 
 fn write_json(path: &Path, root: &Map<String, Value>) -> Result<(), String> {
@@ -3253,6 +3275,50 @@ mod tests {
         let report = install_at(Agent::ClaudeCode, &HookSpec::Command(CMD.to_string()), None, &path, false).unwrap();
         let backup = report.backup.expect("应产生备份");
         assert_eq!(fs::read_to_string(&backup).unwrap(), "{\"theme\":\"dark\"}");
+    }
+
+    /// 卸载**不许碰**那份原文备份（issue #40）。
+    ///
+    /// 它曾经写的是「当前这份（已经装了 hook 的）内容」：备份名不变、内容变成
+    /// 装了 hook 的版本，原文永久丢失，而拿它还原等于把 hook 装回去。
+    #[test]
+    fn uninstall_leaves_the_original_backup_alone() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let original = "{\"theme\":\"dark\",\"env\":{\"K\":\"keep\"}}";
+        fs::write(&path, original).unwrap();
+
+        install_at(Agent::ClaudeCode, &HookSpec::Command(CMD.to_string()), None, &path, false).unwrap();
+        let backup = dir.file("settings.json.signalhub-backup");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+        let report = uninstall_at(&path, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            original,
+            "卸载后备份必须还是最初那份原文"
+        );
+        assert_eq!(report.backup.as_deref(), Some(backup.as_path()), "仍要报出备份在哪");
+        assert!(!fs::read_to_string(&path).unwrap().contains("\"hooks\""));
+    }
+
+    /// 再装一次也不覆盖：第一次的那份才是「装之前」。
+    #[test]
+    fn a_second_install_keeps_the_first_backup() {
+        let dir = TempDir::new();
+        let path = dir.file("settings.json");
+        let original = "{\"theme\":\"dark\"}";
+        fs::write(&path, original).unwrap();
+
+        install_at(Agent::ClaudeCode, &HookSpec::Command(CMD.to_string()), None, &path, false).unwrap();
+        // 改点别的再装一次，模拟用户换路径 / 换上报方式后重装
+        install_at(Agent::ClaudeCode, &HookSpec::Command("/other/signalhub hook claude-code".to_string()), None, &path, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.file("settings.json.signalhub-backup")).unwrap(),
+            original,
+            "备份必须仍是最初那份，而不是「装过一次的版本」"
+        );
     }
 
     /// 破损的配置必须原样不动地留着，等人来修
