@@ -22,29 +22,22 @@ import type { GroupMeta, Settings } from "../lib/useSettings";
 import type { GroupView, SignalState } from "../lib/types";
 import { meetingTint } from "../lib/rules";
 
-/** 超过这个位移就算拖窗口，否则算点击 / 长按。 */
+/** 超过这个位移就算拖窗口（右键也算「不是一次短按」），否则算点击。 */
 const DRAG_THRESHOLD_PX = 4;
 /**
- * 按住多久算长按（呼出圆环菜单）。
+ * **右键**按住多久算长按（呼出圆环菜单）。
  *
- * 480ms：比 macOS 的长按（约 500ms）略早一点，手指压下去到「觉得它该出来了」
- * 之间不用等太久；又明显长于一次有意的点击，不会误触。**这个值也是单击能
- * 「立刻响应」的前提** —— 见 `useDragOrClick` 里那段说明。
+ * 480ms：比 macOS 的长按（约 500ms）略早一点，压下去到「觉得它该出来了」
+ * 之间不用等太久；又明显长于一次有意的右键，不会误触。
+ *
+ * **左键不参与长按。** 左键上「按住 → 顿一下 → 再移动」就是真实的拖动起手，
+ * 而旧的判据只看「480ms 内有没有移动超过 4px」—— 22px 的小目标上几乎每次
+ * 拖动都先顿一下，菜单就抢在拖动前面弹出来（issue #42）。现在拖拽独占左键，
+ * 长按搬到右键：右键按着不动本来就没有别的含义。
  */
 const LONG_PRESS_MS = 480;
 /** 跃迁脉冲的时长（ms）。必须和 lamp.css 里 `edge-flash` 的一致。 */
 const PULSE_MS = 420;
-/** 折叠态悬停临时展开的时长（ms）。到点或鼠标移开就收回折叠态。 */
-const PEEK_MS = 3000;
-/**
- * 折叠态悬停多久才真的展开（ms）。
- *
- * **这个延迟是必须的，不是手感糖**：折叠态窗口只有 42px 宽（22px 档一颗点），
- * 而展开会把窗口撑到 174px —— 鼠标只是从灯旁边划过去，桌面上就突然多出一块
- * 牌盖住东西。240ms 是「停下来了」和「路过」的分界，比操作系统的 hover 提示
- * （通常 400ms+）短，不会让人觉得迟钝。移开不延迟，立刻收回。
- */
-const PEEK_DELAY_MS = 240;
 
 interface Props {
   aggregate: SignalState;
@@ -141,11 +134,12 @@ function formatAge(sinceMs: number, now: number): string {
 
 /** 「+N」标记的悬停说明：只说得出「还有几组」，说得出是哪几组。
  *
- *  这是灯上**唯一**保留的原生 `title`。根容器上原来那条全窗口 tooltip 已移除
- *  （2026-11-17）：折叠态 hover 240ms 就 peek 展开，而系统 tooltip 约 400ms+ 才弹，
- *  弹出来时牌已展开、正好盖在牌上。展开后牌面自带组名 / 状态 / 消息，那条 tooltip
- *  本就是冗余遮挡。这条挂在 `+N` 小标记上，说的是牌上确实看不见的信息，留着。
- *  和已删的那条用途不同 —— 复用一个字符串会让语义糊掉。 */
+ *  这是灯上**唯一**保留的原生 `title`。根容器上那条全窗口 tooltip 已移除
+ *  （2026-11-17，当时的理由是折叠态 hover 会展开、tooltip 正好盖上去；那个
+ *  悬停展开后来也删了，见 issue #42，但这条结论不变：展开后牌面自带组名 /
+ *  状态 / 消息，一条盖满整窗的 tooltip 只是冗余遮挡）。这条挂在 `+N` 小标记上，
+ *  说的是牌上确实看不见的信息，留着。和已删的那条用途不同 —— 复用一个字符串
+ *  会让语义糊掉。 */
 function moreGroupsTip(
   m: Messages,
   hidden: GroupView[],
@@ -173,30 +167,6 @@ function progressStyle(group: GroupView): React.CSSProperties | undefined {
   return { "--progress": String(group.stale_progress) } as React.CSSProperties;
 }
 
-/**
- * 同一个元素上既要能拖窗口、又要能响应单击和长按。
- *
- * 不能用 `data-tauri-drag-region`：它让系统在 mousedown 时接管鼠标，之后的
- * click 事件就不可靠了 —— 于是「点一下折叠」会时灵时不灵。改成自己判断：
- * 按下后位移超过阈值才算拖拽（此时才把拖拽交给系统），否则算点击或长按。
- *
- * **三种手势互斥，判据只有一条时间线**：
- *   - 按住不动满 `LONG_PRESS_MS` → 长按（圆环菜单），之后松开**不再**算点击；
- *   - 期间移动超过阈值 → 拖拽，长按作废、松开也不算点击；
- *   - 没超时也没移动就松开 → 单击。
- *
- * **单击是立刻执行的，没有等待窗口。** 这一版之前是「单击等 280ms 看是不是
- * 双击」，因为那时单击开收件箱、双击折叠，两者不能同时发生。现在折叠挪到了
- * 单击、双击取消（单击已经是折叠，双击等于折叠两次，纯属噪音），那 280ms
- * 就没有存在的理由了 —— 去掉它，点一下灯牌立刻就有反应。
- *
- * 只认主键，所以右键原地就能弹菜单，不会顺带被当成一次点击。
- *
- * `onPressStart` 在主键按下那一刻触发，和后续「判成点击还是拖拽」无关 ——
- * 现在用来取消折叠态的 hover 临时展开：那枚 240ms 定时器若落在系统原生拖拽
- * 期间才触发，窗口会在 `startDragging` 接管坐标之后突然变大 / 挪位，两者抢
- * 同一份窗口几何，表现就是不跟手、偏移（多屏 + 吸附时还会被吸到隔壁屏）。
- */
 /** 牌尾那几枚小动作必须**吃掉鼠标事件**。
  *
  *  `useDragOrClick` 挂在 `.lamp-root` 上：事件冒上去，按下会开始记拖拽原点、松开
@@ -206,44 +176,29 @@ function stopMouse(event: React.MouseEvent) {
   event.stopPropagation();
 }
 
-function useDragOrClick(
-  onClick: () => void,
-  onLongPress: () => void,
-  onPressStart: () => void,
-) {
+/**
+ * 左键：拖窗口，或者单击。**没有长按**。
+ *
+ * 不能用 `data-tauri-drag-region`：它让系统在 mousedown 时接管鼠标，之后的
+ * click 事件就不可靠了 —— 于是「点一下折叠」会时灵时不灵。改成自己判断：
+ * 按下后位移超过阈值才算拖拽（此时才把拖拽交给系统），否则算点击。
+ *
+ * **单击是立刻执行的，没有等待窗口。** 这一版之前是「单击等 280ms 看是不是
+ * 双击」，因为那时单击开收件箱、双击折叠，两者不能同时发生。现在折叠挪到了
+ * 单击、双击取消（单击已经是折叠，双击等于折叠两次，纯属噪音），那 280ms
+ * 就没有存在的理由了 —— 去掉它，点一下灯牌立刻就有反应。
+ *
+ * 只认主键 —— 右键那条时间线在 `useRightPress` 里，两边不共享状态。
+ */
+function useDragOrClick(onClick: () => void) {
   const origin = useRef<{ x: number; y: number } | null>(null);
   const dragging = useRef(false);
-  /** 这一轮按下已经变成长按了 —— 松开时不能再算一次单击。 */
-  const longPressed = useRef(false);
-  const timer = useRef<number | null>(null);
-
-  const clearTimer = () => {
-    if (timer.current !== null) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-  };
-
-  useEffect(() => () => clearTimer(), []);
 
   return {
     onMouseDown: (event: React.MouseEvent) => {
       if (event.button !== 0) return; // 只认主键
-      // 按下即冻结几何：取消还没到点的 peek 定时器、收掉已展开的 peek。
-      // 在 startDragging（移动超阈值之后才调）之前做，拖动期间窗口尺寸就不会变。
-      onPressStart();
       origin.current = { x: event.clientX, y: event.clientY };
       dragging.current = false;
-      longPressed.current = false;
-      clearTimer();
-      timer.current = window.setTimeout(() => {
-        timer.current = null;
-        longPressed.current = true;
-        // 长按成立后就把原点清掉：菜单一开窗口会变大，鼠标相对位置跟着变，
-        // 这时还留着原点的话，接下来任何一点移动都会被判成「拖窗口」。
-        origin.current = null;
-        onLongPress();
-      }, LONG_PRESS_MS);
     },
     onMouseMove: (event: React.MouseEvent) => {
       if (!origin.current || dragging.current) return;
@@ -253,20 +208,119 @@ function useDragOrClick(
       );
       if (moved < DRAG_THRESHOLD_PX) return;
       dragging.current = true;
-      // 开始拖了，长按作废 —— 否则拖到一半圆环会弹出来
-      clearTimer();
       if (inTauri) {
         getCurrentWindow().startDragging().catch(console.error);
       }
     },
     onMouseUp: () => {
-      clearTimer();
-      const wasClick = origin.current !== null && !dragging.current && !longPressed.current;
+      const wasClick = origin.current !== null && !dragging.current;
       origin.current = null;
       dragging.current = false;
-      longPressed.current = false;
       if (!wasClick) return;
       onClick();
+    },
+  };
+}
+
+/** 指针下那一格属于哪一组。`""` = 空白处 / 占位牌 → 灯自己那张菜单。 */
+function groupAt(target: EventTarget | null): string {
+  const element = target instanceof Element ? target.closest("[data-lamp-group]") : null;
+  return element instanceof HTMLElement ? (element.dataset.lampGroup ?? "") : "";
+}
+
+/**
+ * 右键：短按 = 原来那张原生菜单，按住 `LONG_PRESS_MS` = 圆环菜单。
+ *
+ * **为什么不能让 `contextmenu` 自己决定**：它在 macOS / WebKit 上是**按下**就发，
+ * 在 Windows / WebView2 上是**松开**才发。靠它判定的话，macOS 上菜单会在按下的
+ * 那一瞬冒出来，永远等不到长按；所以这里一律 `preventDefault`，由这条时间线
+ * 自己决定「什么时候弹、弹哪一张」。
+ *
+ * 挂在 **capture** 阶段（`onMouseDownCapture`）：牌尾那几枚小动作会
+ * `stopPropagation` 掉冒泡，但 capture 是从根往下走，照样收得到按下 —— 原来
+ * 在它们上面右键也能弹组菜单，这条不能丢。
+ *
+ * 松开用 `window` 上的监听：鼠标可能在窗口外松开（拖到屏幕上别处），
+ * 挂在自己的节点上就永远等不到那一下。
+ */
+function useRightPress(onShort: (group: string) => void, onHold: () => void) {
+  const press = useRef<{
+    group: string;
+    x: number;
+    y: number;
+    timer: number;
+    moved: boolean;
+  } | null>(null);
+  // 两个回调每帧都会变（闭包里带着 rows / now 这些）。用 ref 存最新的一份，
+  // 定时器与 window 监听只在按下时注册一次，却总调到这一次渲染的函数 ——
+  // 菜单里的「为什么在亮」应该反映按下那一刻的事实。
+  const latest = useRef({ onShort, onHold });
+  latest.current = { onShort, onHold };
+  const detach = useRef<(() => void) | null>(null);
+
+  const settle = (deliverShort: boolean) => {
+    const state = press.current;
+    press.current = null;
+    detach.current?.();
+    detach.current = null;
+    if (!state) return;
+    window.clearTimeout(state.timer);
+    // 位移超阈值 = 不是一次「原地右键」，什么都不弹（右键本来也没有拖动语义）
+    if (!deliverShort || state.moved) return;
+    latest.current.onShort(state.group);
+  };
+
+  useEffect(
+    () => () => {
+      // 卸载时收掉定时器与监听：否则 480ms 后会调一个已经卸载的组件（多灯下
+      // 关掉一盏灯时正好撞上）。
+      if (press.current) window.clearTimeout(press.current.timer);
+      detach.current?.();
+    },
+    [],
+  );
+
+  return {
+    onMouseDownCapture: (event: React.MouseEvent) => {
+      if (event.button !== 2) return;
+      // 按下就先挡掉 webview 自己的右键菜单（dev 下是「重新加载」那种）。
+      // `contextmenu` 两个平台时机不同，挡在这里最稳。
+      event.preventDefault();
+      // 上一轮万一没等到 mouseup（窗口失焦、鼠标被系统抢走），别让它残留
+      settle(false);
+      const state = {
+        group: groupAt(event.target),
+        x: event.clientX,
+        y: event.clientY,
+        timer: 0,
+        moved: false,
+      };
+      press.current = state;
+
+      const onMove = (move: MouseEvent) => {
+        if (Math.hypot(move.clientX - state.x, move.clientY - state.y) >= DRAG_THRESHOLD_PX) {
+          state.moved = true;
+        }
+      };
+      const onUp = (up: MouseEvent) => {
+        if (up.button !== 2) return;
+        settle(true);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+      detach.current = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+
+      state.timer = window.setTimeout(() => {
+        // 长按成立：菜单一开窗口就换成正方形，鼠标相对位置跟着变 —— 之后的
+        // 位移不再有意义，松手也不再算一次短按（所以这里就收掉这条时间线）。
+        press.current = null;
+        detach.current?.();
+        detach.current = null;
+        latest.current.onHold();
+      }, LONG_PRESS_MS);
     },
   };
 }
@@ -274,12 +328,10 @@ function useDragOrClick(
 /**
  * 弹某一组的右键菜单。菜单本身是原生的，见 Rust 侧的 `menu.rs`。
  *
- * 无论有没有组名都要 `preventDefault` —— 否则占位那块牌上会冒出 webview 自己的
- * 右键菜单（dev 模式下是「重新加载」那种），和这个应用格格不入。
+ * 组名用的是**按下那一刻**命中的那一格（`data-lamp-group`），不是松开那一刻的
+ * 位置 —— 菜单该跟着你按的地方走，哪怕手指已经把菜单「拖」出去几像素。
  */
-function openGroupMenu(event: React.MouseEvent, group: string, why: string[] = []) {
-  event.preventDefault();
-  event.stopPropagation();
+function openGroupMenu(group: string, why: string[] = []) {
   if (!inTauri) return;
   // 占位那块牌的名字是空的，它不对应任何真实的组 —— 组菜单对它只会藏掉一个叫 ""
   // 的组，什么也不会发生。这时弹的是**灯自己那张菜单**：第一次装上、还没接任何
@@ -291,9 +343,8 @@ function openGroupMenu(event: React.MouseEvent, group: string, why: string[] = [
   }
 }
 
-/** 空白处（牌之间、留白）的右键：吃掉 webview 自己的菜单，弹灯自己那张。 */
-function openLampMenu(event: React.MouseEvent) {
-  event.preventDefault();
+/** 灯自己那张（空白处 / 占位牌 / 小动作那一带）。 */
+function openLampMenu() {
   if (!inTauri) return;
   invoke("open_lamp_menu").catch(console.error);
 }
@@ -370,62 +421,16 @@ export function SignalLamp({
   const reduceMotion = useReducedMotion();
   const motionOn = effect !== "off" && !reduceMotion;
 
-  // 折叠态悬停**临时**展开：只改渲染 + 让 Rust 把窗口算大，**不改设置** —— 退出
-  // 重开仍是折叠态（这是这一项的验收之一）。3s 到点、或鼠标移开就回去。窗口尺寸
-  // 由 Rust 按同一个标志算（命令 `set_peek`；多灯下只有被指着的那盏会变），所以
-  // 前端和窗口不会打架。
-  const [peek, setPeek] = useState(false);
-
-  // 真的展开了（点一下 / 托盘）就把 peek 收掉，免得它残留着和设置打仗
-  useEffect(() => {
-    if (!collapsed) setPeek(false);
-  }, [collapsed]);
-
-  // 把「谁在被 hover」推给 Rust —— 它按这个把那个窗口算成展开态。
-  // 演示里绝对不能推：它会去改**真灯窗**的尺寸。
-  useEffect(() => {
-    if (!inTauri || preview) return;
-    invoke("set_peek", { peek }).catch(console.error);
-  }, [peek, preview]);
-
-  // 3s 到点自动收回。effect 挂在 `peek` 上：一直 hover 着也只数一次
-  useEffect(() => {
-    if (!peek) return;
-    const timer = window.setTimeout(() => setPeek(false), PEEK_MS);
-    return () => window.clearTimeout(timer);
-  }, [peek]);
-
-  // 悬停意图：进入后等 `PEEK_DELAY_MS` 才展开（理由见那个常量），移开立刻收回。
-  // 定时器单独持一个 ref，不放进 effect —— 它由鼠标事件驱动，不是渲染状态的派生。
-  const peekTimer = useRef<number | null>(null);
-  const armPeek = (event?: React.MouseEvent) => {
-    if (!collapsed) return;
-    // 按着主键时鼠标又移进灯（拖拽途中常见）不算「停下来查看」：此时若 arm，
-    // 240ms 后会在系统原生拖拽中途展开窗口，和它抢同一份窗口坐标。
-    if (event && event.buttons !== 0) return;
-    if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
-    peekTimer.current = window.setTimeout(() => {
-      peekTimer.current = null;
-      setPeek(true);
-    }, PEEK_DELAY_MS);
-  };
-  const disarmPeek = () => {
-    if (peekTimer.current !== null) {
-      window.clearTimeout(peekTimer.current);
-      peekTimer.current = null;
-    }
-    setPeek(false);
-  };
-  useEffect(
-    () => () => {
-      if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
-    },
-    [],
-  );
-
-  // 折叠设置 + 临时展开，合成「这一帧到底画哪一态」。**下面所有渲染分支都读它**，
-  // 别再直接读 `collapsed` —— 一处分歧就会画成「窗口是展开的大、内容却只有点」。
-  const expanded = !collapsed || peek;
+  // 折叠就是折叠。**0.6.15 起取消「悬停临时展开」**（`peek`，issue #42）：
+  // 那是「hover 改窗口几何、几何又决定 hover」的自激回路 —— 窗口在鼠标底下变大
+  // 的那一刻，WebKit 会按新的 tracking area 补发一次 mouseleave，`peek=false`
+  // 立刻把窗口缩回去，鼠标又落回灯上 → 240ms 后再展开，如此往复，表现为抽搐。
+  // 贴边时更明显：`keep_on_screen` 的 `grow_away_from_edges` 还要把整个窗口
+  // 让出一截，连带着内容一起跳。**调延迟治不了**，只能取消这条回路。
+  //
+  // 折叠态的内容自己够用：`fold_label` 能带组名 / 序号 / 状态，单击切换折叠态，
+  // 收件箱是完整事实 —— 没有一个「非悬停不可」的信息。
+  const expanded = !collapsed;
 
   const [flash, setFlash] = useState(false);
   const flashTimer = useRef<number | null>(null);
@@ -586,40 +591,32 @@ export function SignalLamp({
   const [menuOpen, setMenuOpen] = useState(false);
 
   // 告诉 Rust 菜单开了 / 关了。它据此把窗口算成正方形或者缩回去。
-  // 演示里绝对不能推：它会去改**真灯窗**的尺寸（同 `set_peek`）。
+  // 演示里绝对不能推：它会去改**真灯窗**的尺寸。
   useEffect(() => {
     if (!inTauri || preview) return;
     invoke("set_lamp_menu", { open: menuOpen }).catch(console.error);
   }, [menuOpen, preview]);
 
-  // 折叠态 hover 临时展开和圆环菜单是两件互斥的事：菜单一开就把 peek 收掉，
-  // 否则关掉菜单时窗口会先按「展开态」算一次，白闪一下。
-  useEffect(() => {
-    if (menuOpen) setPeek(false);
-  }, [menuOpen]);
-
-  // 切入穿透 / 展示模式时，前端这两个临时态要和 Rust 的 UiFlags 一起收掉。
-  // Rust 侧已经清了 ui.peek / ui.menu 并重算窗口；这里不跟的话，窗口缩回基础
-  // 尺寸而 React 还在画圆环 / 展开牌，内容被裁掉一半，而且穿透下收不到指针、
-  // 既关不掉菜单也等不到 mouseleave（menuOpen 没有自动超时）。展示模式下灯被
-  // 大屏盖住，同样没有任何 hover 能把它收回去。
+  // 切入穿透 / 展示模式时，前端这个临时态要和 Rust 的 UiFlags 一起收掉。
+  // 那边已经清了 `ui.menu` 并重算窗口；这里不跟的话，窗口缩回基础尺寸而 React
+  // 还在画圆环，内容被裁掉一半，而且穿透下收不到指针、菜单既点不掉也没有
+  // 自动超时。展示模式下灯被大屏盖住，同样没有任何指针能把它收回去。
   // 依赖是布尔值，所以托盘 / 快捷键改自启时重发 toggles 事件不会重复触发。
   useEffect(() => {
     if (!preview && (toggles.pass_through || toggles.stage)) {
-      setPeek(false);
       setMenuOpen(false);
     }
   }, [toggles.pass_through, toggles.stage, preview]);
 
   // hook 无条件调用（React 规则），预览时只是不把那组事件挂到根节点上。
-  // **长按 = 圆环菜单**始终不变；单击做什么由设置决定（默认折叠 / 展开）。
-  // 判据仍在 `useDragOrClick` 那一条时间线上：拖拽和长按优先，单击不抢它们。
+  // 单击做什么由设置决定（默认折叠 / 展开）；**右键长按 = 圆环菜单**。
+  // 两条时间线互不共享状态：左键只管单击 / 拖拽，右键只管短按菜单 / 长按圆环。
   const onClickLamp = () => {
     if (settings.click_action === "inbox") openInbox();
     else if (settings.click_action === "collapse") toggleCollapsed();
     // "none"：按下 / 松开照常判定，只是不产生动作
   };
-  const drag = useDragOrClick(onClickLamp, () => setMenuOpen(true), disarmPeek);
+  const drag = useDragOrClick(onClickLamp);
 
   // 牌上原来那枚「清除该组」的 × 已撤（见渲染里 `sign` 上方的说明），这条
   // `invoke("clear_group_state")` 的前端入口也就没有调用方了 —— 清除只剩右键菜单
@@ -659,15 +656,40 @@ export function SignalLamp({
           },
         ];
 
-  /** 预览里右键只吃掉原生菜单，不弹真灯那张（它会改这台机器的状态）。 */
-  const handleGroupMenu = (event: React.MouseEvent, group: string, why: string[] = []) => {
-    if (preview) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    openGroupMenu(event, group, why);
-  };
+  /**
+   * 一份「逐块牌的灯位事实」。六个灯槽共用它，右键菜单顶部那两行「为什么它在亮」
+   * 也用它 —— 两处必须同源，否则菜单会解释出和牌面不一样的原因。
+   */
+  const lightCtxOf = (group: GroupView): LightContext => ({
+    state: group.aggregate,
+    quiet: quietDim,
+    matchState: settings.sign_trigger_state,
+    from: settings.sign_trigger_from,
+    to: settings.sign_trigger_to,
+    staleProgress: group.stale_progress,
+    message: group.message,
+    pinned: settings.group_meta[group.name]?.order != null,
+  });
+
+  /** 右键菜单顶部那两行。按下那一刻才拼 —— 纯展示，没必要每帧为每块牌拼一遍。 */
+  const whyFor = (group: GroupView) =>
+    whyLines({ group, settings, ctx: lightCtxOf(group), lang, m, now, passThrough });
+
+  /**
+   * 右键时间线：短按弹原来那张原生菜单（组 / 灯自己），按住半秒呼出圆环。
+   *
+   * 判据和「弹哪一张」都在 `useRightPress` 里，这里只决定**弹什么**。预览里短按
+   * 什么都不弹 —— 那张原生菜单会去改这台机器的状态。
+   */
+  const rightPress = useRightPress(
+    (group) => {
+      if (preview) return;
+      const row = rows.find((item) => item.name === group);
+      if (row) openGroupMenu(group, whyFor(row));
+      else openLampMenu();
+    },
+    () => setMenuOpen(true),
+  );
 
   // 圆环菜单形态：窗口已经被 Rust 换成正方形，这一帧**只画圆环**。
   // 牌 / 气泡 / 角标一概不画 —— 它们的几何是给另一个尺寸的窗口算的。
@@ -764,18 +786,10 @@ export function SignalLamp({
     // 下边只在出错时亮、四个角各挂各的是同一帧里判出来的，不会出现
     // 「轨亮着、四枚灯却熄了」这种半套画面。
     // 九档里带参数的档位（指定状态 / 指定时段 / 沉默将尽、有消息、仅置顶）
-    // 都从这份 ctx 取值，六个槽共用一份参数。
+    // 都从这份 ctx 取值，六个槽共用一份参数。**构造在 `lightCtxOf` 一处** ——
+    // 右键菜单顶部那两行解释也读它，两处各写一遍迟早给出不一样的答案。
     const pinned = settings.group_meta[group.name]?.order != null;
-    const lightCtx: LightContext = {
-      state: group.aggregate,
-      quiet: quietDim,
-      matchState: settings.sign_trigger_state,
-      from: settings.sign_trigger_from,
-      to: settings.sign_trigger_to,
-      staleProgress: group.stale_progress,
-      message: group.message,
-      pinned,
-    };
+    const lightCtx = lightCtxOf(group);
     const edges = edgeLightKinds(settings.sign_lights, lightCtx);
     // 闪不闪和「画成什么样」是两件事，但都按**这块牌自己的**状态节奏走：
     // 同一盏灯里可以有牌在闪、有牌常亮。见 `lampStyle.ts::lightBlink`。
@@ -825,21 +839,15 @@ export function SignalLamp({
           : foldLabel === "state"
             ? signalLabel(lang, group.aggregate)
             : "";
-    // 右键：菜单最上面那两行「为什么它在亮」**在按下那一刻**才算 —— 纯展示，
-    // 没必要每次状态刷新都为每一行拼两段字符串。判据与点亮六格共用同一份
-    // `lightCtx`（见 `lib/lampWhy.ts`）。
-    const dotMenu = (event: React.MouseEvent) =>
-      handleGroupMenu(
-        event,
-        group.name,
-        whyLines({ group, settings, ctx: lightCtx, lang, m, now, passThrough }),
-      );
     // key 用下标：折叠后组名可能为空（占位那块），不能用名字当 key。
-    // 右键菜单在裸点档挂在点上，在窄板档挂在整行上 —— 后者点文字也该弹出组菜单。
+    // `data-lamp-group` 是右键时间线的唯一线索：按下时从 `event.target` 往上找
+    // 它就等于「按在了哪一组上」。挂在**每一格**上（裸点、窄板行、展开态牌），
+    // 空白处找不到 → 弹灯自己那张。
     const dot = (
       <motion.span
         key={index}
         className="dot lamp-dot"
+        data-lamp-group={group.name}
         data-state={group.aggregate}
         data-shape={shapes[group.aggregate]}
         /* 推迟期间：同形状、同颜色，只是不再闪、暗一档（见 lamp.css）。
@@ -847,7 +855,7 @@ export function SignalLamp({
         data-snoozed={snoozed || undefined}
         style={dotStyle}
         {...dotMotion}
-        onContextMenu={foldLabel === "none" ? dotMenu : undefined}
+        onContextMenu={(event) => event.preventDefault()}
       />
     );
 
@@ -858,6 +866,7 @@ export function SignalLamp({
         <div
           key={index}
           className="fold-row"
+          data-lamp-group={group.name}
           data-label={foldLabel}
           /* 折叠形态也要让人看出「这一组被推迟了」：收起来之后牌上只剩一颗点，
              一颗还在闪的红点比什么都催人。点变暗、词变灰，和展开态同一套。 */
@@ -866,7 +875,7 @@ export function SignalLamp({
              长组名会被省略号截断。原生 title 让用户 hover 时还能读到全名 ——
              不然「折叠省了宽度」就变成「名字再也看不全」了。 */
           title={foldText || undefined}
-          onContextMenu={dotMenu}
+          onContextMenu={(event) => event.preventDefault()}
         >
           {dot}
           <span className="fold-text">{foldText}</span>
@@ -876,6 +885,7 @@ export function SignalLamp({
       <div
         key={group.name || index}
         className="sign"
+        data-lamp-group={group.name}
         data-has-message={show.message && group.message ? "true" : "false"}
         /* 视觉分量：`need` = 正在等你动手，`calm` = 只是现在怎么样。
            判据在 `lampStyle.ts::toneOf`（有单测），CSS 按它给点径 / 牌底 /
@@ -928,7 +938,7 @@ export function SignalLamp({
         // 刚换了状态就闪一下（`pulses` 是这一帧跃迁的组名）。折叠态的点不带
         // 这个 —— 点的状态动画本身就会重放，重复闪反而糊。
         data-pulse={pulses.includes(group.name) || undefined}
-        onContextMenu={dotMenu}
+        onContextMenu={(event) => event.preventDefault()}
       >
         {/* 圆点也可以关掉（「牌上显示」里的第五个 chip）：有人只想要一块
             纯文字卡。关掉后文字自然左移，牌宽高一个像素都不变 —— 点本来
@@ -1095,18 +1105,19 @@ export function SignalLamp({
       // 其余各有一套；0.6.13 的三档（双闪 / 心跳 / 硬闪）只换灯珠的
       // `animation-name`，不画新层。系统「减少动态效果」时 CSS 把各档一律降级成静止。
       data-effect={effect}
-      // 根容器上**不挂 title**（2026-11-17）：折叠态 hover 240ms 就 peek 展开，
-      // 系统原生 tooltip 约 400ms+ 才弹，弹时牌已展开、正好盖在牌上。展开后牌面
-      // 自带组名 / 状态 / 消息，那条全窗口说明是纯冗余遮挡，已整体移除。
-      // 折起来的组名仍有 `+N` 自己那条 title（见下），不是信息全丢。
-      // 折叠态被指着时临时展开（见上），移开 / 超时收回。**进入带延迟**：
-      // 路过不该把窗口撑开；移开不延迟，立刻收回去。
-      onMouseEnter={armPeek}
-      onMouseLeave={disarmPeek}
-      // 空白处（牌之间、留白）也要吃掉右键，否则会冒出 webview 自己的菜单；
-      // 顺手弹的是灯自己那张（进设置 / 暂停 / 折叠 / 退出）。预览里只吃掉菜单。
-      onContextMenu={preview ? (event) => event.preventDefault() : openLampMenu}
+      // 根容器上**不挂 title**（2026-11-17）：原来那条全窗口 tooltip 会盖在牌上，
+      // 展开后牌面自带组名 / 状态 / 消息，它只是纯冗余遮挡。折起来的组名仍有
+      // `+N` 自己那条 title（见下），不是信息全丢。
+      //
+      // **不再有悬停临时展开**（issue #42）：鼠标停在折叠态的灯上什么都不发生，
+      // 要看牌面就单击切换。这一条同时去掉了「hover 改窗口几何」那条自激回路。
+      //
+      // 右键一律吃掉 webview 自己的菜单。**弹哪一张由 `useRightPress` 在松手时
+      // 决定**（短按 → 原生菜单，长按 → 圆环）—— macOS 的 `contextmenu` 在按下
+      // 就发、Windows 在松开才发，所以这里只负责挡，判断不交给它。
+      onContextMenu={(event) => event.preventDefault()}
       {...(preview ? {} : drag)}
+      {...(preview ? {} : rightPress)}
     >
       {expanded ? (
         <div className="sign-board" data-rows={rows.length}>

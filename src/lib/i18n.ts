@@ -1285,7 +1285,7 @@ export interface Messages {
   moreGroupsLead: string;
 
   /**
-   * 圆环菜单（长按灯触发）里那几项。
+   * 圆环菜单（右键按住灯触发）里那几项。
    *
    * 单独一组而不是复用托盘的 `pauseMonitoring` / `quit`：托盘那几句是**菜单项**
    * 的语气（「暂停监控」），而圆环里是**图标下的短标签**，位置只有 60px 宽，
@@ -1772,7 +1772,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       // ---- 收件箱 / 审批 -------------------------------------------------
       inboxLampRed: {
         title: "灯只说「有事」，细节在收件箱里",
-        body: "红色那块告诉你哪一组在等你批准，但不会把要执行的命令摊在桌面上。长按灯呼出圆环、或从托盘打开收件箱，才看得到「到底要我做什么」。",
+        body: "红色那块告诉你哪一组在等你批准，但不会把要执行的命令摊在桌面上。右键按住灯呼出圆环、或从托盘打开收件箱，才看得到「到底要我做什么」。",
       },
       inboxNeed: {
         title: "打开收件箱：需要你的排最前",
@@ -1820,10 +1820,10 @@ export const MESSAGES: Record<Lang, Messages> = {
       // ---- 灯上的手势 / 圆环菜单 -------------------------------------------
       menuLamp: {
         title: "灯上有三种手势",
-        body: "单击把整叠牌收成一颗灯、再点一下展开；按住约半秒呼出圆环；按住拖动则把灯挪到桌面别处。移动超过几个像素就算拖拽，不会误触成菜单。",
+        body: "单击把整叠牌收成一颗灯、再点一下展开；按住拖动把灯挪到桌面别处；**右键**按住约半秒呼出圆环。左键只管单击与拖拽，右键短按是这一组的操作菜单 —— 两条路各走各的，拖动不会再被菜单打断。",
       },
       menuRing: {
-        title: "长按半秒，四个动作绕成一圈",
+        title: "右键按住半秒，四个动作绕成一圈",
         body: "从上顺时针是收件箱 / 设置 / 暂停 / 退出，中心那颗始终是此刻的灯。方向键或数字键 1–4 能直达，Esc 收起；退出这种不可逆的动作单独用警示色。",
       },
       menuPaused: {
@@ -2192,8 +2192,8 @@ export const MESSAGES: Record<Lang, Messages> = {
     ttlThinking: "思考时的静默容忍",
     behaviorWindowTitle: "窗口与交互",
     clickAction: "单击灯做什么",
-    clickActionHint: "把最顺手的单击留给最常做的事。长按呼出的圆环菜单、拖拽、右键菜单都不变；默认仍是折叠 / 展开，升级不会改变现有手感。",
-    clickActionNoneHint: "「不做事」是防误点的最强一档：单击灯不会再有任何反应，拖拽、长按圆环菜单和右键菜单照常可用。",
+    clickActionHint: "把最顺手的单击留给最常做的事。右键短按的菜单、右键长按的圆环、拖拽都不变；默认仍是折叠 / 展开，升级不会改变现有手感。",
+    clickActionNoneHint: "「不做事」是防误点的最强一档：单击灯不会再有任何反应，拖拽、右键短按的菜单和右键长按的圆环照常可用。",
     clickActionLabels: { collapse: "折叠 / 展开", inbox: "打开收件箱", none: "不做事" },
     resetToGlobal: "恢复成跟随全局",
     styleHint:
@@ -2555,7 +2555,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       empty: "还没有组在汇报",
       foot: "只显示灯牌本来就有的信息 · 手动开启，不自动、不阻止休眠、不保存到下次启动",
       enter: "进入展示模式",
-      hint: "在鼠标所在的那块屏上铺一张大屏看板，方便远距离看或会议投屏。只显示组名、状态和持续时长，不搬收件箱详情、审批或命令；进入时收起临时的悬停展开与圆环菜单，退出后原样恢复。点击穿透开着时不会进入。",
+      hint: "在鼠标所在的那块屏上铺一张大屏看板，方便远距离看或会议投屏。只显示组名、状态和持续时长，不搬收件箱详情、审批或命令；进入时收起圆环菜单，退出后原样恢复。点击穿透开着时不会进入。",
       waitedFor: (span) => `已等 ${span}`,
       moreGroups: (count) => `另有 ${count} 组没有画出来`,
       lastDone: (span) => `最近一次完成在 ${span}前`,
@@ -3186,7 +3186,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       // ---- Inbox & approvals ---------------------------------------------
       inboxLampRed: {
         title: "The lamp says “something needs you”; the inbox says what",
-        body: "The red card tells you which group is waiting, but it does not paste the command onto your desktop. Long-press the lamp for the ring menu, or open the inbox from the tray, to see what you are actually being asked to do.",
+        body: "The red card tells you which group is waiting, but it does not paste the command onto your desktop. Right-press the lamp for the ring menu, or open the inbox from the tray, to see what you are actually being asked to do.",
       },
       inboxNeed: {
         title: "Open the inbox: what needs you comes first",
@@ -3234,10 +3234,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       // ---- Gestures / ring menu -------------------------------------------
       menuLamp: {
         title: "Three gestures on the lamp",
-        body: "A click folds the stack into one light and another click unfolds it; hold for about half a second to bring up the ring; hold and drag to move the lamp elsewhere. Moving a few pixels counts as a drag, so the menu never fires by accident.",
+        body: "A click folds the stack into one light and another click unfolds it; hold and drag to move the lamp elsewhere; **right-press** for about half a second to bring up the ring. The left button only clicks and drags, a short right-click is that group's action menu — the two paths never get in each other's way, so a drag no longer gets interrupted by a menu.",
       },
       menuRing: {
-        title: "Hold half a second: four actions in a ring",
+        title: "Right-press half a second: four actions in a ring",
         body: "Clockwise from the top: Inbox / Settings / Pause / Quit, with the current lamp always at the centre. Arrow keys or digits 1–4 jump straight to an item, Esc closes it; the irreversible Quit gets its own warning colour.",
       },
       menuPaused: {
@@ -3611,8 +3611,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     ttlThinking: "Silence while thinking",
     behaviorWindowTitle: "Window & interaction",
     clickAction: "Click on the lamp",
-    clickActionHint: "Give the cheapest gesture to the thing you do most. The long-press radial menu, dragging and right-click menus are unchanged; the default is still collapse / expand, so upgrading does not change any existing behaviour.",
-    clickActionNoneHint: "\"Do nothing\" is the strongest guard against accidental clicks: clicking the lamp does nothing at all, while dragging, the long-press radial menu and right-click menu still work.",
+    clickActionHint: "Give the cheapest gesture to the thing you do most. The short right-click menu, the right-press radial menu and dragging are unchanged; the default is still collapse / expand, so upgrading does not change any existing behaviour.",
+    clickActionNoneHint: "\"Do nothing\" is the strongest guard against accidental clicks: clicking the lamp does nothing at all, while dragging, the short right-click menu and the right-press radial menu still work.",
     clickActionLabels: { collapse: "Collapse / expand", inbox: "Open inbox", none: "Do nothing" },
     resetToGlobal: "Reset to follow global",
     styleHint:
@@ -3978,7 +3978,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       empty: "No groups are reporting yet",
       foot: "Only what the lamp already shows \u00b7 manual, never automatic, no sleep prevention, not kept for the next launch",
       enter: "Enter presentation mode",
-      hint: "Fills the screen under the cursor with a large board for reading at a distance or projecting in a meeting. It shows only group names, states and how long they have held \u2014 no inbox details, approvals or commands. Entering it folds away the temporary hover expansion and the ring menu, and restores both on exit. It will not open while click-through is on.",
+      hint: "Fills the screen under the cursor with a large board for reading at a distance or projecting in a meeting. It shows only group names, states and how long they have held \u2014 no inbox details, approvals or commands. Entering it folds away the ring menu and restores it on exit. It will not open while click-through is on.",
       waitedFor: (span) => `waiting ${span}`,
       moreGroups: (count) => `${count} more ${count === 1 ? "group" : "groups"} not shown`,
       lastDone: (span) => `last finished ${span} ago`,

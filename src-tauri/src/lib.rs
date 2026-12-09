@@ -104,17 +104,11 @@ struct UiFlags {
     /// 穿透开关每动一次就 +1。定时器到点时核对它，从而让「手动退出」「再开一次」
     /// 都作废旧的那个定时器 —— 比存 JoinHandle 再 abort 简单，也不会有锁竞争。
     pass_through_gen: u64,
-    /// 折叠态下正被鼠标指着、**临时**当展开态画的那盏灯的 label。
-    ///
-    /// 记 label 而不是一个 bool：多灯下悬停的是某一盏，只该展开那一盏，别的灯
-    /// 一动不动。一次只可能有一盏（鼠标只有一个），所以是 `Option` 不是集合。
-    /// 它**不是设置**，所以不落盘 —— 退出重开仍是用户选的折叠态。
-    peek: Option<String>,
     /// 圆环菜单正开着的那盏灯的 label。
     ///
-    /// 和 `peek` 同一套思路（记 label、不落盘、一次只可能有一盏），但用途不同：
-    /// `peek` 让窗口按**展开态**算，这个让窗口换成**正方形**（见
-    /// `config::menu_window_size`）—— 圆环画在灯牌外面，窗口不放大就会被
+    /// 记 label 而不是一个 bool：多灯下只有被长按的那一盏该变形，别的灯一动不动
+    /// 一次只可能有一盏，所以是 `Option` 不是集合。它让窗口换成**正方形**
+    /// （见 `config::menu_window_size`）—— 圆环画在灯牌外面，窗口不放大就会被
     /// `overflow: hidden` 裁掉，和右键菜单当初必须用原生菜单是同一个原因。
     ///
     /// 菜单一关就清空，窗口自然缩回内容尺寸。**不落盘**：菜单是瞬态界面，
@@ -131,7 +125,7 @@ struct UiFlags {
     stage_since_ms: u64,
     /// 进入前被收掉的瞬态状态，退出时按它恢复。
     ///
-    /// 为什么必须存快照而不是「退出时全清」：`peek` / `menu` 记的是某盏灯的
+    /// 为什么必须存快照而不是「退出时全清」：`menu` 记的是某盏灯的
     /// label，清掉就再也猜不回原来是哪一盏；穿透更不能被展示模式悄悄改掉。
     stage_previous: Option<stage::StagePrevious>,
 }
@@ -1038,8 +1032,8 @@ fn set_pass_through_impl(app: &tauri::AppHandle, enabled: bool) -> Result<(), St
         return Err(lang::text(lang).pass_through_no_escape.to_string());
     }
     // 展示模式与穿透互斥。作用域上 stage 不在 `in_pass_through_scope` 里，退出按钮
-    // 仍可点，但两件强状态叠在一起会互相踩：开启穿透会清 `peek` / `menu`，而
-    // 展示模式正拿着这两个字段的 `stage_previous` 快照准备退出时恢复；用户按了
+    // 仍可点，但两件强状态叠在一起会互相踩：开启穿透会清 `menu`，而
+    // 展示模式正拿着这个字段的 `stage_previous` 快照准备退出时恢复；用户按了
     // 穿透键也看不出任何变化（灯被大屏盖住了）。直接拒绝，比留半套状态好。
     if enabled && stage_on(app) {
         // 和展示模式那边一样，在**状态机拒绝点**发通知而不是在某一个入口发：
@@ -1073,11 +1067,10 @@ fn set_pass_through_impl(app: &tauri::AppHandle, enabled: bool) -> Result<(), St
         ui.pass_through_gen = ui.pass_through_gen.wrapping_add(1);
         let generation = ui.pass_through_gen;
         if enabled {
-            // 只收**临时**放大态：peek 和圆环菜单都是 UiFlags 里的瞬态，
-            // 穿透后收不到指针，既关不掉、又会撑住一块放大的窗口（正方形
-            // 196×196）。用户存下来的外形 / 折叠设置一律不动（§3.15 第 3 条）。
+            // 只收**临时**放大态：圆环菜单是 UiFlags 里的瞬态，穿透后收不到指针，
+            // 既关不掉、又会撑住一块放大的窗口（正方形 196×196）。用户存下来的
+            // 外形 / 折叠设置一律不动（§3.15 第 3 条）。
             // 前端收到 TOGGLES_EVENT 后会同步收掉自己的 React 状态。
-            ui.peek = None;
             ui.menu = None;
             // 截止时刻只在「开启这一刻」按设置算一次：之后用户改了档位也不该
             // 把正在跑的这轮改掉，否则「5 分钟后恢复」会突然变成 60 分钟。
@@ -1093,7 +1086,7 @@ fn set_pass_through_impl(app: &tauri::AppHandle, enabled: bool) -> Result<(), St
         }
         (ui.pass_through_auto_off_at_ms, generation)
     };
-    // 气泡高度、菜单形态、peek 都参与窗口几何，状态一变就得重算一遍。
+    // 气泡高度、菜单形态都参与窗口几何，状态一变就得重算一遍。
     // **不重算的例外**：暂停角标 / 穿透角灯都是绝对定位、不占牌身宽度和点位，
     // 曾经按角标数加宽窗口会把整排灯珠推偏，别把它加回来。
     let settings = current_settings(app);
@@ -1173,14 +1166,13 @@ pub(crate) fn set_stage_impl(app: &tauri::AppHandle, enabled: bool) -> Result<()
     let lang = current_lang(app);
     // 一次性读完，窗口操作期间不持锁：present 会同步问显示器，而状态锁在
     // 热路径上也一直有人要（§ issue #4 的锁序教训）。
-    let (active, pass_through, peek, menu, previous) = {
+    let (active, pass_through, menu, previous) = {
         // `State` 是临时值，直接 `.lock()` 会 E0716（借用活得比它久）。
         let ui_state = app.state::<SharedUi>();
         let ui = ui_state.lock_or_recover();
         (
             ui.stage,
             ui.pass_through,
-            ui.peek.clone(),
             ui.menu.clone(),
             ui.stage_previous.clone(),
         )
@@ -1224,17 +1216,15 @@ pub(crate) fn set_stage_impl(app: &tauri::AppHandle, enabled: bool) -> Result<()
             ui.stage_since_ms = since;
             ui.stage_previous = Some(stage::StagePrevious {
                 pass_through,
-                peek,
                 menu,
             });
-            // 只收临时放大态 / 圆环：它们会撑住一块放大的透明窗口，而展示模式
-            // 期间没人去 hover。审批气泡由 `approval_area` 归零，数据本身不删。
-            ui.peek = None;
+            // 只收圆环：它会撑住一块放大的透明窗口，而展示模式期间没人去点它。
+            // 审批气泡由 `approval_area` 归零，数据本身不删。
             ui.menu = None;
         }
     } else {
         // 先收窗口，再按快照恢复。恢复穿透时**不**再走 `set_pass_through_impl`：
-        // 那条路会重建托盘、发事件、清 peek/menu，把刚恢复的快照又洗掉一遍。
+        // 那条路会重建托盘、发事件、清 menu，把刚恢复的快照又洗掉一遍。
         stage::dismiss(app);
         let prev = previous.unwrap_or_default();
         {
@@ -1244,14 +1234,13 @@ pub(crate) fn set_stage_impl(app: &tauri::AppHandle, enabled: bool) -> Result<()
             ui.stage_since_ms = 0;
             ui.stage_previous = None;
             ui.pass_through = prev.pass_through;
-            ui.peek = prev.peek;
             ui.menu = prev.menu;
         }
         // 按恢复后的穿透值对齐所有灯窗（幂等，且不发第二次事件）。
         sync_pass_through_windows(app);
     }
 
-    // peek / menu / 气泡都参与窗口几何，状态一变就得重算一遍。
+    // menu / 气泡都参与窗口几何，状态一变就得重算一遍。
     let settings = current_settings(app);
     let snapshot = current_snapshot(app);
     sync_layout(app, &settings, &snapshot, false);
@@ -1355,45 +1344,15 @@ pub(crate) fn reset_lamp_positions_impl(app: &tauri::AppHandle) -> usize {
     lamps::reset_positions(app, &specs)
 }
 
-/// 折叠态被鼠标指着时**临时**展开（3s 或移开就回去）。
-///
-/// 只影响渲染和窗口尺寸，**不改设置** —— 退出重开仍是折叠态（这是这一项的验收
-/// 之一）。`window` 由 Tauri 注入，所以多灯下只有被指着的那一盏会展开，别的灯
-/// 一动不动（见 `effective_collapsed`）。
-#[tauri::command]
-fn set_peek(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    peek: bool,
-) -> Result<(), String> {
-    {
-        let ui_state = app.state::<SharedUi>();
-        let mut ui = ui_state.lock_or_recover();
-        if peek {
-            ui.peek = Some(window.label().to_string());
-        } else if ui.peek.as_deref() == Some(window.label()) {
-            // **只清自己那一条**：新窗口挂载时也会发一次 `peek: false`，不能顺手把
-            // 另一盏正被 hover 的灯收掉。
-            ui.peek = None;
-        }
-    }
-    // 尺寸跟着「实际折叠与否」变，所以要重算一遍所有窗口的布局。
-    let settings = current_settings(&app);
-    let snapshot = current_snapshot(&app);
-    // hover / 圆环菜单本身就会改变尺寸，增量判断够用，不必强制重设。
-    sync_layout(&app, &settings, &snapshot, false);
-    Ok(())
-}
-
 /// 打开 / 关闭某一盏灯上的圆环菜单。
 ///
 /// 打开时窗口换成正方形（`config::menu_window_size`）—— 圆环画在灯牌外面，
 /// 窗口不放大就会被 `overflow: hidden` 裁掉。关掉后自动缩回内容尺寸。
 ///
 /// **为什么不用原生菜单**（`menu.rs` 那套）：圆环的形状、动效和「中心那颗灯珠」
-/// 原生菜单都做不出来。原生菜单仍然留着（右键），两条入口各管一件事 ——
-/// 右键是「这一组的操作」（改名 / 静音 / 隐藏 / 手动状态），长按圆环是
-/// 「灯本身的动作」（收件箱 / 设置 / 暂停 / 退出）。
+/// 原生菜单都做不出来。原生菜单仍然留着（右键短按），两条入口各管一件事 ——
+/// 右键短按是「这一组的操作」（改名 / 静音 / 隐藏 / 手动状态），右键按住半秒的
+/// 圆环是「灯本身的动作」（收件箱 / 设置 / 暂停 / 退出）。
 ///
 /// `window` 由 Tauri 注入，所以多灯下只有被长按的那一盏会变形，别的灯一动不动。
 #[tauri::command]
@@ -1408,13 +1367,13 @@ fn set_lamp_menu(
         if open {
             ui.menu = Some(window.label().to_string());
         } else if ui.menu.as_deref() == Some(window.label()) {
-            // 只清自己那一条（同 `set_peek`）：另一盏灯的菜单不该被这个窗口关掉
+            // 只清自己那一条：另一盏灯的菜单不该被这个窗口关掉
             ui.menu = None;
         }
     }
     let settings = current_settings(&app);
     let snapshot = current_snapshot(&app);
-    // hover / 圆环菜单本身就会改变尺寸，增量判断够用，不必强制重设。
+    // 圆环菜单本身就会改变尺寸，增量判断够用，不必强制重设。
     sync_layout(&app, &settings, &snapshot, false);
     Ok(())
 }
@@ -2864,26 +2823,6 @@ fn visible_group_names(settings: &Settings, snapshot: &Snapshot) -> Vec<String> 
     groups.into_iter().map(|group| group.name.clone()).collect()
 }
 
-/// 某个灯窗这一帧**实际**是不是折叠态：设置里折叠了，且它没在被悬停临时展开。
-///
-/// `peek` 只是「临时当展开态画」，**不改设置** —— 退出重开仍是折叠态。
-///
-/// **主灯（`apply_window_size`）和组灯（`lamp_specs`）都必须用它**，而且前端渲染
-/// 也必须按同一条件切 —— 前端画展开、窗口按折叠算（或反过来）就会被
-/// `overflow: hidden` 裁掉一块（红线 1）。
-fn effective_collapsed(app: &tauri::AppHandle, settings: &Settings, label: &str) -> bool {
-    if !settings.collapsed {
-        return false;
-    }
-    let peeking = app
-        .state::<SharedUi>()
-        .lock_or_recover()
-        .peek
-        .as_deref()
-        == Some(label);
-    !peeking
-}
-
 /// 这一帧是否走「每组分灯」。
 ///
 /// 两个条件缺一不可：布局选的是 `PerGroup`，且可见组数没超过硬上限。超过就**回落
@@ -2941,8 +2880,11 @@ fn lamp_specs(app: &tauri::AppHandle, settings: &Settings, snapshot: &Snapshot) 
                     size: config::menu_window_size(),
                 };
             }
-            // 折叠 / 展开按**这个灯窗**自己被 hover 与否算（多灯下各算各的）
-            let collapsed = effective_collapsed(app, settings, &label);
+            // 折叠 / 展开只看设置。**折叠态没有「临时展开」了**（issue #42）：
+            // 那套 hover 会改窗口几何，而几何变化又反过来改 hover，自激抽搐。
+            // 窗口和前端读同一个 `settings.collapsed`，不会出现「窗口是大的、
+            // 内容只有点」。
+            let collapsed = settings.collapsed;
             let has_message = !collapsed
                 && settings.show.message
                 && snapshot
@@ -2965,7 +2907,7 @@ fn lamp_specs(app: &tauri::AppHandle, settings: &Settings, snapshot: &Snapshot) 
 ///
 /// **锁里只算计划，窗口操作一律在锁外**。`open` 最终会调
 /// `WebviewWindowBuilder::build()`，从非主线程发起时会阻塞等主事件循环；而主线程上
-/// 的 `set_peek` / `set_settings` 也要调进这里抢同一把锁 —— 抱着锁建窗，两边就是
+/// 的 `set_lamp_menu` / `set_settings` 也要调进这里抢同一把锁 —— 抱着锁建窗，两边就是
 /// 互等（issue #4）。所以固定三步：锁内 `plan` → 锁外动窗口 → 锁内 `commit`。
 ///
 /// **建 / 关还要再离开调用方的栈**（见 [`lamp_worker`]）：在 Windows 上就地建窗会
@@ -3178,9 +3120,9 @@ fn apply_window_size(
     // 展开态是一叠牌，折叠态是一列 / 一排格 —— 两套几何，见 config.rs。
     // 多灯模式下主灯只看全局（各组交给各自的灯），所以这里拿的是「主灯该画的组」。
     let groups = main_window_groups(settings, snapshot);
-    // 悬停临时展开也算「不折叠」（见 `effective_collapsed`）—— 前端会按同一个条件
-    // 渲染，两边不一致就会裁内容。
-    let collapsed = effective_collapsed(app, settings, "main");
+    // 折叠只看设置（同 `lamp_specs`）：折叠态没有悬停临时展宽这回事了。
+    // 前端按同一个 `settings.collapsed` 渲染，两边不一致就会裁内容。
+    let collapsed = settings.collapsed;
     // 待审批的气泡挂在牌子下面（见 `approval_area`）：有多条就多占一份高度。
     let (bubble_w, bubble_h) = approval_area(app);
     let (width, height) = if menu_open {
@@ -3247,7 +3189,7 @@ fn apply_window_size(
     }
 }
 
-/// 某一盏灯上的圆环菜单是不是开着（同 `effective_collapsed` 那套 label 判据）。
+/// 某一盏灯上的圆环菜单是不是开着（记 label，多灯下各算各的）。
 fn lamp_menu_open(app: &tauri::AppHandle, label: &str) -> bool {
     app.state::<SharedUi>()
         .lock_or_recover()
@@ -3599,7 +3541,6 @@ pub fn run() {
             uninstall_app,
             set_pass_through,
             set_stage,
-            set_peek,
             get_stats,
             get_history,
             get_timeline,

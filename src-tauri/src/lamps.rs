@@ -117,7 +117,7 @@ pub struct OpenSpec {
 ///
 /// 为什么要分两步：`open` 最终会调 `WebviewWindowBuilder::build()`，而从非主线程
 /// 建窗是「投递给主事件循环 + 阻塞等回执」。如果算计划时还握着 `Lamps` 锁，主线程
-/// 上的 `set_peek` / `set_settings` 也会来要同一把锁 —— 两边互等，整个应用冻住
+/// 上的 `set_lamp_menu` / `set_settings` 也会来要同一把锁 —— 两边互等，整个应用冻住
 /// （见 issue #4）。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {

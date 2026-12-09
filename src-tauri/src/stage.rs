@@ -139,12 +139,11 @@ pub fn stage_rect(position: (i32, i32), size: (u32, u32), scale: f64) -> Option<
 
 /// 进入展示模式前的那份瞬态状态。退出时按它恢复，不写回 Settings。
 ///
-/// `peek` / `menu` 存的是 label 而不是 bool —— 多灯下只恢复被收掉的那一盏，
-/// 否则「退出展示模式」会把所有灯都展开一遍。
+/// `menu` 存的是 label 而不是 bool —— 多灯下只恢复被收掉的那一盏，
+/// 否则「退出展示模式」会把所有灯的圆环都弹出来一遍。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StagePrevious {
     pub pass_through: bool,
-    pub peek: Option<String>,
     pub menu: Option<String>,
 }
 
@@ -507,14 +506,11 @@ mod tests {
     fn previous_keeps_the_exact_lamp_label() {
         let previous = StagePrevious {
             pass_through: false,
-            peek: Some("main".to_string()),
             menu: Some("lamp-build-a1b2".to_string()),
         };
-        assert_eq!(previous.peek.as_deref(), Some("main"));
         assert_eq!(previous.menu.as_deref(), Some("lamp-build-a1b2"));
         assert_eq!(StagePrevious::default(), StagePrevious {
             pass_through: false,
-            peek: None,
             menu: None,
         });
     }
