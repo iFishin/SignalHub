@@ -1005,3 +1005,72 @@ describe("展示模式：版式、尺度与信息量", () => {
     expect(stageCss).toContain(".stage-empty-last");
   });
 });
+
+/**
+ * 0.6.15：两处入场动画从 `motion` 换成纯 CSS。
+ *
+ * 摘掉那个依赖省下的是**整个运行时**（bundle 763.9 → 634.7 KB，gzip 242.8 →
+ * 200.4 KB），而它只干这两件事。所以真正要钉住的是「换完之后还动、还受
+ * 减少动态效果管、还没把原来那条状态动画挤掉」。
+ */
+describe("入场动画：从 motion 换成 CSS", () => {
+  it("灯珠入场只碰 transform，且由 @starting-style 触发", () => {
+    const enter = /\.dot\[data-enter\]\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(enter, "找不到灯珠入场的过渡规则").not.toBe("");
+    expect(enter).toContain("transition: transform");
+    // **不能带 opacity**：那一条上压着状态动画、安静模式的 .15 和推迟的 filter，
+    // 加 420ms 过渡会让悬停点亮 / 推进推迟全部慢半拍。
+    expect(enter, "opacity 上已经有三样东西，别再来一条过渡").not.toContain("opacity");
+    expect(lampCss).toContain("@starting-style");
+    // 媒体查询必须圈住它：系统开了「减少动态效果」就不该有这一下
+    expect(lampCss).toMatch(
+      /@media \(prefers-reduced-motion: no-preference\)[\s\S]*?\.dot\[data-enter\]/,
+    );
+  });
+
+  it("灯珠的逐状态 animation 一条都没被动过", () => {
+    // 入场走的是 transition，不占 animation —— 所以十条 `var(--anim-x)` 必须原样
+    // 还在。少了哪条，那个状态就不闪了（静默变哑）。
+    for (const state of [
+      "thinking",
+      "working",
+      "done",
+      "attention",
+      "permission",
+      "error",
+      "idle",
+      "stale",
+      "offline",
+      "off",
+    ]) {
+      expect(lampCss, `${state} 的动画规则不见了`).toContain(
+        `.dot[data-state="${state}"] {`,
+      );
+    }
+    expect(lampCss).toContain("animation: var(--anim-permission, pulse 900ms");
+  });
+
+  it("圆环的依次弹出仍由一个数决定延迟", () => {
+    expect(lampCss).toContain("@keyframes menu-core-in");
+    expect(lampCss).toContain("@keyframes menu-item-in");
+    // 第几项 → 晚多久，只有 --menu-i 一处真值（LampMenu 写在 slot 上，子元素继承）
+    expect(lampCss).toContain("animation-delay: calc(50ms + var(--menu-i, 0) * 35ms)");
+    expect(lampMenuSource).toContain('"--menu-i": index');
+    // 定位与动画必须落在两个不同的元素上：scale 和 translate 抢同一个 transform
+    // 会把菜单项全挤到中心（原来 motion 那条注释说的就是这件事）。
+    expect(lampCss).toMatch(/\.lamp-menu-slot\s*\{[^}]*transform: translate/);
+    expect(lampMenuSource).toContain('<span key={item.id} className="lamp-menu-slot"');
+  });
+
+  it("两个组件都不再引用 motion", () => {
+    for (const [name, source] of [
+      ["SignalLamp.tsx", lampSource],
+      ["LampMenu.tsx", lampMenuSource],
+    ] as const) {
+      expect(source, `${name} 还在引 motion`).not.toContain("motion/react");
+      expect(source, `${name} 还在用 motion 的标签`).not.toMatch(/<motion\./);
+    }
+    // 减少动态效果改由 CSS 判，组件里不该再留一份判断（两处真值会打架）
+    expect(lampSource).not.toContain("useReducedMotion");
+  });
+});

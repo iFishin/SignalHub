@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { motion, useReducedMotion } from "motion/react";
 import { inTauri } from "../lib/env";
 import { requestSettingsTab } from "../lib/settingsIntent";
 import { signalLabel, justFinishedLabel } from "../lib/signals";
@@ -416,10 +415,10 @@ export function SignalLamp({
   // 所以这里一行都不用改 —— 时长仍由 `--anim-*` 给。
   const effect = settings.effect;
   const haloAnims = effect === "breathe" ? resolveHaloAnimations(settings) : null;
-  // motion 弹簧也尊重系统的「减少动态效果」。motion 的 useReducedMotion 返回
-  // boolean | null（null = 未检测），按 falsy 处理。
-  const reduceMotion = useReducedMotion();
-  const motionOn = effect !== "off" && !reduceMotion;
+  // 灯珠入场那一下的开关。**「减少动态效果」不再由这里判**：那条改由 CSS 的
+  // `@media (prefers-reduced-motion: no-preference)` 圈住（见 lamp.css）——
+  // 系统设置一改就立刻生效，不用等 React 重渲染。
+  const enterOn = effect !== "off";
 
   // 折叠就是折叠。**0.6.15 起取消「悬停临时展开」**（`peek`，issue #42）：
   // 那是「hover 改窗口几何、几何又决定 hover」的自激回路 —— 窗口在鼠标底下变大
@@ -782,17 +781,9 @@ export function SignalLamp({
       // **按组名算**，所以同一块牌每次重渲染、每次重启都停在自己那个相位上。
       "--rhythm-delay": rhythm,
     } as React.CSSProperties;
-    // 效果不是「关闭」、也没开「减少动态效果」时，灯珠用 motion 弹簧入场。
-    // spring 比 ease-out 更「灵动」——有一点过冲，像灯珠落到了位。
-    // 只动 opacity 和 scale：**不改盒模型**，scale 走 transform 合成层，
-    // 不触发重排（红线 2 只限制「常驻循环动画」，一次性弹簧不在此列）。
-    const dotMotion = motionOn
-      ? {
-          initial: { opacity: 0, scale: 0.6 },
-          animate: { opacity: 1, scale: 1 },
-          transition: { type: "spring" as const, stiffness: 300, damping: 18, duration: 0.42 },
-        }
-      : {};
+    // 灯珠入场（`data-enter` → lamp.css 的 `@starting-style`）：只在「效果」不是
+    // 「关闭」时挂。**不在这里判「减少动态效果」**，那条归 CSS 的媒体查询管。
+    // 只动 transform：不改盒模型，也不触发重排。
     // 六个灯位共用**这一份**逐块牌事实。判据在 `lampStyle.ts::lightOn`
     // （纯函数、有单测）；每个槽各自拿自己的 trigger 去问，所以上边常亮、
     // 下边只在出错时亮、四个角各挂各的是同一帧里判出来的，不会出现
@@ -857,7 +848,7 @@ export function SignalLamp({
     // 它就等于「按在了哪一组上」。挂在**每一格**上（裸点、窄板行、展开态牌），
     // 空白处找不到 → 弹灯自己那张。
     const dot = (
-      <motion.span
+      <span
         key={index}
         className="dot lamp-dot"
         data-lamp-group={group.name}
@@ -866,8 +857,8 @@ export function SignalLamp({
         /* 推迟期间：同形状、同颜色，只是不再闪、暗一档（见 lamp.css）。
            **形状和颜色都不改** —— 改了就变成「另一个状态」了，而它仍然在等你批准。 */
         data-snoozed={snoozed || undefined}
+        data-enter={enterOn ? "1" : undefined}
         style={dotStyle}
-        {...dotMotion}
         onContextMenu={(event) => event.preventDefault()}
       />
     );
@@ -960,12 +951,12 @@ export function SignalLamp({
             纯文字卡。关掉后文字自然左移，牌宽高一个像素都不变 —— 点本来
             就在 flex 行里，不参与 `sign_width` / `sign_height`。 */}
         {show.dot && (
-          <motion.span
+          <span
             className="dot"
             data-state={group.aggregate}
             data-shape={shapes[group.aggregate]}
+            data-enter={enterOn ? "1" : undefined}
             style={dotStyle}
-            {...dotMotion}
           />
         )}
         <div className="sign-body">

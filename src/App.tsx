@@ -1,10 +1,6 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { SignalLamp } from "./components/SignalLamp";
-import { SettingsPanel } from "./components/SettingsPanel";
-import { InboxWindow } from "./components/InboxWindow";
-import { DemoWindow } from "./components/DemoWindow";
-import { StageWindow } from "./components/StageWindow";
 import { useSignal } from "./lib/useSignal";
 import { useSettingsState } from "./lib/useSettings";
 import { useTheme } from "./lib/theme";
@@ -16,6 +12,31 @@ import { useLangPush } from "./lib/i18n";
 import { inTauri, windowGroup, windowKind } from "./lib/env";
 import { perGroupActive } from "./lib/lampLayout";
 import { REPORTABLE_SIGNALS } from "./lib/types";
+
+/**
+ * **四个非灯窗口的组件都是懒加载的。**
+ *
+ * 五个窗口共用同一个 bundle（都是 `index.html`，靠 `?window=` 分流），而灯窗是
+ * 唯一常驻、且每次启动第一个画出来的那个 —— 它却要连带解析 `SettingsPanel`
+ * 那 7000 行和它拉进来的整张设置页依赖图，然后一个字都用不上。
+ *
+ * `lazy` 只在**那个窗口真的渲染它**时才去取 chunk：灯窗永远不会渲染这四个，
+ * 所以那几次 `import()` 一次都不会发。代价是设置窗 / 收件箱首次打开要多等一次
+ * 本地读盘（它们是启动时就加载好、隐藏着的，用户真正打开时早读完了），途中
+ * 由 `Suspense` 兜一个空帧。
+ */
+const SettingsPanel = lazy(() =>
+  import("./components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })),
+);
+const InboxWindow = lazy(() =>
+  import("./components/InboxWindow").then((m) => ({ default: m.InboxWindow })),
+);
+const DemoWindow = lazy(() =>
+  import("./components/DemoWindow").then((m) => ({ default: m.DemoWindow })),
+);
+const StageWindow = lazy(() =>
+  import("./components/StageWindow").then((m) => ({ default: m.StageWindow })),
+);
 
 /**
  * dev 调试：按 1–8 直接切状态。走的是与 HTTP 上报完全相同的 Store 路径，
@@ -91,17 +112,32 @@ export default function App() {
   const finished = useFinished(snapshot, kind === "inbox" || kind === "light");
 
   if (kind === "demo") {
-    return <DemoWindow />;
+    // 四个懒加载组件各自包一层 `Suspense`，fallback 是 `null`：这些窗口本来
+    // 就要么是隐藏着的（设置 / 收件箱，启动时预加载），要么是用户主动打开的
+    // 大屏 —— 空一帧比放一个「加载中」更像这个应用（它没有一个能通用的骨架）。
+    return (
+      <Suspense fallback={null}>
+        <DemoWindow />
+      </Suspense>
+    );
   }
 
   if (kind === "settings") {
-    return <SettingsPanel snapshot={snapshot} />;
+    return (
+      <Suspense fallback={null}>
+        <SettingsPanel snapshot={snapshot} />
+      </Suspense>
+    );
   }
 
   // 展示模式：独立大屏窗口。复用同一份快照 / 设置订阅，但另画一套版式 ——
   // 绝不把灯牌的 --size 抬到几百（那些写死 px 的圆环、气泡、描边会一起崩）。
   if (kind === "stage") {
-    return <StageWindow snapshot={snapshot} settings={settings} />;
+    return (
+      <Suspense fallback={null}>
+        <StageWindow snapshot={snapshot} settings={settings} />
+      </Suspense>
+    );
   }
 
   // 收件箱：和设置窗共用同一份快照订阅与审批订阅，只是换一个组件画。
@@ -109,13 +145,15 @@ export default function App() {
   // Rust 的登记表里，任何入口都得经过它。
   if (kind === "inbox") {
     return (
-      <InboxWindow
-        snapshot={snapshot}
-        approvals={approvals}
-        decide={decide}
-        finished={finished.state}
-        onFinishedAck={finished.ack}
-      />
+      <Suspense fallback={null}>
+        <InboxWindow
+          snapshot={snapshot}
+          approvals={approvals}
+          decide={decide}
+          finished={finished.state}
+          onFinishedAck={finished.ack}
+        />
+      </Suspense>
     );
   }
 

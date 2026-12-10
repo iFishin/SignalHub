@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
 import { useMessages } from "../lib/i18n";
 import type { SignalState } from "../lib/types";
 
@@ -53,7 +52,6 @@ function angleOf(index: number, count: number): number {
 
 export function LampMenu({ items, aggregate, onClose, preview = false }: Props) {
   const m = useMessages();
-  const reduceMotion = useReducedMotion();
   const count = items.length;
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [active, setActive] = useState(0);
@@ -128,8 +126,10 @@ export function LampMenu({ items, aggregate, onClose, preview = false }: Props) 
       />
 
       {/* 中心：当前状态那颗灯珠。点它也是关闭 —— 手已经在中心了，
-          往回点一下比去找空白处更顺手。 */}
-      <motion.button
+          往回点一下比去找空白处更顺手。
+          入场（`menu-core-in`）由 CSS 给，「减少动态效果」也在那边的媒体查询里
+          一起挡掉，所以这里不再有按平台的判断。 */}
+      <button
         type="button"
         className="lamp-menu-core"
         data-state={aggregate}
@@ -137,16 +137,9 @@ export function LampMenu({ items, aggregate, onClose, preview = false }: Props) 
         aria-label={m.lampMenuCloseHint}
         tabIndex={preview ? -1 : 0}
         onClick={preview ? undefined : onClose}
-        initial={reduceMotion ? false : { scale: 0.7, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        transition={
-          reduceMotion
-            ? { duration: 0 }
-            : { type: "spring", stiffness: 420, damping: 26, delay: 0.04 }
-        }
       >
         <span className="dot lamp-menu-dot" data-state={aggregate} data-shape="circle" />
-      </motion.button>
+      </button>
 
       {items.map((item, index) => {
         const angle = angleOf(index, count);
@@ -155,17 +148,21 @@ export function LampMenu({ items, aggregate, onClose, preview = false }: Props) 
         // CSS 再乘 `--menu-radius` 摆到圆环上 —— 半径只有那一个真值
         // （和 Rust 的 MENU_RADIUS 对齐，见 config.rs）。
         //
-        // **定位在 `slot` 上，动画在里面的 `button` 上**：motion 的 scale 走的是
+        // **定位在 `slot` 上，动画在里面的 `button` 上**：入场动画的 scale 走的是
         // 元素自己的 `transform`，如果定位也靠 transform，两者会互相覆盖
         // （scale 会把 translate 顶掉，菜单项全挤到中心）。
+        //
+        // `--menu-i` 只给「依次弹出」用：CSS 拿它算 `animation-delay`，所以
+        // 第几项决定晚多久这件事仍然只有一处真值（这里）。
         const style = {
           "--menu-x": Math.cos(rad).toFixed(4),
           "--menu-y": Math.sin(rad).toFixed(4),
+          "--menu-i": index,
         } as React.CSSProperties;
 
         return (
           <span key={item.id} className="lamp-menu-slot" style={style}>
-            <motion.button
+            <button
               type="button"
               role="menuitem"
               id={`lamp-menu-item-${item.id}`}
@@ -187,25 +184,12 @@ export function LampMenu({ items, aggregate, onClose, preview = false }: Props) 
                 onClose();
                 item.onSelect();
               }}
-              initial={reduceMotion ? false : { scale: 0.3, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={
-                reduceMotion
-                  ? { duration: 0 }
-                  : {
-                      type: "spring",
-                      stiffness: 380,
-                      damping: 22,
-                      // 依次弹出：从中心往外一圈，像灯珠把选项「甩」出去
-                      delay: 0.05 + index * 0.035,
-                    }
-              }
             >
               <span className="lamp-menu-icon" aria-hidden="true">
                 {item.icon}
               </span>
               <span className="lamp-menu-label">{item.label}</span>
-            </motion.button>
+            </button>
           </span>
         );
       })}

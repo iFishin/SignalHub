@@ -2691,6 +2691,29 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **没做的**（收益与代价都记在这里）：窗口按需创建（省 80–150 MB，但不能只靠本地绿）；`motion` 换成 CSS `@keyframes`（它只有一处 spring 入场动画，却要让整个运行时进 bundle）＋按窗口拆 chunk（灯窗不需要 SettingsPanel 那 7000 行）；sweep 空闲降频（250 ms → 秒级，代价是 TTL 与告警延迟）。
 
+### 3.35.48 三件做完的小优化：摘掉 motion、按窗口拆包、sweep 空闲降频
+
+上一节列的「没做的」里，三条不需要真机验的先做掉了，每一条都量过。
+
+**一、摘掉 `motion`（bundle 763.9 → 634.7 KB / gzip 242.8 → 200.4 KB，−17%）**
+
+它进 bundle 只干两件事，都是**一次性入场**：灯珠从 `scale(0.6)` 弹到 1、圆环菜单从中心往外甩一圈。换掉之后两处都改成纯 CSS，但换法不同 —— 因为它们的约束不同：
+
+- **灯珠**用 `transition` + `@starting-style`，**不用 `animation`**。`.dot` 的 `animation` 已经被「按状态的闪烁」整条占满（十条 `animation: var(--anim-x)`），同一条简写里再塞一个入场动画就得在十个状态里各写一遍，还要和 `--rhythm-delay` 那条延迟打架。而 `transform` 那一维没有任何状态动画碰它（`pulse` 只动 opacity），走 transition 是干净的。**只过渡 transform，不带 opacity**：opacity 上压着三样东西 —— 状态动画、安静模式的 `opacity: .15`、推迟的 `filter` —— 给它一条 420ms 过渡，会让「悬停点亮 / 推进推迟」全部慢半拍，那是拿手感换一个本来就被动画盖掉的淡入。
+- **圆环**用 `@keyframes`，因为那两个按钮身上本来没有任何动画。依次弹出的间隔由 `--menu-i`（写在 `slot` 上）算进 `animation-delay`，仍然是「第几项」这一处真值。定位留在 `.lamp-menu-slot`、动画挂在里面的 `button` 上 —— 这条约束和 motion 时代一模一样（scale 和 translate 抢同一个 `transform`）。
+- **「减少动态效果」从 JS 挪进 CSS**（`@media (prefers-reduced-motion: no-preference)` 圈住两条规则）。原来靠 `useReducedMotion()`，系统设置一改要等 React 重渲染；现在立刻生效，组件里也不再保留第二份判断。
+- 兼容性下限：`@starting-style` 要 Safari 17.5 / Chromium 117。更老的 WebKit 上就是「没有入场动画」，不会坏 —— Windows 的 WebView2 是常青的，macOS 老系统只损失这一下。
+
+**二、按窗口拆包（灯窗要加载的 JS 763.9 → 439.4 KB / gzip 242.8 → 154.6 KB）**
+
+五个窗口共用同一个 `index.html` 和同一份 bundle，靠 `?window=` 分流。而灯窗是唯一常驻、且每次启动第一个画出来的那个 —— 它却要连带解析 `SettingsPanel` 那 7000 行和它拉进来的整张依赖图。四个非灯组件（设置 / 收件箱 / 演示 / 展示）改成 `React.lazy` + `Suspense(fallback=null)`：灯窗永远不会渲染它们，那几次 `import()` 一次都不会发。切出来的块里 `SettingsPanel` 独占 160.9 KB（gzip 43.6），是全仓库最大的一块，正好也是灯窗最不需要的一块。
+
+**三、sweep 空闲降频（250ms → 1500ms）**
+
+判据是 `Store::is_idle()`，也就是**会话表空不空**，不是「最近有没有变化」。后者会把「有会话、但安静待着」也拖进慢档，而那时 TTL 正在倒计时 —— `done` 只活 180 秒，慢一拍就是过期晚一拍，细环的进度也会跳档。会话表空了才是真的没事可做：没有要过期的东西，也没有 pid 要探（`refresh_liveness` 那趟唯一的开销就是逐个 `kill(pid, 0)`）。空闲时**上报不会因此变慢**：`mutate` 自己推快照，不经过巡检，下一拍看到有会话就自动回到 250ms。循环从 `tokio::time::interval` 改成 `sleep` —— 周期要到这一拍结束才知道，而 `interval` 的周期建好就定了。
+
+**仍然没做的那一条**：窗口按需创建。它要动的是**窗口创建本身**，而 `stage.rs` 顶部和 §4.1 都记着当初为什么选「静态声明 + show/hide」（关窗事件能在 `setup` 一次挂好、capability 的 label 编译期固定、不必重建 webview、避开 Windows 上 `build()` 的嵌套消息泵）。改它必须在 Windows 真机上验「打开设置不冻住」—— 而那正是 issue #4 的形态。**不靠本地绿就动它，代价可能是用户点一下设置整机卡死。**
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置

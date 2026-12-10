@@ -1697,6 +1697,37 @@ body,
   }
 }
 
+/* ---- 灯珠入场：一次性「落到位」 ------------------------------------------ */
+
+/* 0.6.15 之前这一下是 `motion` 的 spring（`initial={{opacity:0, scale:0.6}}`）。
+   摘掉那个依赖（它只为两处入场动画进 bundle）之后改成纯 CSS。
+
+   **为什么用 `transition` + `@starting-style` 而不是 `animation`**：`.dot` 上的
+   `animation` 已经被「按状态的闪烁」整条占满了（十条 `animation: var(--anim-x)`），
+   同一条简写里再塞一个入场动画，就得在十个状态里各写一遍、还和 `--rhythm-delay`
+   那条延迟打架。而 `transform` 那一维没有任何状态动画碰它（`pulse` 只动
+   opacity），用 `transition` 走这一维是干净的。
+
+   **只过渡 transform，不带 opacity**：opacity 上现在压着三样东西 —— 状态动画、
+   安静模式的 `opacity: .15`、推迟的 `filter` —— 给它加一条 420ms 过渡，会让
+   「悬停点亮 / 推进推迟」这些切换全部变慢半秒，那是拿手感换一个本来就被动画
+   盖掉的淡入。所以入场只做缩放：灯珠从 0.6 弹到 1，多了一点过冲
+   （`cubic-bezier` 的第二段 y > 1），落在原地。
+
+   兼容性：`@starting-style` 要 Safari 17.5 / Chromium 117。更老的 WebKit 上
+   这条规则整个不生效 —— 也就是「没有入场动画」，不会坏。 */
+@media (prefers-reduced-motion: no-preference) {
+  .dot[data-enter] {
+    transition: transform 420ms cubic-bezier(0.2, 1.5, 0.4, 1);
+  }
+
+  @starting-style {
+    .dot[data-enter] {
+      transform: scale(0.6);
+    }
+  }
+}
+
 /* ---- 效果之一：柔光呼吸（原「灵动效果」） -------------------------------- */
 
 /*
@@ -2171,6 +2202,45 @@ body,
 
 .lamp-menu-item:hover .lamp-menu-label {
   color: var(--sign-fg);
+}
+
+/* ---- 圆环的入场：从中心弹出去 -------------------------------------------- */
+
+/* 原来是 `motion` 的 spring（中心 0.7→1，各项 0.3→1 依次延迟 35ms）。摘掉依赖
+   之后由 CSS 做：`from` 只写起始值，`to` 用元素自己的样式，`backwards` 让延迟
+   期间先保持起始态 —— 否则第一项出来之前会先闪一下完整尺寸。
+
+   缓动的第二段 y > 1（`1.4` / `1.5`）就是那点库存的过冲，读起来才像「弹」出来
+   而不是「淡」出来。**动画只挂在 button 上，定位留在 `.lamp-menu-slot`**：
+   scale 走元素自己的 `transform`，和定位的 translate 不能是同一个元素。
+
+   「依次弹出」的间隔也在这里：`--menu-i` 由 LampMenu 写在 slot 上，第几项决定
+   晚多久只有那一处真值。 */
+@keyframes menu-core-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+}
+
+@keyframes menu-item-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lamp-menu-core {
+    animation: menu-core-in 260ms cubic-bezier(0.2, 1.4, 0.4, 1) 40ms backwards;
+  }
+
+  .lamp-menu-item {
+    animation: menu-item-in 300ms cubic-bezier(0.2, 1.4, 0.4, 1) backwards;
+    /* 50ms + 第几项 × 35ms：和旧 motion 的 `0.05 + index * 0.035` 一致，
+       所以「从中心往外甩一圈」的节奏没有变。 */
+    animation-delay: calc(50ms + var(--menu-i, 0) * 35ms);
+  }
 }
 
 /* 无障碍：系统开了「减少动态效果」时，闪烁一律降级为常亮，由颜色承载语义。
