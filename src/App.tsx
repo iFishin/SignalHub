@@ -59,6 +59,13 @@ function useQuitShortcut() {
 }
 
 export default function App() {
+  // 窗口种类在挂载时就是定的（`windowKind` / `windowGroup` 只读 URL 和 html 属性），
+  // 所以可以放在 hooks 之前，用它们决定**哪些订阅根本不必建立**。
+  const kind = windowKind();
+  // 多灯：这个灯窗只看自己那一组（`?group=`）。主灯在「每组分灯」生效时退成一颗
+  // 全局灯 —— 传空组让 SignalLamp 走它现有的占位 / 全局分支。
+  const myGroup = windowGroup();
+
   // 两个窗口共用这套订阅；hook 必须无条件调用，所以放在分支之前。
   const snapshot = useSignal();
   const { settings, loaded: settingsLoaded } = useSettingsState();
@@ -71,32 +78,36 @@ export default function App() {
   useTheme(settings.theme, settingsLoaded);
   useDevKeys();
   useQuitShortcut();
-  // 等着你点的审批（从灯上审批）。**两个窗口都会订阅**，但只有灯窗会画 ——
-  // 设置窗读它是为了那个开关旁边能说「现在有一条在等」。
-  const { approvals, decide } = useApprovals();
-  // 完成回执和审批一样，三个窗口都读同一份：灯上挂静态小点，收件箱里画成一段。
+  // 等着你点的审批（从灯上审批）。**只有会画出它的窗口才订阅**：主灯（组灯不画，
+  // 审批是「有没有事要我做」，属于全局那一盏）和收件箱。设置窗 / 演示窗 / 展示窗
+  // 一并订阅的话，每次登记、决定、过期都要给它们各发一次事件再各拉一次 IPC ——
+  // 而那两份数据它们一个字也不看。
+  const { approvals, decide } = useApprovals(
+    kind === "inbox" || (kind === "light" && myGroup === null),
+  );
+  // 完成回执同理：灯窗挂一颗静态小点、收件箱画成一段，其它窗口不读。
   // **ack 只在收件箱窗口调**（见 InboxWindow 的 shown 事件），但 Rust 的水位是
-  // 全局的，下一拍刷新三个窗口都会看到小点消失。
-  const finished = useFinished(snapshot);
+  // 全局的，下一拍刷新灯窗也会看到小点消失。
+  const finished = useFinished(snapshot, kind === "inbox" || kind === "light");
 
-  if (windowKind() === "demo") {
+  if (kind === "demo") {
     return <DemoWindow />;
   }
 
-  if (windowKind() === "settings") {
+  if (kind === "settings") {
     return <SettingsPanel snapshot={snapshot} />;
   }
 
   // 展示模式：独立大屏窗口。复用同一份快照 / 设置订阅，但另画一套版式 ——
   // 绝不把灯牌的 --size 抬到几百（那些写死 px 的圆环、气泡、描边会一起崩）。
-  if (windowKind() === "stage") {
+  if (kind === "stage") {
     return <StageWindow snapshot={snapshot} settings={settings} />;
   }
 
   // 收件箱：和设置窗共用同一份快照订阅与审批订阅，只是换一个组件画。
   // **审批走同一个 `decide`**，不另开一条 IPC —— 「看不全不给放行」那条规则在
   // Rust 的登记表里，任何入口都得经过它。
-  if (windowKind() === "inbox") {
+  if (kind === "inbox") {
     return (
       <InboxWindow
         snapshot={snapshot}
@@ -109,11 +120,7 @@ export default function App() {
   }
 
 
-  // 多灯：这个灯窗只看自己那一组（`?group=`）。主灯在「每组分灯」生效时退成一颗
-  // 全局灯 —— 传空组让 SignalLamp 走它现有的占位 / 全局分支。
-  //
   // **判断必须和 Rust 的 `per_group_active` 一致**（见 lib/lampLayout.ts）。
-  const myGroup = windowGroup();
   const one = myGroup === null ? undefined : snapshot.groups.find((g) => g.name === myGroup);
   const groups =
     myGroup !== null

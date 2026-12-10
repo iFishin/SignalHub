@@ -275,6 +275,12 @@ export interface Messages {
   /** 状态名的短标签，给钩子过滤条件的那些小按钮用（10 个要挤在一行里换行）。 */
   shortSignal: Record<SignalState, string>;
 
+  /* 崩溃兜底（`components/ErrorBoundary.tsx`）。这三条**不能**依赖任何状态或
+     IPC 才有意义 —— 它们正是在那一切已经不工作的时候才被显示出来。 */
+  crashTitle: string;
+  crashHint: string;
+  crashReload: string;
+
   // 页签
   /** 左栏的分组标题。页的「轴」在这里写着（见 lib/settingsNavigation.ts）。 */
   railWatch: string;
@@ -1560,6 +1566,11 @@ export const MESSAGES: Record<Lang, Messages> = {
       offline: "离线",
       off: "暂停",
     },
+
+    crashTitle: "界面渲染出错",
+    crashHint:
+      "灯可能还在后台跑，但这个窗口已经不会更新了。重新载入通常就好了；不行就退出重开。",
+    crashReload: "重新载入",
 
     railWatch: "工作台",
     railLamp: "灯",
@@ -2977,6 +2988,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       offline: "Offline",
       off: "Paused",
     },
+
+    crashTitle: "The interface stopped rendering",
+    crashHint:
+      "The lamp may still be running in the background, but this window will not update anymore. Reloading usually fixes it; if not, quit and reopen.",
+    crashReload: "Reload",
 
     railWatch: "Workspace",
     railLamp: "Lamp",

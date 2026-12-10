@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { inTauri } from "../lib/env";
 import { useLang, useMessages } from "../lib/i18n";
 import { useNow } from "../lib/useNow";
+import { useVisible } from "../lib/useVisible";
 import { useSettings } from "../lib/useSettings";
 import { signalLabel } from "../lib/signals";
 import type { Approval, DenyReason } from "../lib/useApprovals";
@@ -267,7 +268,10 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
   const selected = all.find((row) => row.key === selectedKey) ?? null;
 
   // 时间显示要自己走：快照只在状态变化时推，而「等了 3 分钟」不能停在推送那一刻。
-  const now = useNow(true);
+  // **藏起来时不走表**：这个窗口启动时就加载好、平时只是隐藏，而它看起来每秒
+  // 一次的空转对这个数字毫无贡献 —— 显形那一刻 `useNow` 自己会对一次表（见
+  // `useNow` 的实现），所以重新打开时不会先闪一个陈旧的数字。
+  const now = useNow(useVisible());
   const snapshotAt = useRef(Date.now());
   useEffect(() => {
     snapshotAt.current = Date.now();

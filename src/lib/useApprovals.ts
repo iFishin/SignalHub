@@ -47,8 +47,12 @@ const APPROVALS_EVENT = "signalhub://approvals";
  *
  * 变化由 Rust 主动推（`Registry::on_change`），不轮询：这是**有时限**的东西
  * （最多 45 秒），一秒的延迟就意味着少一秒的思考时间。
+ *
+ * `enabled` 为假时**不订阅、也不拉取**：`App` 里五个窗口共用同一份调用，
+ * 而真正画审批的只有主灯和收件箱。设置窗 / 演示窗 / 展示窗跟着订阅是纯浪费 ——
+ * 每次登记、决定、过期都会给它们各发一次事件，再各拉一次 IPC，结果只用不上。
  */
-export function useApprovals(): {
+export function useApprovals(enabled = true): {
   approvals: Approval[];
   decide: (
     id: string,
@@ -67,7 +71,7 @@ export function useApprovals(): {
   }, []);
 
   useEffect(() => {
-    if (!inTauri) return;
+    if (!inTauri || !enabled) return;
     // 挂载时取一次：窗口比登记表活得久的情况是存在的（灯窗重建、切换多灯布局），
     // 只靠事件的话那一刻会漏掉已经挂着的那一条。
     refresh();
@@ -75,7 +79,7 @@ export function useApprovals(): {
     return () => {
       unlisten.then((off) => off());
     };
-  }, [refresh]);
+  }, [refresh, enabled]);
 
   const decide = useCallback(
     (id: string, decision: "allow" | "deny", reason?: DenyReason, custom?: string) => {

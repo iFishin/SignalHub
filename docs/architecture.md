@@ -2671,6 +2671,26 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 **防线**：这一处**没有单测**（手势要 DOM + Tauri 窗口，仓库没有 jsdom 环境），只能真机验，清单见 issue #42 的「验收」：折叠态停 10s 不抖、静止起手拖动中间停 1s 不误触、右键短按两组菜单照旧、右键长按出圆环且松手不误选。**macOS 与 Windows 都要跑**（`contextmenu` 时机不同）。
 
+### 3.35.47 性能体检：内存的构成、三处白跑的订阅，以及一条走不通的自愈
+
+**实测（dev 构建，四个窗口全常驻、无会话）**：主进程 50 MB，四个 WebKit 内容进程 126 / 64 / 55 / 47 MB，合计约 342 MB（装出来的包没有 HMR 和 DevTools 堆，大约 250–300 MB）。**85% 是四个常驻 WebView 的基座成本**，Tauri / Electron 类应用每个 WebView 底座就是 40–60 MB。Rust 侧不是问题：会话表有上限、消息历史有上限、统计留 30 天、事件文件 30 天且启动时 prune。
+
+**结论：不减少常驻窗口，内存压不到 150 MB 以下。**「按需建窗」是唯一的大招，但要在 Windows 真机上验 `lamp_worker` 那套专用建窗线程，本轮没动。
+
+**三处白跑（都是同一个形状：窗口比它需要的数据多）**
+
+1. `useApprovals` / `useFinished` 在 `App` 的分支**之前**无条件调用，于是五个窗口全部订阅。而画审批的只有主灯和收件箱，读完成回执的只有灯窗和收件箱 —— 其余三个（设置 / 演示 / 展示）每次登记、决定、过期都各收一次事件、各拉一次 IPC，回来一个字也不用。改成给两个 hook 加 `enabled` 参数，由 `windowKind()` / `windowGroup()` 决定（这两个函数只读 URL 与 `<html>` 属性，可以在 hooks 之前调）。
+2. `useFinished` 的签名是整棵 groups/sessions 的 `JSON.stringify`，原来写在 render 体里 —— 灯窗折叠态带「已持续」时**每秒重渲染一次，就每秒序列化一遍全部会话**，然后得出和上一秒一模一样的串。改成 `useMemo([snapshot])`：快照对象在两次推送之间是同一个引用（`useSignal` 只在收到事件时 setState）。
+3. 两处无条件每秒 tick：`ApprovalBubble` 没有待审批时也在跑（这个组件在灯窗里永远挂着，画不出东西就 `return null`），`InboxWindow` 藏起来时照样跑。前者改 `approvals.length > 0`，后者用新增的 `lib/useVisible.ts`（听 `visibilitychange` + `focus`；`useNow` 在 `enabled` 由假转真时会**立刻对一次表**，所以窗口重新打开不会先闪一个陈旧数字）。
+
+**渲染兜底（`components/ErrorBoundary.tsx`）**：React 19 在渲染抛异常时会卸载整棵树，而灯窗是 `transparent: true` 的无边框窗口 —— 表现不是「报错」，是**整块变空**，用户只会以为灯没了。兜底页刻意不用任何可能再抛一次的东西：语言走 `detectLang()` 纯函数（不走 `useLang`，那要 `useSettings`，正是可能已经坏掉的那一层），样式全内联（不吃 CSS 是否加载成功）。灯窗画一颗灰点、点一下 `reload()`；其它窗口给标题 + 说明 + 按钮。代价是兜底页跟随**系统语言**而不是设置里的 `locale` —— 这条是有意的：读设置本身就在可能失败的那条链上。
+
+**一条走不通的自愈，记下来免得下次再想**：体检结论里原本还有一条「sweep 任务 panic 一次就永久死掉，灯冻结在最后一帧」的推断，做法是给它加 `catch_unwind` + `lock_or_recover`。**这个前提是错的**：release 是 `panic = "abort"`（§4.2.1），panic 不展开栈 ⇒ **锁永远不会中毒**，`catch_unwind` 也**永远不会被触发**（abort 先于它运行）。真正的失败形态是整进程消失、`hooks.log` 里留一条记录 —— 那已经是设计好的兜底。把那两段加上去只会让人以为巡检有自愈、而其实一行都不会执行，所以退回。
+
+于是「灯不动了」现在能分开查：**进程崩了** = 应用整个消失（有 `hooks.log`）；**页面崩了** = 窗口还在但空白（现在有 ErrorBoundary 和一颗可点的灰点）。
+
+**没做的**（收益与代价都记在这里）：窗口按需创建（省 80–150 MB，但不能只靠本地绿）；`motion` 换成 CSS `@keyframes`（它只有一处 spring 入场动画，却要让整个运行时进 bundle）＋按窗口拆 chunk（灯窗不需要 SettingsPanel 那 7000 行）；sweep 空闲降频（250 ms → 秒级，代价是 TTL 与告警延迟）。
+
 ## 4. 悬浮窗实现
 
 ### 4.1 窗口配置
