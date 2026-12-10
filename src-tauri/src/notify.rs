@@ -198,8 +198,8 @@ fn decide_alert(
     let quiet = crate::alerts::quiet_now(app) || crate::rules::silence(snapshot, settings).is_some();
 
     let threshold = Duration::from_secs(settings.alert_after_secs as u64);
-    // 用户勾了哪几个状态（「提醒」页那一排 chip）。默认是授权 / 关注 / 出错，
-    // 也就是加这个开关之前的行为 —— 见 `config::DEFAULT_NOTIFY_STATES`。
+    // 用户勾了哪几个状态（「提醒」页那一排 chip）。默认是「需要你处理」的三个
+    // 加上 `done` —— 见 `config::DEFAULT_NOTIFY_STATES`。
     let wanted = settings.notify_wants(alerting);
     // 决定和轮次**在同一次加锁里取**：分两次的话，中间可能被另一次状态推送插进来，
     // 于是这里抓到的会是新一轮的编号、而决定属于上一轮 —— 那正好让轮次判断失效。

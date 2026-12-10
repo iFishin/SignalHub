@@ -193,9 +193,9 @@ impl Gate {
             self.episode = self.episode.wrapping_add(1);
         }
 
-        // 用户没把这个状态勾进「在哪些状态下提醒」就不弹。默认集合是授权 /
-        // 关注 / 出错（`config::DEFAULT_NOTIFY_STATES`），所以老配置走到这里
-        // 的行为和加这个开关之前一模一样。
+        // 用户没把这个状态勾进「在哪些状态下提醒」就不弹。默认集合是
+        // [`crate::config::DEFAULT_NOTIFY_STATES`]（需要你处理的三档 + `done`），
+        // 所以「任务跑完了叫我一声」是开箱就有的行为。
         if !wanted {
             return Decision::None;
         }
@@ -442,18 +442,27 @@ fn send_alert(
     // 一个被静音的组里时，标题会写着那一组的状态，而正文却是另一组的会话 ——
     // 一条自己跟自己不一致的通知。
     let lang = crate::current_lang(app);
-    let title = crate::lang::signal_label(lang, alerting_aggregate(snapshot, muted));
+    let state = alerting_aggregate(snapshot, muted);
+    let title = crate::lang::signal_label(lang, state);
     // 记下这条通知说的是谁：按钮回调时状态可能已经变了，见 AlertTarget 的说明
     let target = target_for(snapshot, muted);
     let session = target.session.clone();
     app.state::<LastAlert>().set(target);
-    show(app, title, &body, sound, Some(ACTION_TYPE_ID), session.as_deref());
+    show(
+        app,
+        title,
+        &body,
+        sound,
+        Some(ACTION_TYPE_ID),
+        session.as_deref(),
+        Some(state),
+    );
 }
 
 /// 发一条自定义文案的通知。状态通知之外的通告用它（例如「已进入穿透模式」）。
 /// 这类通告**不是**告警，固定静音，也没有动作按钮。
 pub fn send_message(app: &tauri::AppHandle, title: &str, body: &str) {
-    show(app, title, body, false, None, None);
+    show(app, title, body, false, None, None, None);
 }
 
 /// 用户自己设的定时器到点（目前只有专注倒计时）。
@@ -462,7 +471,7 @@ pub fn send_message(app: &tauri::AppHandle, title: &str, body: &str) {
 /// 设的倒计时到点却悄无声息，等于没提醒。也不走告警那条路：那条要一个快照、会记
 /// 「这条通知说的是哪一组」、还带动作按钮，而定时器没有「哪一组」。
 pub fn send_timer(app: &tauri::AppHandle, title: &str, body: &str, sound: bool) {
-    show(app, title, body, sound, None, None);
+    show(app, title, body, sound, None, None, None);
 }
 
 /// 该不该把这条通知发成常驻的。**只有状态告警有这个待遇**。
@@ -486,6 +495,26 @@ fn wants_persistent(
             || session.is_some_and(|id| allowed.iter().any(|name| name == id)))
 }
 
+/// 「这条通知该不该常驻」的完整判据：状态 + 动作类型 + 设置 + 白名单。
+///
+/// **只有「需要你处理」的三档才常驻**：常驻的意思是「这块疤还没好，别让通知滑走」，
+/// 而 `done` / `idle` / `stale` 不是待办 —— 把「跑完了」钉在屏幕中央，等于用一个
+/// 不用管的东西占着最显眼的位置。这条判据以前没人提是因为 `done` 默认不弹告警，
+/// 走不到这里；0.6.15 起它默认弹了，不挡就会变成每个任务完成都留一块常驻。
+///
+/// 抽成纯函数是为了能直接断言「`done` 连开关打开也不常驻」——
+/// `wants_persistent_now` 那一层要 `AppHandle`，测试里造不出来。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn persist_worthy(
+    state: Option<Signal>,
+    action_type: Option<&str>,
+    setting: bool,
+    session: Option<&str>,
+    allowed: &[String],
+) -> bool {
+    state.is_some_and(is_urgent) && wants_persistent(action_type, setting, session, allowed)
+}
+
 /// 去 app 里读当前设置，回答「这条通知该不该常驻」。
 ///
 /// **这段故意不放进 `#[cfg(not(target_os = "macos"))]`**：macOS 上虽然用不到
@@ -498,12 +527,18 @@ fn wants_persistent_now(
     app: &tauri::AppHandle,
     action_type: Option<&str>,
     session: Option<&str>,
+    state: Option<Signal>,
 ) -> bool {
+    // 先按状态挡掉，省掉一次加锁：不是告警状态就没这回事。
+    if !state.is_some_and(is_urgent) {
+        return false;
+    }
     // `app.state()` 返回临时 `State` 守卫，必须先绑到局部变量：直接写成
     // `app.state::<T>().lock_or_recover()` 会让锁的借用随临时值一起失效。
     let shared = app.state::<crate::SharedSettings>();
     let settings = shared.lock_or_recover();
-    wants_persistent(
+    persist_worthy(
+        state,
         action_type,
         settings.notify_persistent,
         session,
@@ -516,8 +551,8 @@ fn wants_persistent_now(
 /// 抽这一层是因为两条路径（告警 / 通告）走的是同一个 builder 链，只是声音和
 /// 按钮不同，把 `.title().body().show()` 抄两遍迟早会分叉。
 ///
-/// **常驻分流也只在这里做一次**：只有「带动作的状态告警」+ 用户开了
-/// `notify_persistent` 才走 `show_persistent`，通告 / 定时器不受影响。
+/// **常驻分流也只在这里做一次**：只有「带动作的状态告警」+「需要你处理的那三档」
+/// + 用户开了 `notify_persistent` 才走 `show_persistent`，通告 / 定时器不受影响。
 fn show(
     app: &tauri::AppHandle,
     title: &str,
@@ -525,14 +560,15 @@ fn show(
     sound: bool,
     action_type: Option<&str>,
     session: Option<&str>,
+    state: Option<Signal>,
 ) {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-    if wants_persistent_now(app, action_type, session) {
+    if wants_persistent_now(app, action_type, session, state) {
         show_persistent(app, title, body, sound);
         return;
     }
     #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
-    let _ = session; // macOS 不走常驻分支，参数只是为了签名统一
+    let _ = (session, state); // macOS 不走常驻分支，参数只是为了签名统一
 
     let mut builder = app.notification().builder().title(title).body(body);
     if let Some(name) = sound_name(sound) {
@@ -1477,6 +1513,30 @@ mod tests {
         assert!(!wants_persistent(None, true, Some("s1"), &allowed));
         // 名单只在开关打开时生效
         assert!(!wants_persistent(Some(ACTION_TYPE_ID), false, Some("s1"), &allowed));
+    }
+
+    /// **完成不该被钉在屏幕上。** 常驻是为「有人等着你处理」准备的，而「跑完了」
+    /// 是一个已经结束的事件 —— 开着常驻的人应该看到它自己滑走。
+    ///
+    /// 这条以前无所谓（`done` 默认不弹告警，走不到分流）；默认改了之后它就是个
+    /// 必然发生的体验问题：每个任务结束都留一块常驻，屏幕很快就全是绿灯。
+    #[test]
+    fn done_is_never_worth_pinning_to_the_screen() {
+        let none: &[String] = &[];
+        for state in [Signal::Done, Signal::Idle, Signal::Stale, Signal::Working] {
+            assert!(
+                !persist_worthy(Some(state), Some(ACTION_TYPE_ID), true, Some("s1"), none),
+                "{state:?} 不该常驻"
+            );
+        }
+        for state in [Signal::Permission, Signal::Attention, Signal::Error] {
+            assert!(
+                persist_worthy(Some(state), Some(ACTION_TYPE_ID), true, Some("s1"), none),
+                "{state:?} 是待办，该常驻"
+            );
+        }
+        // 没有状态（通告 / 定时器）也不常驻，哪怕动作类型恰好对得上
+        assert!(!persist_worthy(None, Some(ACTION_TYPE_ID), true, Some("s1"), none));
     }
 
     /// target_for 要把胜出会话的 id 记下来，按钮回调和常驻判据都靠它。

@@ -2207,7 +2207,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     notifyWhenNeeded: "需要时弹通知",
     notifyWhen: "在哪些状态下提醒",
     notifyWhenHint:
-      "只在整体状态变成这几个时弹。一个都不选就不弹 —— 想彻底关掉用上面那个总开关。和「转发」的状态过滤是同一套判断，只是「转发」默认不筛、这里默认只筛需要你处理的那三个。",
+      "只在整体状态变成这几个时弹。默认是「需要你处理」的三个加上「完成」—— 跑完了叫你一声；嫌吵就把「完成」取消掉。一个都不选就不弹，想彻底关掉用上面那个总开关。和「转发」的状态过滤是同一套判断，只是「转发」默认不筛。",
     soundWithNotify: "通知带提示音",
     notifyPersistent: "重要告警常驻",
     notifyPersistentHint:
@@ -3626,7 +3626,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     notifyWhenNeeded: "Notify when needed",
     notifyWhen: "Notify for these states",
     notifyWhenHint:
-      "Only notify when the overall state becomes one of these. None selected means never — use the switch above to turn notifications off entirely. Same filter as in Forwarding; the difference is only the default (that one filters nothing, this one starts on the three that need you).",
+      "Only notify when the overall state becomes one of these. On by default: the three that need you, plus Done — so you hear about a finished run; untick Done if it gets noisy. None selected means never; use the switch above to turn notifications off entirely. Same filter as in Forwarding, which just filters nothing by default.",
     soundWithNotify: "Sound with notification",
     notifyPersistent: "Keep important alerts on screen",
     notifyPersistentHint:

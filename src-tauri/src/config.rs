@@ -2038,13 +2038,21 @@ pub struct Settings {
     pub persistent_sessions: Vec<String>,
     /// 哪些状态变化时弹系统通知 —— `notify` 总开关之下的**一层过滤**。
     ///
-    /// 默认就是加这个字段之前的行为（`DEFAULT_NOTIFY_STATES`），所以从旧版本
-    /// 升级上来的人不会被 `working` / `done` 突然吵到。
+    /// 默认是「需要你处理」的三个加上 `done`（见 [`DEFAULT_NOTIFY_STATES`]）。
     ///
     /// **空 = 一条都不弹。** 和 `hooks[].when` 的「空 = 任何变化」刻意不同：
     /// 那里空是「不过滤」，这里要是照搬，等于给每个状态都弹通知。
     #[serde(default = "default_notify_when")]
     pub notify_when: Vec<String>,
+    /// 上面那份列表是按哪一版默认值写出来的。**不是开关，界面上不出现。**
+    ///
+    /// 0 = 还没按新默认迁移过；1 = 迁过了。它是 [`migrate_notify_when`] 的
+    /// 一次性闸门：光看「集合等于旧默认」不够 —— 用户迁完之后再把「完成」取消，
+    /// 集合又变回那三项，下次启动会被重新补上，那个勾就怎么点都去不掉。
+    ///
+    /// 新装直接从 1 开始（`Settings::default()`）：默认值里本来就有「完成」。
+    #[serde(default)]
+    pub notify_when_v: u8,
     /// 完成回执：会话完成后即使灯牌已经消失，也在牌角留一枚静态角灯、在收件箱
     /// 留一行「最近完成」，回来时还能查到「刚才那个跑完了没」。
     ///
@@ -2441,10 +2449,23 @@ pub const MAX_FINISHED_TTL_HOURS: u32 = 24 * 30;
 
 /// 默认会在哪些状态下弹系统通知。
 ///
-/// **这必须等于加 `notify_when` 之前的行为**：老配置里没有这个字段，落到的就是
-/// 这几个值。要是这里写成「空 = 全部状态」，升级上来的用户会突然在每一次
-/// `working` / `done` 时被弹一下 —— 这是这类改动里最不该发生的事。
-pub const DEFAULT_NOTIFY_STATES: [&str; 3] = ["permission", "attention", "error"];
+/// 前三个是「需要你处理」，加上 `done`：**「跑完了叫我一声」是这个产品的第一
+/// 需求**，把它藏在总开关下面的一排多选框里、默认不勾，结果就是用户看到
+/// 「权限给过了、通知也开着、测试通知也收得到」，而任务完成时一片安静 ——
+/// 这种情况没有任何界面线索指向那排 chip。
+///
+/// **不加 `working` / `thinking` / `idle`**：那些是过程，一秒可能变好几次，
+/// 默认勾上等于把通知变成噪音。要的人自己勾。
+///
+/// 老配置的迁移见 [`migrate_notify_when`] —— 只改默认值对已经存过盘的配置
+/// 不起作用，而「恰好等于旧默认」是可识别的。
+pub const DEFAULT_NOTIFY_STATES: [&str; 4] = ["permission", "attention", "error", "done"];
+
+/// 0.6.14 及更早版本的默认值，只给 [`migrate_notify_when`] 用。
+///
+/// 留着它是因为「用户从没勾过」这件事只能靠「值等于当时那个默认」来推断：
+/// 旧版本保存设置时会写整份，从没自定义过的人文件里就是这三项。
+const LEGACY_DEFAULT_NOTIFY_STATES: [&str; 3] = ["permission", "attention", "error"];
 
 /// 能给通知挑的状态：`Signal::ALL_NAMES` 去掉两个。
 ///
@@ -2689,6 +2710,8 @@ impl Default for Settings {
             notify_persistent: false,
             persistent_sessions: Vec::new(),
             notify_when: default_notify_when(),
+            // 新装就是新默认，没有「按旧默认写过」这回事
+            notify_when_v: 1,
             // 完成回执默认开：它只在灯角留一枚静态点，不弹通知、不闪、不计数
             finished_mark: true,
             finished_ttl_hours: DEFAULT_FINISHED_TTL_HOURS,
@@ -3119,10 +3142,10 @@ fn load_settings_inner() -> Settings {
     };
     match serde_json::from_str::<Settings>(&raw) {
         Ok(settings) => {
-            // 顺序无所谓：三件事各搬各的字段，互不读取对方的产物。
+            // 顺序无所谓：这几件事各搬各的字段，互不读取对方的产物。
             let settings = migrate_legacy_light_slots(settings);
             let settings = migrate_legacy_effect(settings);
-            migrate_legacy_colors(migrate_legacy_webhook(settings)).clamped()
+            migrate_notify_when(migrate_legacy_colors(migrate_legacy_webhook(settings))).clamped()
         }
         Err(err) => {
             eprintln!("[signalhub] {} 无法解析（{err}），使用默认设置", path.display());
@@ -3141,6 +3164,37 @@ fn ensure_finished_corner(mut settings: Settings) -> Settings {
     if settings.finished_mark && settings.sign_lights.is_pre_finished_default() {
         settings.sign_lights.tl.kind = SignCorner::Finished;
     }
+    settings
+}
+
+/// 把老配置里那三项「需要你处理」补上 `done`。
+///
+/// 只改 [`DEFAULT_NOTIFY_STATES`] 是不够的：`serde(default)` 只对**没写过这个
+/// 字段**的配置生效，而 0.5.x 起保存任何设置都会写整份，于是绝大多数老用户
+/// 文件里都明明白白躺着那三项 —— 升级后照旧收不到完成通知，表现和没改一样。
+///
+/// 判据是「集合恰好等于旧默认」，也就是「从没自定义过」。改过的人（加了 `stale`、
+/// 去掉了 `attention`）一律不动。
+///
+/// **一次性**，靠 [`Settings::notify_when_v`] 记。少了这道闸门，用户迁完之后把
+/// 「完成」取消、集合又变回那三项，下次启动就会被重新补上 —— 那个勾怎么点都
+/// 去不掉，而且界面上完全看不出为什么。
+fn migrate_notify_when(mut settings: Settings) -> Settings {
+    if settings.notify_when_v >= 1 {
+        return settings;
+    }
+    // 先归一化再比：手改过的配置可能带空格 / 大小写，直接 `==` 会漏掉那些人。
+    let current = normalize_notify_states(settings.notify_when.clone());
+    let untouched = current.len() == LEGACY_DEFAULT_NOTIFY_STATES.len()
+        && current
+            .iter()
+            .all(|name| LEGACY_DEFAULT_NOTIFY_STATES.contains(&name.as_str()));
+    if untouched {
+        settings.notify_when = default_notify_when();
+    }
+    // **无论补没补都要落版本号**：留着 0 的话，一个自定义过的用户日后恰好把
+    // 集合调成那三项，也会被当成「没动过」再补一次。
+    settings.notify_when_v = 1;
     settings
 }
 
@@ -3798,9 +3852,12 @@ mod tests {
             },
             muted_groups: vec!["quiet".into()],
             alert_after_secs: 30,
-            // 新字段设成非默认值：默认是那三个「需要你处理」的状态，全默认的话
+            // 新字段设成非默认值：默认是那四项「需要你处理 + 完成」，全默认的话
             // 「漏了这个字段」在往返里看不出来
             notify_when: vec!["done".into(), "stale".into()],
+            // 迁移闸门同样要设成非默认：漏了它的话，每次加载都会被当成
+            // 「从没迁过」再判一次
+            notify_when_v: 1,
             rule_stuck_push: true,
             rule_busy_silence: true,
             rule_meeting: true,
@@ -4428,25 +4485,81 @@ mod tests {
 
     // ---- 通知的状态过滤 -------------------------------------------------------
 
-    /// 老配置里没有这个字段 —— 落到的必须是**加开关之前**的那三个状态，
-    /// 否则升级上来的用户会在每一次 `working` / `done` 时被弹一下。
+    /// 新装（或整份配置重置）拿到的默认：三个「需要你处理」加上 `done`。
+    ///
+    /// **不勾 `working` / `thinking`**：过程态一秒变好几次，默认打开就是噪音。
+    /// 这条断言同时防着「有人把 `NOTIFY_STATES` 整个抄进默认」那种省事写法。
     #[test]
-    fn an_old_config_notifies_on_the_three_urgent_states() {
+    fn a_fresh_config_notifies_on_the_urgent_states_and_done() {
         let settings = serde_json::from_str::<Settings>("{}").unwrap().clamped();
-        assert_eq!(settings.notify_when, vec!["permission", "attention", "error"]);
+        assert_eq!(
+            settings.notify_when,
+            vec!["permission", "attention", "error", "done"]
+        );
 
         let wants = |state| settings.notify_wants(state);
         assert!(wants(crate::state::Signal::Permission));
         assert!(wants(crate::state::Signal::Attention));
         assert!(wants(crate::state::Signal::Error));
+        assert!(
+            wants(crate::state::Signal::Done),
+            "完成通知是这个产品的第一需求，默认必须在里面"
+        );
         for state in [
             crate::state::Signal::Working,
-            crate::state::Signal::Done,
+            crate::state::Signal::Thinking,
             crate::state::Signal::Idle,
             crate::state::Signal::Stale,
         ] {
             assert!(!wants(state), "{state:?} 不该在默认集合里");
         }
+    }
+
+    /// 老配置（那三项，从没自定义过）升级后要**自动带上完成**。
+    ///
+    /// 这条是这次改动的全部意义：只改常量的话，存过盘的配置全都读不出来，
+    /// 升级后行为一点没变，而用户看到的还是「设置里明明没勾」。
+    #[test]
+    fn an_old_config_picks_up_done_on_upgrade() {
+        let raw = r#"{"notify_when": ["permission", "attention", "error"]}"#;
+        let settings = migrate_notify_when(serde_json::from_str::<Settings>(raw).unwrap());
+        assert_eq!(
+            settings.notify_when,
+            vec!["permission", "attention", "error", "done"]
+        );
+        assert_eq!(settings.notify_when_v, 1);
+    }
+
+    /// 自定义过的集合一根手指都不动 —— 迁移只认「恰好等于旧默认」。
+    #[test]
+    fn a_customized_notify_list_is_left_alone() {
+        let raw = r#"{"notify_when": ["permission", "stale", "error"]}"#;
+        let settings = migrate_notify_when(serde_json::from_str::<Settings>(raw).unwrap());
+        assert_eq!(settings.notify_when, vec!["permission", "stale", "error"]);
+    }
+
+    /// **迁完之后取消「完成」必须能取消掉**。
+    ///
+    /// 这是 `notify_when_v` 存在的唯一理由：只看「集合等于那三项」的话，用户
+    /// 勾掉 `done` 保存、重启，加载时又会被当成「没动过」补回来 —— 界面上
+    /// 那个勾永远取消不掉，而且没有任何线索说明为什么。
+    #[test]
+    fn removing_done_after_the_migration_sticks() {
+        let raw = r#"{"notify_when": ["permission", "attention", "error"], "notify_when_v": 1}"#;
+        let settings = migrate_notify_when(serde_json::from_str::<Settings>(raw).unwrap());
+        assert_eq!(
+            settings.notify_when,
+            vec!["permission", "attention", "error"],
+            "迁过再取消就是真的取消"
+        );
+    }
+
+    /// 显式清空（一个都不弹）不是「没动过」，不得被迁移塞回四项。
+    #[test]
+    fn an_empty_notify_list_is_not_treated_as_untouched() {
+        let raw = r#"{"notify_when": []}"#;
+        let settings = migrate_notify_when(serde_json::from_str::<Settings>(raw).unwrap());
+        assert!(settings.notify_when.is_empty());
     }
 
     /// 默认集合必须是**能勾选**的集合的子集 —— 否则界面上一开始就有三项是死的
@@ -4482,7 +4595,10 @@ mod tests {
     fn an_unreadable_notify_list_falls_back_to_the_default() {
         let raw = r#"{"notify_when": ["nonsense", "offline"]}"#;
         let settings = serde_json::from_str::<Settings>(raw).unwrap().clamped();
-        assert_eq!(settings.notify_when, vec!["permission", "attention", "error"]);
+        assert_eq!(
+            settings.notify_when,
+            vec!["permission", "attention", "error", "done"]
+        );
     }
 
     /// 但**显式清空**是用户的真实意图（一个都不弹），不能被兜底顶掉
@@ -4545,12 +4661,18 @@ mod tests {
         assert_eq!(settings.group_order("work"), None, "只有显示名不算置顶");
     }
 
+    /// `{}` 出来的必须等于 `Settings::default()` —— **迁移闸门除外**。
+    ///
+    /// `notify_when_v` 不是设置项，它记的是「这份文件处于哪一段」：新装（`default()`）
+    /// 直接是 1（默认值里本来就有「完成」），而一个 `{}` 文件按定义就是「还没按新
+    /// 默认迁过」，否则 `migrate_notify_when` 永远不会触发。除此之外一个字段都
+    /// 不能漂 —— 这个用例存在的意义正在于此。
     #[test]
     fn an_empty_object_yields_all_defaults() {
-        assert_eq!(
-            serde_json::from_str::<Settings>("{}").unwrap(),
-            Settings::default()
-        );
+        let fresh = serde_json::from_str::<Settings>("{}").unwrap();
+        assert_eq!(fresh.notify_when_v, 0, "老文件必须判成「没迁过」");
+        assert_eq!(fresh, Settings { notify_when_v: 0, ..Settings::default() });
+        assert_eq!(Settings::default().notify_when_v, 1, "新装就是当前默认");
     }
 
     /// 默认必须是「展开」：灯的本职是让人一眼看到状态，折叠是用户主动要的例外

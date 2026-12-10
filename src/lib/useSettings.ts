@@ -498,6 +498,13 @@ export interface Settings {
    * Rust 侧 `config::NOTIFY_STATES` 是同一份集合。
    */
   notify_when: string[];
+  /**
+   * `notify_when` 是按哪一版默认值写出来的（Rust `Settings::notify_when_v`）。
+   *
+   * **不是开关，界面上不出现**，只用来让后端把老配置一次性补上「完成」。
+   * 保存时必须原样回传 —— 掉成 0 的话，用户取消「完成」后会被重新补上。
+   */
+  notify_when_v: number;
   /** 完成回执：灯角的静态小点 + 收件箱的「最近完成」。只留痕，不提醒。 */
   finished_mark: boolean;
   /** 完成回执保留多久（小时）。默认 24，上限跟事件流水一样是 30 天。 */
@@ -735,9 +742,14 @@ export const DEFAULTS: Settings = {
   notify: true,
   notify_persistent: false,
   persistent_sessions: [],
-  // 和 Rust 的 `config::DEFAULT_NOTIFY_STATES` 必须一致：这里是「加这个开关之前
-  // 的行为」，也是界面上 ↺ 要回到的那三个。
-  notify_when: ["permission", "attention", "error"],
+  // 和 Rust 的 `config::DEFAULT_NOTIFY_STATES` 必须一致：四个「需要你处理 + 完成」，
+  // 也是界面上 ↺ 要回到的那一组。
+  notify_when: ["permission", "attention", "error", "done"],
+  /** 迁移闸门（Rust `Settings::notify_when_v`）：1 = 已按新默认迁过。
+   *
+   *  界面上不出现，但**保存时必须原样回传** —— 丢了它，后端会把「用户取消了
+   * 完成」误当成「从没迁过」，下次启动再补一次。 */
+  notify_when_v: 1,
   // 完成回执默认开：它只是灯角一枚静态点，不会弹通知或闪
   finished_mark: true,
   finished_ttl_hours: 24,
