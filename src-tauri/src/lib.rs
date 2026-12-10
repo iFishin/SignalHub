@@ -3199,6 +3199,118 @@ fn lamp_menu_open(app: &tauri::AppHandle, label: &str) -> bool {
 }
 
 
+/// 设置窗的 label。`tauri.conf.json` 与 `capabilities/default.json` 里必须一致。
+const SETTINGS_LABEL: &str = "settings";
+
+/// 按需建窗的专用线程。
+///
+/// **为什么不在调用方就地建**：`WebviewWindowBuilder::build()` 在 Windows 上会走
+/// `webview2_com::wait_with_pump` —— 一个**嵌套的 Windows 消息泵**。而 `open_settings`
+/// 是一条 IPC 命令，它就跑在 WebView2 的消息回调里：在回调内部再泵一层消息循环去等
+/// 它自己，回调不返回它就不返回，两边互等 —— **点一下「设置」整机冻住**。这条和
+/// 灯窗那一条是同一个坑（见 [`lamp_worker`]），解法也一样：把建窗挪到一条没人借的
+/// 线程上。macOS 上不会冻，但也没有理由为它留一条只有那个平台安全的路径。
+fn window_worker() -> &'static std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
+    use std::sync::{mpsc, OnceLock};
+
+    static QUEUE: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
+
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::spawn(move || {
+            // 通道一直活到进程结束（`QUEUE` 是静态的），所以这里不会提前退出
+            for job in rx {
+                job();
+            }
+        });
+        tx
+    })
+}
+
+/// 从 `tauri.conf.json` 里那份窗口配置建一个窗口。
+///
+/// **几何、URL、capability 的 label 全都还是配置里那一份**：`create: false` 只是
+/// 「启动时别建」，不是「另写一份 builder」—— 否则窗口尺寸就有了两处真值
+/// （见 §4.1 那条「灯窗不能顺手也开 resizable」的教训）。
+fn build_window_from_config(app: &tauri::AppHandle, label: &str) -> Option<tauri::WebviewWindow> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == label)?
+        .clone();
+    match tauri::WebviewWindowBuilder::from_config(app, &config) {
+        Ok(builder) => match builder.build() {
+            Ok(window) => Some(window),
+            Err(err) => {
+                eprintln!("[signalhub] 建窗 {label} 失败: {err}");
+                None
+            }
+        },
+        Err(err) => {
+            eprintln!("[signalhub] 读窗口配置 {label} 失败: {err}");
+            None
+        }
+    }
+}
+
+/// 拿到设置窗；没有就先建出来，再在新线程之外执行 `after`。
+///
+/// 三件事是有序的、缺一不可：
+/// 1. **已经建过就直接用** —— 关窗只是 hide，所以这只在第一次是真的。
+/// 2. **建窗和「用它」在同一个 worker 上串行**：`show()` / `set_focus()` 要等窗口
+///    真的存在，而它是异步建出来的。
+/// 3. **连带把事件挂上**（`wire_settings_window`）—— 关窗只隐藏这条规则以前在
+///    `setup` 里挂，现在窗口那时还不存在，必须跟着创建走。
+fn with_settings_window(
+    app: &tauri::AppHandle,
+    after: impl FnOnce(&tauri::AppHandle, &tauri::WebviewWindow) + Send + 'static,
+) {
+    if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
+        after(app, &window);
+        return;
+    }
+    let handle = app.clone();
+    let job = window_worker().send(Box::new(move || {
+        // worker 上再查一次：连点两下「设置」会排两个任务，第二个进来时窗口已经在了
+        let window = match handle.get_webview_window(SETTINGS_LABEL) {
+            Some(window) => window,
+            None => {
+                let Some(window) = build_window_from_config(&handle, SETTINGS_LABEL) else {
+                    return;
+                };
+                wire_settings_window(&window);
+                // 标题在配置里是中文，是静态的 —— 第一次建出来时按当前语言改一次
+                // （之后语言再变由 `apply_lang` 兜）。
+                let _ = window
+                    .set_title(lang::text(current_lang(&handle)).settings_window_title);
+                window
+            }
+        };
+        after(&handle, &window);
+    }));
+    if job.is_err() {
+        eprintln!("[signalhub] 建窗任务投递失败（worker 线程已经没了）");
+    }
+}
+
+/// 「下次设置窗建出来时先翻到这一页」。
+///
+/// **为什么需要它，而不是只发一个事件**：设置窗是 `create: false` 按需建的，第一次
+/// 打开时窗口刚建好、React 还没挂载，那一刻 `emit(SETTINGS_TAB_EVENT)` 会送给一个
+/// 还没有监听者的 webview —— 事件就丢了。表现正是「点了『重命名…』，设置窗开了但
+/// 停在原来那页」，而且不报任何错。所以 Rust 这边替它留一张纸条（和前端那张
+/// localStorage 纸条同一个思路，方向反过来），前端挂载时用
+/// `take_pending_settings_tab` 取走。窗口已经挂载之后的翻页仍然走事件，快且不用取。
+type PendingSettingsTab = std::sync::Mutex<Option<String>>;
+
+#[tauri::command]
+fn take_pending_settings_tab(state: tauri::State<'_, PendingSettingsTab>) -> Option<String> {
+    // `take` 而不是读：同一次意图只该被执行一次
+    state.lock_or_recover().take()
+}
+
 /// 「打开设置，并且翻到某一页」那个事件的 id。
 ///
 /// **与前端 `src/lib/settingsIntent.ts::OPEN_TAB_EVENT` 逐字一致** —— 两边各写
@@ -3208,25 +3320,32 @@ const SETTINGS_TAB_EVENT: &str = "signalhub://settings-tab";
 
 /// 打开设置并翻到某一页。
 ///
-/// 为什么要事件：`reveal_settings` 只是 `show()` —— 设置窗启动时就以
-/// `visible: false` 建好了（组件只挂载一次），翻页只能靠「窗口显形之后再告诉它」。
-/// 前端自己的入口走 localStorage 那张纸条（同源两窗口共享），而灯上的原生右键
-/// 菜单在 Rust 这边，写不了 localStorage，只能走事件。
-///
-/// **先 show 再 emit**：事件是发给那个窗口的，窗口还没显示时它照样收得到（webview
-/// 已经加载完），但先显示更符合「用户点了什么就立刻看到什么」的顺序。
+/// 为什么要事件：`reveal_settings` 只是 `show()`（组件一个窗口生命周期只挂载一次），
+/// 翻页只能靠「窗口显形之后再告诉它」。前端自己的入口走 localStorage 那张纸条
+/// （同源两窗口共享），而灯上的原生右键菜单在 Rust 这边，写不了 localStorage，
+/// 只能走事件 + 那份额外的 `PendingSettingsTab`。
 pub(crate) fn reveal_settings_tab(app: &tauri::AppHandle, tab: &str) {
-    reveal_settings(app);
-    let _ = app.emit(SETTINGS_TAB_EVENT, tab);
+    // **先存纸条再建窗**：建窗和挂载是异步的，前端挂载时来取必须已经取得到。
+    *app.state::<PendingSettingsTab>().lock_or_recover() = Some(tab.to_string());
+    let tab = tab.to_string();
+    with_settings_window(app, move |app, window| {
+        present_settings(app, window);
+        // 已经挂载过的情况（第二次以后打开）靠这条事件，快；第一次那条会被
+        // 挂载时取的纸条兜住，两者读的是同一份意图。
+        let _ = app.emit(SETTINGS_TAB_EVENT, tab);
+    });
 }
 
 /// 由命令和托盘菜单共用。
 pub(crate) fn reveal_settings(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("settings") else {
-        return;
-    };
-    // 灯球应用是 Accessory 策略（不占 Dock），这种策略下窗口不会主动到前台。
-    // 打开设置时临时切回 Regular，关掉时再切回去。
+    with_settings_window(app, present_settings);
+}
+
+/// 把设置窗显示到前台。
+///
+/// 灯球应用是 Accessory 策略（不占 Dock），这种策略下窗口不会主动到前台 ——
+/// 打开设置时临时切回 Regular，关掉时再切回去（见 `inbox::restore_activation`）。
+fn present_settings(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
@@ -3362,11 +3481,11 @@ fn snap_window(window: &tauri::WebviewWindow) {
 
 /// 设置窗被关掉时只隐藏、不销毁，下次打开不用重建；同时把激活策略切回
 /// Accessory，免得应用一直占着 Dock 图标。
-fn wire_settings_window(app: &tauri::App) {
-    let Some(window) = app.get_webview_window("settings") else {
-        return;
-    };
-
+///
+/// **在窗口建出来之后调**（见 `with_settings_window`），不再是 `setup` 里一次挂好：
+/// 设置窗是 `create: false` 按需创建的，`setup` 那一刻它还不存在。这条规则必须
+/// 跟着创建走 —— 漏了它的表现是「关掉设置窗之后应用一直留在 Dock 里」。
+fn wire_settings_window(window: &tauri::WebviewWindow) {
     let window_handle = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -3493,6 +3612,8 @@ pub fn run() {
         .manage(shortcuts::SharedShortcuts::default())
         // 专注倒计时的代号（取消上一个线程用，见 manual.rs）
         .manage(manual::SharedManual::default())
+        // 「首次建出设置窗时先翻到哪页」，见 `PendingSettingsTab`
+        .manage(PendingSettingsTab::default())
         .manage(watches::Watches::default())
         // 等用户点的那些审批（灯上的气泡读它，见 approvals.rs）。
         // 历史落到 `~/.signalhub/approvals/`；拿不到目录就只在内存里 —— 功能不受影响。
@@ -3531,6 +3652,7 @@ pub fn run() {
             open_url,
             open_app_dir,
             open_settings,
+            take_pending_settings_tab,
             toggle_inbox,
             hide_inbox,
             jump_to_session,
@@ -3691,7 +3813,8 @@ pub fn run() {
                 .lock()
                 .expect("shortcut status poisoned") = registered;
 
-            wire_settings_window(app);
+            // 设置窗不在这里挂：它是 `create: false` 按需创建的，此刻还不存在。
+            // 关窗只隐藏那条规则跟着创建走（`with_settings_window`）。
             inbox::wire(app);
             stage::wire(app);
             // 右键菜单是运行时构造的，`Menu` 自己没有事件回调 —— 只能挂在应用上，
@@ -3786,7 +3909,7 @@ mod tests {
     use super::{
         apply_cursor_ignore, combined_bytes, escape_kind, in_pass_through_scope,
         pass_through_labels, state_ttl_defaults, validate_settings, visible_groups,
-        PassThroughEscape, TEST_REPORT_TTL_MS,
+        PassThroughEscape, SETTINGS_LABEL, TEST_REPORT_TTL_MS,
     };
     use crate::config::{GroupMeta, Settings, StateStyle, MAX_STATE_TTL_MS, MIN_STATE_TTL_MS};
     use crate::state::{state_ttl, GroupView, Report, Signal, Snapshot, Store};
@@ -3810,6 +3933,49 @@ mod tests {
         assert_eq!(*shared.lock_or_recover(), 7);
         *shared.lock_or_recover() = 9;
         assert_eq!(*shared.lock_or_recover(), 9, "恢复后还能继续写");
+    }
+
+    // ---- 窗口声明 -------------------------------------------------------------
+
+    /// 设置窗必须是 `create: false`（按需创建），其它窗口必须是静态创建。
+    ///
+    /// 这条只能这么测（没有 app 也能跑）：两个方向都是**静默**错的 ——
+    /// - 设置窗被改回 `true`：启动时又建一个 126 MB 的 WebView，内存白省了，
+    ///   而 `wire_settings_window` 那次挂载也就不会再被执行（它现在跟着创建走），
+    ///   关窗只隐藏那条规则随之失效 —— 表现是「关掉设置窗后应用一直留在 Dock 里」。
+    /// - 收件箱 / 展示窗被改成 `false`：`inbox::wire` / `stage::wire` 在 `setup` 里
+    ///   拿到的是 `None`，直接返回，关窗 / 失焦 / Esc 全都不挂 —— 收件箱会一直
+    ///   置顶挡在终端前面（见 `inbox.rs::wire` 里 `Focused(false)` 那条）。
+    ///
+    /// 两者的共同点是**编译过、跑起来、单测绿**，只在真机上错。
+    #[test]
+    fn only_the_settings_window_is_created_on_demand() {
+        const CONF: &str = include_str!("../tauri.conf.json");
+        let conf: serde_json::Value = serde_json::from_str(CONF).expect("tauri.conf.json 解析失败");
+        let windows = conf["app"]["windows"]
+            .as_array()
+            .expect("app.windows 不是数组");
+
+        let create_of = |label: &str| -> bool {
+            windows
+                .iter()
+                .find(|window| window["label"] == label)
+                .unwrap_or_else(|| panic!("配置里找不到窗口 {label}"))["create"]
+                .as_bool()
+                // 缺省是 `true`（见 tauri-utils 的 `default_true`）
+                .unwrap_or(true)
+        };
+
+        assert!(
+            !create_of(SETTINGS_LABEL),
+            "设置窗必须写 \"create\": false —— 否则启动时会白建一个有 100 MB 量级 WebView 的窗口"
+        );
+        for label in ["main", crate::inbox::LABEL, crate::stage::LABEL] {
+            assert!(
+                create_of(label),
+                "{label} 必须静态创建：它的关窗 / 失焦规则在 setup 里挂，窗口不存在时那段会静默什么都不做"
+            );
+        }
     }
 
     // ---- 点击穿透 -------------------------------------------------------------

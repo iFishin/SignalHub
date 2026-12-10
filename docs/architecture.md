@@ -722,7 +722,7 @@ HTTP 的 `DELETE /v1/sessions/{id}` 用的是同一个 `Store::remove_session`�
 
 **改设置的路径有三条**（设置面板、托盘、灯上右键菜单），而两个窗口都得跟着变。所以写设置的逻辑收在 `lib.rs` 的 `persist_settings` 一处：夹紧 → 存盘 → 改内存 → 应用（窗口尺寸 / 置顶）→ 广播 `signalhub://settings`。
 
-**「打开设置并翻到某一页」靠一张一次性纸条**（`lib/settingsIntent.ts`）。`open_settings` 不带参数 —— 设置窗在启动时就以 `visible: false` 建好，命令只负责 `show()` —— 所以「翻到哪页」只能走同源 localStorage：写的一方在 `invoke` 之前写，设置面板读到就翻页并删掉。**读的时机有两处，缺一不可**：初始化一次（启动时就有纸条的情况），以及窗口每次 `focus` 再读一次 —— 设置面板的组件整个应用生命周期只挂载一次，只在初始化读的话，用户点「接入」时写的纸条永远不会被看到（`reveal_settings` 是 `show()` + `set_focus()`，所以 `focus` 就是「显形」的判据，和 `useVisibleRefresh` 同一个口径）。页面 id 用 `tabIds(m)` 校验，认不出来就退回「上次那页」，不会翻到一个不存在的页导致整页空白。
+**「打开设置并翻到某一页」靠一张一次性纸条**（`lib/settingsIntent.ts`）。`open_settings` 不带参数 —— 它只负责「把设置窗亮出来」（窗口是 `create: false` 按需建的），所以「翻到哪页」只能走同源 localStorage：写的一方在 `invoke` 之前写，设置面板读到就翻页。**读的时机有两处，缺一不可**：初始化一次，以及窗口每次 `focus` 再读一次 —— `reveal_settings` 是 `show()` + `set_focus()`，所以 `focus` 就是「显形」的判据，和 `useVisibleRefresh` 同一个口径。另有第三条通道只服务 Rust 入口（灯上右键的「重命名…」写不了 localStorage）：`SETTINGS_TAB_EVENT` 事件，加一份 `PendingSettingsTab` 兜住「首次建窗时事件还没人听」那一下。页面 id 用 `tabIds(m)` 校验，认不出来就退回「上次那页」，不会翻到一个不存在的页导致整页空白。
 
 这是 §3.9 那条教训的同一个形状：**当一个功能有多条入口路径时，共享的那层逻辑必须只有一个入口**。三条路径各写一遍的话，漏掉「广播」那一步**不会报错**——只是设置窗里的开关偶尔显示过时的状态，最难查。
 
@@ -2673,7 +2673,7 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 ### 3.35.47 性能体检：内存的构成、三处白跑的订阅，以及一条走不通的自愈
 
-**实测（dev 构建，四个窗口全常驻、无会话）**：主进程 50 MB，四个 WebKit 内容进程 126 / 64 / 55 / 47 MB，合计约 342 MB（装出来的包没有 HMR 和 DevTools 堆，大约 250–300 MB）。**85% 是四个常驻 WebView 的基座成本**，Tauri / Electron 类应用每个 WebView 底座就是 40–60 MB。Rust 侧不是问题：会话表有上限、消息历史有上限、统计留 30 天、事件文件 30 天且启动时 prune。
+**实测（dev 构建，四个窗口全常驻、无会话；**0.6.15 之前的样子**）**：主进程 50 MB，四个 WebKit 内容进程 126 / 64 / 55 / 47 MB，合计约 342 MB（装出来的包没有 HMR 和 DevTools 堆，大约 250–300 MB）。**85% 是四个常驻 WebView 的基座成本**，Tauri / Electron 类应用每个 WebView 底座就是 40–60 MB。Rust 侧不是问题：会话表有上限、消息历史有上限、统计留 30 天、事件文件 30 天且启动时 prune。0.6.15 起设置窗改成按需创建，稳态少一个 100 MB 量级的 WebView。
 
 **结论：不减少常驻窗口，内存压不到 150 MB 以下。**「按需建窗」是唯一的大招，但要在 Windows 真机上验 `lamp_worker` 那套专用建窗线程，本轮没动。
 
@@ -2712,7 +2712,7 @@ Windows / Linux 走另一条路：任务栏是 topmost、X11 面板只认 `_NET_
 
 判据是 `Store::is_idle()`，也就是**会话表空不空**，不是「最近有没有变化」。后者会把「有会话、但安静待着」也拖进慢档，而那时 TTL 正在倒计时 —— `done` 只活 180 秒，慢一拍就是过期晚一拍，细环的进度也会跳档。会话表空了才是真的没事可做：没有要过期的东西，也没有 pid 要探（`refresh_liveness` 那趟唯一的开销就是逐个 `kill(pid, 0)`）。空闲时**上报不会因此变慢**：`mutate` 自己推快照，不经过巡检，下一拍看到有会话就自动回到 250ms。循环从 `tokio::time::interval` 改成 `sleep` —— 周期要到这一拍结束才知道，而 `interval` 的周期建好就定了。
 
-**仍然没做的那一条**：窗口按需创建。它要动的是**窗口创建本身**，而 `stage.rs` 顶部和 §4.1 都记着当初为什么选「静态声明 + show/hide」（关窗事件能在 `setup` 一次挂好、capability 的 label 编译期固定、不必重建 webview、避开 Windows 上 `build()` 的嵌套消息泵）。改它必须在 Windows 真机上验「打开设置不冻住」—— 而那正是 issue #4 的形态。**不靠本地绿就动它，代价可能是用户点一下设置整机卡死。**
+**最后那条「窗口按需创建」也只做了设置窗**（§4.1 第 2 点）：它是四个窗口里唯一独占 100 MB 量级 WebView、又只被偶尔打开的那个，配置上就是一行 `"create": false` + 建窗走专用线程。收件箱和展示模式**没有**跟着做 —— 收件箱要的是「按快捷键立刻弹出来」，冷启动那几百毫秒正好伤在最要紧的地方；展示模式的进入流程（选屏、铺满、presentationOptions）也不值得为一个省下的 WebView 重排。等设置窗在 Windows 上验过一轮，再决定要不要跟。
 
 ## 4. 悬浮窗实现
 
@@ -2752,16 +2752,18 @@ Tauri 2 的配置键是 lowerCamelCase，注意 `skipTaskbar` 的 `b` 是小写�
   "resizable": true, "minWidth": 820, "minHeight": 560,
   "center": true,
   "visible": false,
-  "maximizable": false
+  "maximizable": false,
+  "create": false
 }
 ```
 
-三个非显然的点：
+五个非显然的点：
 
 1. **默认 1000×720，可由用户拖大，内容自己滚。** 默认宽度 1000 = 左栏 140 + 间距 16 + 内容区 804 + 左右内边距 40；内容区用 flex 填满余下的空间（见 §3.16），窗口拉大后右栏自然变宽，会话多了仍在内容区里滚，不会把窗口撑高。下限 820×560 是照着「左栏 + 逐状态表还能读」量的。改布局后要在浏览器里量一次再定默认值——把视口固定成 1000×720 再量，才能避开移动端视口模拟的干扰。**0.6.0 从 720×690 放大到 1000×720**：信息架构重排之后每页多了页头和一层子页，窄窗里高频与低频控件得抢同一屏；多出来的宽度全给正文，左栏仍是 140px。**灯窗不能顺手也开 `resizable`**：它的尺寸是 Rust 和 CSS 两处真值按内容算出来的，让用户拖会把牌裁掉。
-2. **关闭时只隐藏、不销毁**（`WindowEvent::CloseRequested` + `api.prevent_close()`），这样重开是瞬时的。
-3. **Accessory 策略下窗口不会主动到前台**，所以打开设置时临时切回 `ActivationPolicy::Regular`，关闭时切回 `Accessory`。副作用是设置打开期间应用会出现在 Dock 里——这反而是对的，用户正在和它交互。
-4. **两个窗口都不是透明的**，但 `lamp.css` 里有一份全局的 `html, body { background: transparent }`（灯球窗口需要）。设置面板靠 `html[data-window="settings"]` 属性选择器压过它，这样覆盖关系是确定性的、不依赖两个 CSS 文件的打包顺序。`main.tsx` 负责把 `data-window` 写到 `<html>` 上。
+2. **`create: false`：按需创建。** 这是四个窗口里唯一的例外（见 §3.35.48 的内存实测）—— 它独占的 WebView 在 dev 构建下是 126 MB，而用户几小时才开一次。配置里的几何 / URL / capability 一字未改，只是「启动时别建」；创建时用 `WebviewWindowBuilder::from_config` 拿同一份配置，所以窗口参数仍然只有这一个真值。三个连带后果（都在 `lib.rs::with_settings_window` 里处理）：建窗必须走**专用线程**（Windows 上 `build()` 会泵嵌套消息循环，而 `open_settings` 是 IPC 命令，就地建会整机冻住 —— 和灯窗同一个坑）；关窗只隐藏那条规则**跟着创建走**（`setup` 那一刻窗口还不存在）；翻页意图**第一次不是靠事件送达的** —— 窗口刚建出来、React 还没挂载，那一刻 emit 会丢，所以 Rust 另存一份 `PendingSettingsTab`，前端挂载时用 `take_pending_settings_tab` 取走（之后窗口已挂载，仍走事件）。
+3. **关闭时只隐藏、不销毁**（`WindowEvent::CloseRequested` + `api.prevent_close()`），这样重开是瞬时的（第二次打开走的是「已经建过」那条快路）。
+4. **Accessory 策略下窗口不会主动到前台**，所以打开设置时临时切回 `ActivationPolicy::Regular`，关闭时切回 `Accessory`。副作用是设置打开期间应用会出现在 Dock 里——这反而是对的，用户正在和它交互。
+5. **两个窗口都不是透明的**，但 `lamp.css` 里有一份全局的 `html, body { background: transparent }`（灯球窗口需要）。设置面板靠 `html[data-window="settings"]` 属性选择器压过它，这样覆盖关系是确定性的、不依赖两个 CSS 文件的打包顺序。`main.tsx` 负责把 `data-window` 写到 `<html>` 上。
 
 ### 4.2 setup：置顶与 Dock 隐藏
 

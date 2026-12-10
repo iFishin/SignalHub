@@ -2146,17 +2146,42 @@ export function SettingsPanel({ snapshot }: Props) {
   // 和上面那张纸条并存 —— 纸条是前端两个窗口之间递东西，事件是 Rust 往前端递，
   // 各自都没有替代品（见 `lib/settingsIntent.ts` 的说明）。
   //
-  // 无条件订阅、组件不卸载就一直在：设置窗是启动时建好、之后只 `show()` 的，
-  // 挂载只有一次，所以这里也不需要处理「窗口隐藏时漏掉事件」——`show()` 之后
-  // 才可能有人点菜单。
+  // 组件一个窗口生命周期只挂载一次（窗口建出来之后就一直留着，关窗只是 hide），
+  // 所以这里不需要处理「窗口隐藏时漏掉事件」——`show()` 之后才可能有人点菜单。
+  // **但第一次打开时这条事件是收不到的**：设置窗是 `create: false` 按需建的，
+  // Rust 建完窗口就 emit，那一刻这个组件还没挂载、监听还没挂上（见下面取纸条
+  // 那一段）。所以首次打开靠取，之后靠听。
   useEffect(() => {
     if (!inTauri) return;
     const ids = tabIds(m);
     const pending = listen<string>(OPEN_TAB_EVENT, (event) => {
       if (ids.includes(event.payload as Tab)) setTab(event.payload as Tab);
+      // Rust 那张纸条已经由事件送到，取走清掉 —— 留着的话，将来若窗口被重建，
+      // 一个早就过去很久的意图会在挂载时被当成「刚点的」再执行一次。
+      invoke("take_pending_settings_tab").catch(() => {});
     });
     return () => {
       pending.then((unlisten) => unlisten());
+    };
+  }, [m]);
+
+  // Rust 那张纸条（`lib.rs::reveal_settings_tab`）。
+  //
+  // 它和上面那条事件说的是同一件事，区别只在**送达时机**：事件要求窗口已经挂载完，
+  // 而首次按需建窗时窗口是「刚建好、还没加载完」。所以挂载时自己来取一次 ——
+  // 两条通道读的是同一份意图，谁先到谁生效，取过就没了。
+  useEffect(() => {
+    if (!inTauri) return;
+    let alive = true;
+    const ids = tabIds(m);
+    invoke<string | null>("take_pending_settings_tab")
+      .then((requested) => {
+        if (!alive || !requested) return;
+        if (ids.includes(requested as Tab)) setTab(requested as Tab);
+      })
+      .catch((err) => console.error("take_pending_settings_tab 失败", err));
+    return () => {
+      alive = false;
     };
   }, [m]);
 

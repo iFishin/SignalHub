@@ -42,7 +42,8 @@
         "minHeight": 560,
         "center": true,
         "visible": false,
-        "maximizable": false
+        "maximizable": false,
+        "create": false
       },
       {
         "label": "inbox",
