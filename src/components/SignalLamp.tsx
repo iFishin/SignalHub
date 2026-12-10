@@ -636,6 +636,18 @@ export function SignalLamp({
   // 不看数组顺序：置顶偏好会在 `orderVisible` 里重排，排第一的不一定最紧急。
   const hiddenWorst = worstState(hidden);
 
+  /**
+   * 折叠态该不该画「裸点」而不是那条窄板。
+   *
+   * 一档是用户选的「只有灯」；另一档是**一组都没有**的时候 —— 占位牌没有真实
+   * 组名，带文字的三档都没有词可写，只剩一颗灯。这两种情况下窗口也必须按一颗
+   * 裸点的尺寸留（Rust 的 `collapsed_window_size` 拿 `dots == 0` 判同一件事），
+   * 否则窗口按「组名档」留 `4×size`、内容只有一颗点：板内的 `.fold-text` 空着
+   * 仍占一段 `gap`，点于是偏左，两侧还各空一大块 —— 用户报的「折叠后左右间隙
+   * 不一样」正是它。
+   */
+  const foldBare = foldLabel === "none" || shown.length === 0;
+
   // 一组都看不见时也留一块，否则窗口会塌成一条缝 —— 那样既看不见状态，也没法拖它。
   // 名字留空：它不对应任何一个真实的组，右键菜单对它没有意义。
   const rows: GroupView[] =
@@ -827,7 +839,8 @@ export function SignalLamp({
     // 回退成状态词（如「沉默」）让每行仍是「灯 + 词」的完整单元，既填掉空白又顺带
     // 说清这颗灯为什么亮；**不改成居中**，那样中间那行的灯珠会和上下行错开。
     // 占位牌（group.name 为空、一组都没有）仍无词：它没有真实组，状态词会被误读成
-    // 「某个组在 X」，而且单行的板不会被拉出空白。
+    // 「某个组在 X」。**不过这时整块板都不画了**（见 `foldBare`）—— 没有词就没有
+    // 「灯 + 词」这件东西，只留一颗裸点，窗口也按一颗点收，两侧不会再有空白。
     const foldText =
       foldLabel === "name"
         ? group.name
@@ -860,7 +873,7 @@ export function SignalLamp({
     );
 
     return !expanded ? (
-      foldLabel === "none" ? (
+      foldBare ? (
         dot
       ) : (
         <div
@@ -878,7 +891,10 @@ export function SignalLamp({
           onContextMenu={(event) => event.preventDefault()}
         >
           {dot}
-          <span className="fold-text">{foldText}</span>
+          {/* **没有词就不渲染这个 span**：CSS 的 `gap` 只在两个 flex 项之间生效，
+              空 span 留着会让点右侧多出一段 gap、两侧间隙不对称（`+N` 那一格同样）。
+              回退逻辑见上面 `foldText` 那段说明。 */}
+          {foldText && <span className="fold-text">{foldText}</span>}
         </div>
       )
     ) : (
@@ -1123,7 +1139,7 @@ export function SignalLamp({
         <div className="sign-board" data-rows={rows.length}>
           {cards}
         </div>
-      ) : foldLabel === "none" ? (
+      ) : foldBare ? (
         cards
       ) : (
         /* 带文字时 `+N` 也占一格：它本来就是「还有几组」，不该飘在板外。
@@ -1145,7 +1161,8 @@ export function SignalLamp({
                 <i className="sign-more-dot" aria-hidden="true" />
                 +{hidden.length}
               </span>
-              <span className="fold-text" />
+              {/* 这一格本来就没有词（`+N` 自己是那颗圆粒）—— 不要留空 span，
+                  否则右侧多出一段 gap、圆粒被挤偏（见上面 `fold-row` 的说明）。 */}
             </div>
           )}
         </div>

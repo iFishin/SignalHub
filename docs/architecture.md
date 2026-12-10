@@ -403,6 +403,8 @@ pub struct StateStyle {
 
 顺带一个量级问题：Rust 的点距是**整除**（`size / 3` = 7），CSS 的 `calc(var(--size) / 3)` 是 7.33 —— 一行点排下来 CSS 比 Rust 宽出 ~1.6px。这点差被两侧各 14px 的留白吃得下（`.lamp-root` 自己 `overflow: visible`，只是往 padding 里溢一点），所以不会裁切；但**留白不能再小了**，那点余量就是它兜的（角标也靠这 14px 容身）。
 
+**一个组都没有时，折叠态按「只有灯」那一档算（2026-12）。** 那时光带上文字的三档都没有词可写 —— 占位牌没有真实组名（见 `SignalLamp.tsx` 的 `rows`），前端只画一颗裸点。早先窗口仍按档位留 `4×size`，于是几十像素里只有一颗点停在中央、两侧各空一大块；同时 `.fold-row` 里那个空的 `.fold-text` 还占着 `gap`，点又被推偏 4.8px —— 合起来正是用户报的「折叠 + 只保留会话名，没有会话时左右间隙不一样」。现在两边一起收：`collapsed_window_size` 在 `dots == 0` 时把档位视作 `None`（`an_empty_lamp_is_sized_like_a_bare_dot_whatever_the_label` 钉住），前端 `foldBare = foldLabel === "none" || shown.length === 0` 直接画裸点。有组时一切照旧：格宽仍是「这一档最多能写几个字」的容量上限，板按实际文字收、超长走省略号。
+
 几何在 Rust（`config::sign_width` / `sign_height` / `collapsed_window_size`）和 CSS（`.sign` / `.lamp-dot` 的 `calc()`）各写了一份，**必须严格对齐**——差了 1px 就会被 `overflow: hidden` 切掉最后一块牌。这是本项目里反复出现的一类耦合（折叠点距、设置窗高度也是），所以每个几何常量旁边都写了「CSS 里对应哪条规则」。
 
 **「哪几块牌可见」只有一个判断点**：`lib.rs` 的 `visible_groups`（先滤掉隐藏的，再截断到 `settings.max_signs`）和 `sign_heights`（每块多高）。前端 `SignalLamp.tsx` 照着同一条规则、`slice(0, maxSigns)` 渲染，两边读同一个 `settings.max_signs`。算出不同的组，窗口要么裁掉最后一块牌，要么底下空一条。

@@ -255,6 +255,11 @@ pub fn collapsed_window_size(
     let dots = dots.clamp(0, MAX_DOTS);
     let badges = badges.min(MAX_BADGES);
     let count = (dots + badges).max(1) as u16;
+    // **一个组都没有时按「只有灯」那一档算**：前端这时只画一颗裸点 —— 占位牌
+    // 没有真实组名，带文字的三档都没有词可写（见 `SignalLamp.tsx` 的 `foldBare`）。
+    // 按档位留 `4×size` 的话，窗口里只有一颗点居中、两侧各空一大块，看起来像
+    // 「灯被挤偏了」，而那块空间永远不会有字填进去。
+    let label = if dots == 0 { FoldLabel::None } else { label };
     let gap = if label.has_text() { 0 } else { size / 3 };
     let (cell_w, cell_h) = fold_cell_size(size, label, w, h);
     let (width, height) = match axis {
@@ -5945,6 +5950,22 @@ mod tests {
                     assert_eq!((vw, vh), (hh, hw), "正方形格子：竖排就是转置");
                 }
             }
+        }
+    }
+
+    /// **一个组都没有时，窗口按一颗裸点算**，和前端画的东西一致。
+    ///
+    /// 这时带文字的三档都没有词可写（占位牌没有真实组名），前端只画一颗点。
+    /// 要是仍按档位留 `4×size`，窗口里就只剩一颗点停在中央、两侧各空一大块 ——
+    /// 用户报的「折叠后左右间隙不一样」有一半是它，另一半是板内那段空 `gap`。
+    #[test]
+    fn an_empty_lamp_is_sized_like_a_bare_dot_whatever_the_label() {
+        let size = Settings::default().size;
+        let bare = collapsed_window_size(size, 1, 0, FoldAxis::Vertical, FoldLabel::None, 1.0, 1.0);
+        for label in [FoldLabel::Index, FoldLabel::State, FoldLabel::Name] {
+            let empty = collapsed_window_size(size, 0, 0, FoldAxis::Vertical, label, 1.0, 1.0);
+            assert_eq!(empty, bare, "{label:?}: 没有组时不该按档位留宽");
+            assert_eq!(empty.0, size + LAMP_MARGIN);
         }
     }
 
