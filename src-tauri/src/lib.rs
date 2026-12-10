@@ -3345,6 +3345,12 @@ pub(crate) fn reveal_settings(app: &tauri::AppHandle) {
 ///
 /// 灯球应用是 Accessory 策略（不占 Dock），这种策略下窗口不会主动到前台 ——
 /// 打开设置时临时切回 Regular，关掉时再切回去（见 `inbox::restore_activation`）。
+///
+/// **`app` 在非 macOS 上确实用不到**（那一句 `set_activation_policy` 被 cfg 掉了）。
+/// 不写成 `_app`：改名要跟着改 macOS 那一行，读起来像「参数没人要」。用
+/// `cfg_attr` 放行更准确 —— 注意这是**编译期才看得见的分支**，本机（macOS）
+/// 跑 clippy 永远绿，Linux / Windows 的 CI 才会红。
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn present_settings(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
