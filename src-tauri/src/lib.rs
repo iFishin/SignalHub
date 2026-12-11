@@ -387,24 +387,51 @@ fn dev_callme_inject(
     let shared = app.state::<callme::SharedCallMe>();
     let snapshot = callme::inject_dev(shared.inner(), messages);
     let _ = app.emit(callme::CALLME_EVENT, snapshot.clone());
+    // 开发者面板塞进来的假留言也走同一条重算：不然「灯上那格信」这条新路只能在
+    // 真服务器上验，而没有服务器的人根本看不到它。
+    relayout_for_mail(&app);
     snapshot
 }
 
-/// 撤掉模拟留言，把 Call Me 的状态恢复成「什么都没配」。
-/// 开发者面板：打开收件箱并停在指定页签。先发页签事件、再 show —— 反过来
-/// 用户会看到一次「收件箱 → 留言」的闪跳。静态窗口的 webview 一直在监听，
-/// 所以事件不会丢。
-#[tauri::command]
-fn dev_open_inbox(app: tauri::AppHandle, tab: String) {
+/// 打开收件箱并停在指定页签。**先发事件、再 show** —— 反过来用户会看到一次
+/// 「收件箱 → 留言」的闪跳；静态窗口的 webview 一直在监听，所以事件不会丢。
+///
+/// 入口有两个：开发者面板（`dev_open_inbox`）和灯上那格「信」（`open_inbox_tab`）。
+/// 行为必须一模一样，所以只留这一份实现。
+fn reveal_inbox_tab(app: &tauri::AppHandle, tab: &str) {
+    // 只认两个已知页签：外部（甚至将来的快捷键）传什么进来都不该把面板切进一个
+    // 没有对应视图的状态。`InboxWindow` 那边也有一道同样的白名单。
+    if tab != "inbox" && tab != "messages" {
+        return;
+    }
     let _ = app.emit(inbox::TAB_EVENT, tab);
-    inbox::show(&app);
+    inbox::show(app);
 }
 
+/// 灯上那格「信」点一下：打开留言页。
+///
+/// 刻意**不顺手把留言标成已读**：已读是「你展开过这一条」的结果（见
+/// `InboxMessages` 的 `markRead`）。点开一个列表就清空未读，等于替用户决定
+/// 「这些你都看过了」，而他可能只是误点。
+#[tauri::command]
+fn open_inbox_tab(app: tauri::AppHandle, tab: String) {
+    reveal_inbox_tab(&app, &tab);
+}
+
+/// 开发者面板：打开收件箱并停在指定页签。
+#[tauri::command]
+fn dev_open_inbox(app: tauri::AppHandle, tab: String) {
+    reveal_inbox_tab(&app, &tab);
+}
+
+/// 撤掉模拟留言，把 Call Me 的状态恢复成「什么都没配」。
 #[tauri::command]
 fn dev_callme_clear(app: tauri::AppHandle) -> callme::CallMeState {
     let shared = app.state::<callme::SharedCallMe>();
     let snapshot = callme::clear_dev(shared.inner());
     let _ = app.emit(callme::CALLME_EVENT, snapshot.clone());
+    // 撤掉模拟留言之后那格「信」也要收回去（同上：尺寸不会自己缩）。
+    relayout_for_mail(&app);
     snapshot
 }
 
@@ -603,6 +630,22 @@ fn current_snapshot(app: &tauri::AppHandle) -> Snapshot {
         .lock()
         .expect("state store poisoned")
         .snapshot()
+}
+
+/// 留言的未读变了之后重算一次布局（灯上那格「信」的尺寸）。
+///
+/// 窗口尺寸只由 `apply_window_size` 决定，而它平时是被状态推送 / 设置变更带着跑的
+/// —— 留言走的是另一条线程（`callme.rs` 的轮询）、不进 `Store`，所以**没有任何
+/// 既有路径会顺手重算它**。漏掉这一句的表现很具体：来了一条留言，前端已经把格子
+/// 画出来了，窗口却还是旧高度，那格被 `overflow: hidden` 裁掉 —— 也就是「功能做了
+/// 但看不见」。
+///
+/// 广播之后才调（调用方已经放掉了 `SharedCallMe` 的锁）：这里会依次拿设置锁、
+/// 状态锁，再回到 `lamp_mail_unread` 拿一次留言锁 —— 持着留言锁进来会绕成环。
+pub(crate) fn relayout_for_mail(app: &tauri::AppHandle) {
+    let settings = current_settings(app);
+    let snapshot = current_snapshot(app);
+    sync_layout(app, &settings, &snapshot, false);
 }
 
 /// 给设置面板显示「怎么手动调用这个服务」用。端口和 token 都从文件读，
@@ -2184,6 +2227,8 @@ fn callme_mark_read(
     callme::mark_read(&state, &source_id, seq)?;
     let snapshot = state.lock().expect("callme state poisoned").clone();
     let _ = app.emit(callme::CALLME_EVENT, snapshot);
+    // 读完最后一条，灯上那格「信」就该消失 —— 而窗口尺寸不会自己缩回去。
+    relayout_for_mail(&app);
     Ok(())
 }
 
@@ -3071,6 +3116,24 @@ fn approval_area(app: &tauri::AppHandle) -> (u16, u16) {
 /// 「先把眼前这条处理掉」本来就是对的顺序。
 const MAX_APPROVAL_BUBBLES: usize = 3;
 
+/// 灯上那格「信」要显示的未读数：**开关关着、或者一条未读都没有，就是 0**。
+///
+/// 0 在这里的意思是「不画这一格 / 这一行」，几何那边直接拿它判，前端拿同一个数
+/// 判 —— 两边差一格，窗口就会把那格裁掉（折叠态尤其看不出来，因为被裁的是
+/// 灯点后面那一格）。
+///
+/// 读的是 Call Me 的共享状态，**不碰 `Store`**：留言不参与状态机（见 `callme.rs`
+/// 文件头的分叉说明）。这里只取一个长度，和 `approval_area` 同一种做法。
+///
+/// `show` 由调用方传（它手上已经有那份设置）：`apply_window_size` 是热路径，
+/// 每次状态推送都会跑，**不能再为这一个布尔值加一次设置锁**。
+fn lamp_mail_unread(app: &tauri::AppHandle, show: bool) -> usize {
+    if !show {
+        return 0;
+    }
+    callme::unread(&app.state::<callme::SharedCallMe>())
+}
+
 /// `force` = 用户**主动改了设置**（`apply_settings`）。热路径传 false。
 ///
 /// 两处尺寸都是「缓存里记着上次设下去的值，一样就跳过」的增量判断：主灯是
@@ -3125,6 +3188,9 @@ fn apply_window_size(
     let collapsed = settings.collapsed;
     // 待审批的气泡挂在牌子下面（见 `approval_area`）：有多条就多占一份高度。
     let (bubble_w, bubble_h) = approval_area(app);
+    // 有未读留言就多一格 / 一行（见 `lamp_mail_unread`）。**菜单形态下不画**：
+    // 那一帧前端只画圆环，多留的高度会让圆环不在窗口中心。
+    let mail = !menu_open && lamp_mail_unread(app, settings.lamp_show_mail) > 0;
     let (width, height) = if menu_open {
         // 菜单形态：正方形，圆环居中。牌和气泡都不画（前端也只画圆环 + 中心那颗
         // 灯珠），所以**不叠** approval_area —— 叠上去圆环就不在窗口中心了。
@@ -3146,10 +3212,12 @@ fn apply_window_size(
             } else {
                 visible_group_names(settings, snapshot).len()
             };
-            let badges = config::more_badge(visible, settings.max_signs);
+            // 信格和 `+N` 都是「额外一格」，两枚可能同时在，所以一起数（见
+            // `MAX_BADGES`）。前端按同一个条件决定画不画，差一格就被窗口裁掉。
+            let badges = config::more_badge(visible, settings.max_signs) + usize::from(mail);
             settings.folded_size(visible, badges)
         } else {
-            settings.window_size(&sign_heights(settings, &groups))
+            settings.window_size_with_mail(&sign_heights(settings, &groups), mail)
         };
 
         (width.max(bubble_w), height + bubble_h)
@@ -3661,6 +3729,7 @@ pub fn run() {
             take_pending_settings_tab,
             toggle_inbox,
             hide_inbox,
+            open_inbox_tab,
             jump_to_session,
             mute_group,
             get_toggles,

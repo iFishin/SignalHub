@@ -106,12 +106,16 @@ pub fn sign_height(size: u16, has_message: bool, h: f32) -> u16 {
 /// 走（见 `folded_size`）；这里只兜住手改坏的配置。
 pub const MAX_DOTS: usize = MAX_SIGNS;
 
-/// 折叠态最多几枚额外角标：现在只有「还有几组」的 `+N` 一枚。
+/// 折叠态最多几枚额外角标：「还有几组」的 `+N`，和「有未读留言」的信格。
+///
+/// 两枚**可能同时出现**（组太多 + 有信），所以上限是 2 而不是 1。它们各占一格、
+/// 都排在灯点后面，尺寸与一颗点相同（见 `lamp.css` 的 `.lamp-dot-more` /
+/// `.lamp-mail-cell`）。
 ///
 /// 暂停 / 穿透那枚曾经也占一个点位，开关一拨窗口就要跟着加宽，整排灯珠被重新
 /// 居中、看着像被挤出去；它现在是灯体内部最上沿的绝对定位徽标（`lamp.css`
 /// 的 `.lamp-flag`），不参与几何。这个上限只用来兜住一个算错的调用点。
-const MAX_BADGES: usize = 1;
+const MAX_BADGES: usize = 2;
 
 /// 折叠后那几颗灯往哪个方向排。
 ///
@@ -254,7 +258,11 @@ pub fn collapsed_window_size(
     // 「少几个组」，于是牌少了一块 —— 那正是截断要避免的那种谎。
     let dots = dots.clamp(0, MAX_DOTS);
     let badges = badges.min(MAX_BADGES);
-    let count = (dots + badges).max(1) as u16;
+    // **占位裸点先占一格，角标再叠上去。** 早先写的是 `(dots + badges).max(1)`：
+    // 一组都没有（`dots == 0`）但有角标时，那颗角标会把 `max(1)` 用掉 —— 前端
+    // 却是「占位点 + 角标」两个格子，窗口于是少算一格、第二格被裁掉。
+    // 折叠时恰好是「没有会话、但来了一封信 / 有组被 +N 收起」这种组合最容易踩。
+    let count = dots.max(1) as u16 + badges as u16;
     // **一个组都没有时按「只有灯」那一档算**：前端这时只画一颗裸点 —— 占位牌
     // 没有真实组名，带文字的三档都没有词可写（见 `SignalLamp.tsx` 的 `foldBare`）。
     // 按档位留 `4×size` 的话，窗口里只有一颗点居中、两侧各空一大块，看起来像
@@ -2000,6 +2008,17 @@ pub struct Settings {
     /// 多灯布局。默认 `Single`（一盏灯画一叠牌），`PerGroup` 时每个可见组一盏灯。
     pub lamp_layout: LampLayout,
     pub always_on_top: bool,
+    /// 有未读留言（Call Me）时，在灯上多出一格「信」。
+    ///
+    /// **这是灯上唯一一个不代表「组」的格子**：它没有状态色、不参与聚合、不闪，
+    /// 只回答「有人在你的文章下面留了话」。所以 `callme.rs` 才刻意不让留言进
+    /// `Store` —— 那条分叉不能被这一格破坏：这一格是**读数**，不是状态。
+    ///
+    /// 单独一个开关（默认**开**）：来一条留言就让灯长一格，是个会改变桌面观感的
+    /// 事件，得给不想要的人一条关掉的路。关掉之后灯和以前一模一样，留言照旧只有
+    /// 收件箱的「留言」页能看到。
+    #[serde(default = "default_true")]
+    pub lamp_show_mail: bool,
     /// 拖完之后若窗口离屏幕**左 / 右**边缘 12px 以内，就吸附过去贴齐。
     ///
     /// **默认关**（红线 3）：吸附会改变「拖到哪就是哪」的既有手感，得由用户明确
@@ -2706,6 +2725,9 @@ impl Default for Settings {
             // 默认单灯 —— 新能力默认关（红线 3）
             lamp_layout: LampLayout::Single,
             always_on_top: true,
+            // 留言未读默认**显示**：它是「别漏掉一封信」，藏起来等于没做这个功能。
+            // 关掉的路在设置里，见字段的说明。
+            lamp_show_mail: true,
             // 吸附会改变拖动的手感，默认关（红线 3）
             snap_to_edge: false,
             // 穿透默认无限期：给一个显式档位，但不改变既有的开/关语义。
@@ -3095,7 +3117,22 @@ impl Settings {
     /// 窗口尺寸。`signs` 是可见牌的高度列表（Rust 侧算好，见 `sign_height`）。
     ///
     /// 一块牌时窗口就是「牌 + 留白」；多块竖着叠，高度逐块累加。
+    ///
+    /// **信行（未读留言）不在这里**：见 [`Settings::window_size_with_mail`]。这个
+    /// 不带信行的版本仍然留给**每组分灯**（那些灯不画信，见 `lamps.rs`）与既有测试。
     pub fn window_size(&self, signs: &[u16]) -> (u16, u16) {
+        self.window_size_with_mail(signs, false)
+    }
+
+    /// 同上，但可以追加一行「未读留言」。
+    ///
+    /// 信行与牌同高（`sign_height(size, false, h)`），所以总高就是「多一块牌」——
+    /// 不用在 CSS 那边再维护第二把尺子。它与牌之间也吃 `sign_gap`：`.sign-board`
+    /// 的 `row-gap` 一视同仁，这里少数一条缝，窗口就会把信行压掉半行。
+    ///
+    /// **信行不占 `max_signs` 的名额**：上限管的是「画几个组」，一封信不是组。
+    /// 早先若把它塞进 `signs` 再走上面那条 clamp，牌满了的时候信行会被截掉。
+    pub fn window_size_with_mail(&self, signs: &[u16], mail: bool) -> (u16, u16) {
         // 间距档位（`SignGap`）是外观里唯一影响几何的一项 —— 行竖着叠，
         // 它直接进窗口总高。CSS 那边是 `.sign-board` 的 row-gap（牌等高），
         // 总高公式不变；默认档是 `size / 4`（22px 档 5.5px，Rust 向上取整为 6）。
@@ -3105,8 +3142,17 @@ impl Settings {
         // 兜住手写调用点；两处必须同一个数，否则窗口比牌多留一条缝或少裁一块。
         let count = signs.len().clamp(1, self.max_signs) as u16;
         let stacked: u16 = signs.iter().take(count as usize).sum();
-        let gaps = gap * count.saturating_sub(1);
-        (sign_width(self.size, self.sign_w_mult) + LAMP_MARGIN, stacked + gaps + LAMP_MARGIN)
+        let rows = count + u16::from(mail);
+        let gaps = gap * rows.saturating_sub(1);
+        let mail_h = if mail {
+            sign_height(self.size, false, self.sign_h_mult)
+        } else {
+            0
+        };
+        (
+            sign_width(self.size, self.sign_w_mult) + LAMP_MARGIN,
+            stacked + mail_h + gaps + LAMP_MARGIN,
+        )
     }
 
     /// 折叠态窗口尺寸。**主灯和每组分灯都走这里**，免得两处各自拼七个参数、
@@ -3688,6 +3734,8 @@ mod tests {
             sign_h_mult: 0.9,
             lamp_layout: LampLayout::PerGroup,
             always_on_top: false,
+            // 非默认（默认 true）：漏了这个字段的话往返测试看不出来
+            lamp_show_mail: false,
             snap_to_edge: true,
             // 更新源三项同样设成非默认值：漏了字段的话往返测试看不出来
             update_endpoint: "https://mirror.example/latest.json".to_string(),
@@ -5628,6 +5676,31 @@ mod tests {
         assert!(narrow.window_size(&[one_line; 2]).1 < one.1 * 3, "上限调小窗口确实变矮");
     }
 
+    /// 「有未读留言」多出来的一行：高度正好多一块单行牌 + 一条缝，宽度不变。
+    ///
+    /// 这条是灯上那格「信」的几何真值。前端画一行、Rust 少算一行，结果就是那一行
+    /// 被 `overflow: hidden` 裁掉 —— 而「功能做了但看不见」是最难被发现的那种错。
+    #[test]
+    fn the_mail_row_adds_exactly_one_sign_height_and_one_gap() {
+        let settings = Settings::default();
+        let one_line = sign_height(settings.size, false, 1.0);
+        let gap = settings.sign_gap.px(settings.size);
+        let without = settings.window_size_with_mail(&[one_line], false);
+        let with = settings.window_size_with_mail(&[one_line], true);
+
+        assert_eq!(with.0, without.0, "信行和牌同宽，窗口不该变宽");
+        assert_eq!(with.1, without.1 + one_line + gap, "多一行牌高 + 一条缝");
+
+        // **不占 `max_signs` 的名额**：牌已经满的情况下，信行照样要算进去。
+        // 早先若把它塞进 `signs` 再走那条 clamp，牌满时它会被截掉。
+        let full = Settings { max_signs: 2, ..Settings::default() };
+        let two = [one_line, one_line];
+        assert_eq!(
+            full.window_size_with_mail(&two, true).1,
+            full.window_size_with_mail(&two, false).1 + one_line + gap,
+        );
+    }
+
     /// `max_signs` 是设置里的一项：默认 6、可读写、旧配置（缺这个键）读成默认，
     /// 手改的越界值被 `clamped()` 夹回范围。前端 `DEFAULTS.max_signs` 必须与默认值一致。
     #[test]
@@ -5862,7 +5935,7 @@ mod tests {
         assert_eq!(flagged - bare, size + size / 3, "多一个点加一个点距");
 
         // 上限仍然要封住，否则一个算错的调用点会让窗口无限变宽。
-        // 现在只剩一枚角标，多传也只按 1 算。
+        // 现在有两枚角标（`+N` 与「信」），多传也只按 2 算。
         assert_eq!(
             horizontal_dots(size, MAX_DOTS, 9),
             horizontal_dots(size, MAX_DOTS, MAX_BADGES),
@@ -5878,6 +5951,20 @@ mod tests {
             MAX_BADGES as u16 * (size + size / 3),
             "满屏也不该挤掉角标"
         );
+    }
+
+    /// 一组都没有、但有一封信：窗口是「占位裸点 + 信格」两格，不是一格。
+    ///
+    /// 这条以前是个真正的 bug 温床 —— 早先算的是 `(dots + badges).max(1)`，
+    /// 于是 `dots == 0 && badges == 1` 时那颗信格把 `max(1)` 用掉，窗口只留一格宽；
+    /// 而前端画的是「占位点 + 信格」两格，第二格直接被窗口裁掉。折叠态最不该
+    /// 出的就是这种错：被裁的是灯点后面那一格，看不见也就不存在。
+    #[test]
+    fn an_empty_lamp_with_mail_still_reserves_the_placeholder_dot() {
+        let size = Settings::default().size;
+        let (bare, _) = horizontal_dots(size, 0, 0);
+        let (with_mail, _) = horizontal_dots(size, 0, 1);
+        assert_eq!(with_mail, bare + size + size / 3, "占位点之后再加一格");
     }
 
     /// `+N` 角标出现的时机。**前端按同一条件画**（`SignalLamp.tsx` 里的

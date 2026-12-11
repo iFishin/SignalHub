@@ -8,6 +8,8 @@ import { usePalettePush } from "./lib/palettes";
 import { useLocalClock } from "./lib/useLocalClock";
 import { useApprovals } from "./lib/useApprovals";
 import { useFinished } from "./lib/useFinished";
+import { useCallMe } from "./lib/useCallMe";
+import { unreadCount } from "./lib/callme";
 import { useLangPush } from "./lib/i18n";
 import { inTauri, windowGroup, windowKind } from "./lib/env";
 import { perGroupActive } from "./lib/lampLayout";
@@ -111,6 +113,15 @@ export default function App() {
   // 全局的，下一拍刷新灯窗也会看到小点消失。
   const finished = useFinished(snapshot, kind === "inbox" || kind === "light");
 
+  // 留言未读：**只有主灯需要**（组灯不画那一格 —— 一封信不属于任何一组，给每盏
+  // 组灯都挂一个信封等于同一件事说 N 遍）。开关关着时连订阅都不建：没有这一格，
+  // 也就不需要一个每 15 秒推一次的流。
+  const mailOn = kind === "light" && myGroup === null && settings.lamp_show_mail;
+  const { state: callmeState } = useCallMe(mailOn);
+  const mailUnread = mailOn
+    ? unreadCount(callmeState?.messages ?? [], callmeState?.read ?? {})
+    : 0;
+
   if (kind === "demo") {
     // 四个懒加载组件各自包一层 `Suspense`，fallback 是 `null`：这些窗口本来
     // 就要么是隐藏着的（设置 / 收件箱，启动时预加载），要么是用户主动打开的
@@ -185,6 +196,8 @@ export default function App() {
       lastDoneMs={myGroup === null ? snapshot.last_done_ms : 0}
       // 完成回执：组灯只看自己那组，主灯（含无分组用法）看全局有没有未读。
       finished={finished.state}
+      // 未读留言：只在主灯上多出来的一格（见 SignalLamp 的 `mail`）。
+      mailUnread={mailUnread}
       groupFilter={myGroup}
     />
   );

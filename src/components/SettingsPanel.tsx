@@ -4217,6 +4217,20 @@ export function SettingsPanel({ snapshot }: Props) {
                     ))}
                   </div>
                 </Row>
+                {/* 留言未读**不放进上面那排 chip**：那五个是同一种东西（这块牌上
+                    要写哪几段字），而这一项是「灯上要不要多出一格」—— 它改的是
+                    窗口几何（来消息时长一行），不是牌的排版。混在 chip 里会让人
+                    以为它和「显示时长」一样只是少写一段字。 */}
+                <Row
+                  label={m.lampMailShow}
+                  hint={m.lampMailShowHint}
+                  onReset={resetFor(settings, "lamp_show_mail", patch)}
+                >
+                  <Switch
+                    on={settings.lamp_show_mail}
+                    onChange={(on) => patch({ lamp_show_mail: on })}
+                  />
+                </Row>
 
                 {/* ---- 会话标题 ------------------------------------------------------
                     紧挨着「牌上显示」：那一排 chip 决定**有没有名字**，这一节决定

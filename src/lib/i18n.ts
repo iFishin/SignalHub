@@ -507,6 +507,9 @@ export interface Messages {
   blinkSpeed: string;
   /** 「灵动效果」开关及其说明（柔光呼吸 + 弹簧转场）。 */
   onSign: string;
+  /** 灯上那格「信」的总开关（未读留言）。 */
+  lampMailShow: string;
+  lampMailShowHint: string;
   quietMode: string;
   snapToEdge: string;
   snapToEdgeHint: string;
@@ -1306,6 +1309,16 @@ export interface Messages {
   /** 圆环菜单打开时，中心那颗灯珠的悬停说明（「点空白处关闭」） */
   lampMenuCloseHint: string;
 
+  /**
+   * 灯上那格「信」（未读留言）。三个数各自用在不同的地方，不能只写一句：
+   * - `lampMailRow`：展开态那一行的正文（有地方写字，说全）
+   * - `lampMailShort`：折叠态窄板里那一段词（一格只有 4–5 个字的位置）
+   * - `lampMailTitle`：悬停 / 无障碍标签（说清点它会做什么）
+   */
+  lampMailRow: (count: number) => string;
+  lampMailShort: (count: number) => string;
+  lampMailTitle: (count: number) => string;
+
   // 外观预设
   presetLight: string;
   presetLightHint: string;
@@ -1999,6 +2012,9 @@ export const MESSAGES: Record<Lang, Messages> = {
     signHeight: "牌高",
     blinkSpeed: "闪烁节奏",
     onSign: "牌上显示",
+    lampMailShow: "留言未读",
+    lampMailShowHint:
+      "Call Me 收到未读留言时，在灯上多出一格：点它直接打开收件箱的「留言」页。它没有状态色、不参与聚合 —— 只回答「有人给你留了话」。关掉之后灯和以前一样，留言仍能在收件箱里看。",
     quietMode: "安静模式",
     snapToEdge: "贴边吸附",
     snapToEdgeHint: "拖到屏幕左 / 右边缘附近松手时自动贴齐（上下不吸 —— 任务栏和 Dock 在那边）。",
@@ -2775,6 +2791,12 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     lampMenuQuit: "退出",
     lampMenuCloseHint: "点空白处或按 Esc 关闭",
 
+    lampMailRow: (count) => `${count} 条留言`,
+    // 折叠窄板里那一格只有 2.4–4 个字的位置（序号档最窄），所以这里**只给数字**：
+    // 「✉ 3」在任何档位都放得下，而「3 条」在序号档会被截成「3…」。
+    lampMailShort: (count) => String(count),
+    lampMailTitle: (count) => `${count} 条未读留言 · 点一下打开留言板`,
+
     presetLight: "单灯",
     presetLightHint: "折叠成一颗灯，只有颜色，最不打扰",
     presetCompact: "紧凑",
@@ -3419,6 +3441,9 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     signHeight: "Sign height",
     blinkSpeed: "Blink speed",
     onSign: "On the sign",
+    lampMailShow: "Unread messages",
+    lampMailShowHint:
+      "When Call Me has unread messages, the lamp grows one extra cell — click it to open the Messages tab in the inbox. It carries no state colour and never joins the aggregate: it only answers \"someone left you a message\". Turn it off and the lamp looks exactly as before; the messages are still in the inbox.",
     quietMode: "Quiet mode",
     snapToEdge: "Snap to edges",
     snapToEdgeHint:
@@ -4203,6 +4228,13 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     lampMenuResume: "Resume",
     lampMenuQuit: "Quit",
     lampMenuCloseHint: "Click empty space or press Esc to close",
+
+    lampMailRow: (count) => (count === 1 ? "1 message" : `${count} messages`),
+    lampMailShort: (count) => String(count),
+    lampMailTitle: (count) =>
+      count === 1
+        ? "1 unread message · click to open the message board"
+        : `${count} unread messages · click to open the message board`,
 
     presetLight: "Single light",
     presetLightHint: "Folds to one light, colour only, least intrusive",

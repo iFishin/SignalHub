@@ -77,6 +77,19 @@ interface Props {
    */
   groupFilter?: string | null;
   /**
+   * 未读留言（Call Me）的条数。0 = 不画那一格。
+   *
+   * **只在主灯上传**，理由和 `approvals` 一样：一封信不属于任何一组，而组灯是
+   * 「这一组现在怎么样」。多灯模式下主灯仍然是那一盏（它退成全局灯）。
+   *
+   * 它是灯上**唯一不代表「组」的东西**：形状不是状态形状（一个方框 + 信笺图标），
+   * 不上状态色、不闪、不参与聚合 —— 它只回答「有人在你的文章下面留了话」。
+   * 尺寸是 Rust 按「多一行 / 多一格」算的（`window_size_with_mail` /
+   * `collapsed_window_size` 的 badges），所以这里画不画必须和 `mailUnread > 0`
+   * 是同一个判断，差一格就会被窗口裁掉。
+   */
+  mailUnread?: number;
+  /**
    * 演示 / 预览模式：**只画，不动真东西**。
    *
    * 演示窗口和设置里的「演示」页复用这同一个组件，为的是画面永远和真灯一致。
@@ -358,6 +371,7 @@ export function SignalLamp({
   lastDoneMs,
   finished,
   groupFilter = null,
+  mailUnread = 0,
   preview = false,
   previewPassThrough = false,
 }: Props) {
@@ -646,6 +660,67 @@ export function SignalLamp({
    * 不一样」正是它。
    */
   const foldBare = foldLabel === "none" || shown.length === 0;
+
+  // ---- 未读留言（Call Me）--------------------------------------------------
+  //
+  // 灯上**唯一不代表「组」的一格**：来一条未读留言就多一格 / 一行，读完就消失。
+  // 三条纪律，缺一条它就会被读成「某个组在等我」：
+  //   1. **不取状态色**（`--state` 一律不挂），用正文色 + 1px 细边；
+  //   2. **不闪、不呼吸**（不挂 `--anim-*` / `--halo-anim`）；
+  //   3. **形状不是状态形状**：一个 4px 圆角方块 + 信笺图标，和圆 / 环 / 菱形
+  //      那套语言明确不同。
+  //
+  // 尺寸由 Rust 算（展开态多一行、折叠态多一格），所以这里画不画必须与
+  // 「Rust 那边算没算」是同一个判断 —— 唯一的判据就是 `mailUnread > 0`，
+  // 而 Rust 读的是同一个未读数 + 同一个开关。
+  const mail = mailUnread > 0;
+  const mailIcon = <Icon name="mail" size={Math.max(8, Math.round(size * 0.56))} />;
+  const openMail = () => {
+    // 预览 / 演示里不打开任何东西：那是「看这个应用长什么样」，不是操作它。
+    if (!inTauri || preview) return;
+    invoke("open_inbox_tab", { tab: "messages" }).catch(console.error);
+  };
+  // 折叠态的方格（裸点档）：和一颗灯珠同大，所以窗口按「多一格」留宽就够了。
+  const mailCell = (
+    <button
+      key="mail"
+      type="button"
+      className="lamp-mail-cell"
+      title={m.lampMailTitle(mailUnread)}
+      aria-label={m.lampMailTitle(mailUnread)}
+      onMouseDown={stopMouse}
+      onMouseUp={stopMouse}
+      onContextMenu={(event) => event.preventDefault()}
+      onClick={(event) => {
+        stopMouse(event);
+        openMail();
+      }}
+    >
+      {mailIcon}
+    </button>
+  );
+  // 折叠态带文字档：和别的行一样是「图标 + 一段词」，只是词是条数。
+  const mailRow = (
+    <button
+      key="mail"
+      type="button"
+      className="fold-row fold-row-mail"
+      title={m.lampMailTitle(mailUnread)}
+      aria-label={m.lampMailTitle(mailUnread)}
+      onMouseDown={stopMouse}
+      onMouseUp={stopMouse}
+      onContextMenu={(event) => event.preventDefault()}
+      onClick={(event) => {
+        stopMouse(event);
+        openMail();
+      }}
+    >
+      <span className="lamp-mail-icon" aria-hidden="true">
+        {mailIcon}
+      </span>
+      <span className="fold-text">{m.lampMailShort(mailUnread)}</span>
+    </button>
+  );
 
   // 一组都看不见时也留一块，否则窗口会塌成一条缝 —— 那样既看不见状态，也没法拖它。
   // 名字留空：它不对应任何一个真实的组，右键菜单对它没有意义。
@@ -1127,8 +1202,30 @@ export function SignalLamp({
       {...(preview ? {} : rightPress)}
     >
       {expanded ? (
-        <div className="sign-board" data-rows={rows.length}>
+        <div className="sign-board" data-rows={rows.length + (mail ? 1 : 0)}>
           {cards}
+          {/* 未读留言：板尾多一行。**与牌同高**（Rust 的
+              `window_size_with_mail` 按同一把尺加了一行），所以它和别的牌一样
+              被 `.sign-board` 的 row-gap 隔开，不用另写几何。 */}
+          {mail && (
+            <button
+              type="button"
+              className="sign sign-mail"
+              title={m.lampMailTitle(mailUnread)}
+              aria-label={m.lampMailTitle(mailUnread)}
+              onMouseDown={stopMouse}
+              onMouseUp={stopMouse}
+              onClick={(event) => {
+                stopMouse(event);
+                openMail();
+              }}
+            >
+              <span className="sign-mail-icon" aria-hidden="true">
+                {mailIcon}
+              </span>
+              <span className="sign-mail-text">{m.lampMailRow(mailUnread)}</span>
+            </button>
+          )}
         </div>
       ) : foldBare ? (
         cards
@@ -1139,7 +1236,9 @@ export function SignalLamp({
           className="fold-board"
           data-axis={foldAxis}
           data-label={foldLabel}
-          data-rows={rows.length + (hidden.length > 0 ? 1 : 0)}
+          data-rows={
+            rows.length + (hidden.length > 0 ? 1 : 0) + (mail ? 1 : 0)
+          }
         >
           {cards}
           {hidden.length > 0 && (
@@ -1156,6 +1255,7 @@ export function SignalLamp({
                   否则右侧多出一段 gap、圆粒被挤偏（见上面 `fold-row` 的说明）。 */}
             </div>
           )}
+          {mail && mailRow}
         </div>
       )}
       {/* 待审批的气泡。**绝对定位**（见 lamp.css）：不参与 flex 布局，所以折叠态
@@ -1191,6 +1291,10 @@ export function SignalLamp({
           +{hidden.length}
         </span>
       )}
+      {/* 折叠态的「信」：裸点档里它就是**最后一格**（排在 `+N` 之后 —— 那枚说的
+          是组，这枚说的不是，顺序上把「组的余数」留在前面更说得通）。
+          带文字档不在这里：它是窄板内的最后一行（见上面 `fold-board`）。 */}
+      {!expanded && foldBare && mail && mailCell}
     </div>
   );
 }

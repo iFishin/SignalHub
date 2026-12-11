@@ -137,6 +137,11 @@ pub fn spawn(app: tauri::AppHandle, settings: crate::SharedSettings, state: Shar
             if poll_once(&config, &state) {
                 let snapshot = state.lock().expect("callme state poisoned").clone();
                 let _ = app.emit(CALLME_EVENT, snapshot);
+                // 灯上那格「信」是按未读数算尺寸的（见 `lib.rs` 的
+                // `lamp_mail_unread`）。留言走这条线程、不进 `Store`，所以没有
+                // 任何既有推送会顺手重算布局 —— 漏了这一句的表现是「格子画出来了，
+                // 但窗口还是旧高度，被裁掉」。上面已经放掉了留言锁再进这里。
+                crate::relayout_for_mail(&app);
             }
             std::thread::sleep(Duration::from_millis(poll));
         }
@@ -555,6 +560,23 @@ pub fn load_read() -> BTreeMap<String, u64> {
         .unwrap_or_default()
 }
 
+/// 未读条数。判据与前端 `lib/callme.ts::unreadCount` **逐字一致**
+/// （`seq > 该来源的已读游标`），因为这两个数会同时出现在界面上：灯上那一格写
+/// 3，收件箱页签上也得写 3。两处各写一份迟早差一条。
+///
+/// 这里只读、不加锁以外的事：调用方通常在广播之后算它（见 `lib.rs` 的
+/// `lamp_mail_unread`），不能持着这把锁再去拿设置或状态机的锁。
+pub fn unread(state: &SharedCallMe) -> usize {
+    let current = state.lock().expect("callme state poisoned");
+    current
+        .messages
+        .iter()
+        .filter(|message| {
+            message.seq > current.read.get(&message.source_id).copied().unwrap_or(0)
+        })
+        .count()
+}
+
 /// 把某个来源读到第 `seq` 条。**只前进不后退**：连点两下「全部已读」也不该
 /// 把更早的读数改小。
 pub fn mark_read(state: &SharedCallMe, source_id: &str, seq: u64) -> Result<(), String> {
@@ -765,6 +787,31 @@ mod tests {
             agent: agent.map(str::to_string),
             context: None,
         }
+    }
+
+    /// 未读数：`seq > 该来源的游标`。判据必须和前端 `unreadCount` 一致 ——
+    /// 灯上写「3 条」而页签上写「2」，用户只会觉得这个数字是假的。
+    #[test]
+    fn unread_counts_messages_past_the_cursor() {
+        let shared = state();
+        {
+            let mut current = shared.lock().unwrap();
+            current.messages = vec![
+                MessageView { seq: 1, source_id: "a".into(), ..Default::default() },
+                MessageView { seq: 2, source_id: "a".into(), ..Default::default() },
+                MessageView { seq: 5, source_id: "b".into(), ..Default::default() },
+            ];
+            current.read.insert("a".into(), 1);
+        }
+        assert_eq!(unread(&shared), 2, "a 的第 2 条 + b 的第 5 条");
+
+        // 读完一条就少一条；**游标是按来源各自的**，读完 a 不影响 b。
+        shared.lock().unwrap().read.insert("a".into(), 2);
+        assert_eq!(unread(&shared), 1);
+
+        // 还没读过的来源整段都算未读
+        shared.lock().unwrap().read.clear();
+        assert_eq!(unread(&shared), 3);
     }
 
     #[test]

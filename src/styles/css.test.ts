@@ -1074,3 +1074,50 @@ describe("入场动画：从 motion 换成 CSS", () => {
     expect(lampSource).not.toContain("useReducedMotion");
   });
 });
+
+/**
+ * 灯上那格「信」（未读留言）。
+ *
+ * 这是灯上唯一不代表「组」的东西，风险有两条：一是它被画成「某个状态」
+ * （形状 / 颜色 / 闪烁那套语言），二是它的几何和 Rust 那两处尺寸算岔 ——
+ * 后者尤其难发现，因为被裁掉的是灯点后面那一格。
+ */
+describe("未读留言那一格", () => {
+  it("折叠态的方格和一颗灯珠同大（和 Rust 的 badge 是两处真值）", () => {
+    const cell = /\.lamp-mail-cell\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(cell, "找不到 .lamp-mail-cell").not.toBe("");
+    expect(cell).toContain("width: var(--size)");
+    expect(cell).toContain("height: var(--size)");
+    // 圆角方块：**不是** 50%（那就是另一个灯珠），也不是 0（那就和状态形状撞）
+    expect(cell).toContain("border-radius: calc(var(--size) * 0.18)");
+  });
+
+  it("它不上状态色、不闪，也不进形态切换那一下的闪", () => {
+    // 组件里不许给它挂 data-state / data-shape（那两个一挂，颜色和形状就由
+    // state.css 接管，读起来就是「某个组在等我」）
+    const cellTag = /className="lamp-mail-cell"[^>]*/.exec(lampSource)?.[0] ?? "";
+    expect(cellTag).not.toContain("data-state");
+    expect(cellTag).not.toContain("data-shape");
+    // 形态切换的那下闪（data-flash）不该带上它：来一条留言不是「形态变了」
+    const flashRule = /\.lamp-root\[data-flash\][^{]*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(flashRule).not.toContain("lamp-mail-cell");
+    expect(flashRule).not.toContain("sign-mail");
+  });
+
+  it("展开态那一行复用牌的高度，只是换掉左内边距对齐", () => {
+    // 高宽由 `.sign` 提供（Rust `sign_height` 同一把尺），这一行只清按钮外观；
+    // 写了自己的高度就又多出第三套尺寸。
+    const rule = /\.sign-mail\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(rule, "找不到 .sign-mail").not.toBe("");
+    expect(rule).not.toContain("height:");
+    expect(rule).not.toContain("width:");
+    // 按钮默认字号会盖掉 `.sign` 的 `calc(--size * 0.5)`
+    expect(rule).not.toContain("font: inherit");
+    expect(lampSource).toContain('className="sign sign-mail"');
+  });
+
+  it("点它走「打开留言页」这条命令，不顺手标已读", () => {
+    expect(lampSource).toContain('invoke("open_inbox_tab", { tab: "messages" })');
+    expect(lampSource).not.toContain("callme_mark_read");
+  });
+});

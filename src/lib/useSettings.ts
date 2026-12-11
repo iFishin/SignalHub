@@ -469,6 +469,13 @@ export interface Settings {
   /** 多灯布局：`single` 一盏灯画一叠牌（默认），`per-group` 每个可见组一盏灯。 */
   lamp_layout: "single" | "per-group";
   always_on_top: boolean;
+  /**
+   * 有未读留言（Call Me）时，在灯上多一格「信」。默认开。
+   *
+   * 这是灯上唯一不代表「组」的一格 —— 没有状态色、不参与聚合（见 Rust
+   * `Settings::lamp_show_mail`）。关掉之后灯回到原样。
+   */
+  lamp_show_mail: boolean;
   /** 拖完之后离屏幕左右边缘 12px 以内就吸附贴齐。默认关。 */
   snap_to_edge: boolean;
   /** 安静模式：空闲 / 沉默 / 离线时圆点几乎透明，悬停恢复。 */
@@ -737,6 +744,8 @@ export const DEFAULTS: Settings = {
   sign_h_mult: 1,
   lamp_layout: "single",
   always_on_top: true,
+  // 与 Rust `Settings::default().lamp_show_mail` 同一处语义：默认显示。
+  lamp_show_mail: true,
   snap_to_edge: false,
   quiet: true,
   notify: true,

@@ -56,7 +56,11 @@
  *                「折叠态带文字」那节）—— 两者不是同一个数，别再对齐回去。
  *   折叠格高 = 一块单行牌高（带文字时）
  *   折叠格距 = size / 3（只有灯；带文字时归 0，板内只画 1px 细线）
- *   折叠格数 = 组数 + `+N` 角标数       (collapsed_window_size 的 dots + badges)
+ *   折叠格数 = 组数 + 额外角标数         (collapsed_window_size 的 dots + badges)
+ *              额外角标现在是两枚、可能同时在：`+N`（组被截断）和「信」（有未读
+ *              留言）。两枚都和一颗灯珠同大，各占一个点位（`MAX_BADGES = 2`）。
+ *              **占位裸点先占一格，角标再叠上去**：一组都没有但有信时，窗前是
+ *              「1 颗占位点 + 1 格信」，不是「1 格信」。
  *              **组数为 0 时一律按「只有灯」那一档算**：那一刻前端只画一颗裸点
  *              （占位牌没有真实组名，带文字的三档都没有词可写），所以格子是
  *              size × size。按文字档留位的话，窗口里就一颗点停在中央、两侧各空
@@ -1429,6 +1433,109 @@ body,
    但描边仍要留着上状态色，那是折叠后唯一能看见「堆里有急事」的地方。 */
 .fold-board .lamp-dot-more {
   background: transparent;
+}
+
+/* ---- 未读留言（Call Me）：灯上唯一不是「组」的格子 ---------------------- */
+
+/* 三条纪律（和 SignalLamp 那边的注释一对）：
+   1. **不取状态色**：用正文色 + 1px 细边，一个 `--state` 都不挂；
+   2. **不闪**：没有 `--anim-*` / `--halo-anim`，也不进 `[data-flash]` 那一下
+      （那一下是「形态变了」的反馈，来一封信不是形态变了）；
+   3. **形状不是状态形状**：4px 圆角方块 —— 灯珠那套圆 / 环 / 菱形 / 胶囊
+      说的是「某个组现在怎么样」，这里是「有信」。
+   ⚠️ 宽高 = `var(--size)`，与 Rust `collapsed_window_size` 里那枚 badge 是两处
+   真值（和 `.lamp-dot-more` 一样）：改这里必须改那边，否则窗口会裁掉一格。 */
+.lamp-mail-cell {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--sign-line);
+  border-radius: calc(var(--size) * 0.18);
+  background: var(--sign-bg);
+  color: var(--sign-fg);
+  cursor: pointer;
+  /* 按钮的默认样式要清干净：这颗格子本来是个 span 的样子，只是能点。
+     **不写 `font: inherit`** —— 那会把 `.sign` / `.fold-row` 已经算好的
+     字号（`--size × 0.5`）一起冲掉，字立刻变得比别的行大一号。 */
+  appearance: none;
+  -webkit-appearance: none;
+}
+.lamp-mail-cell:hover {
+  border-color: var(--sign-fg);
+}
+
+/* 折叠窄板里那一行：`.fold-row` 负责尺寸与对齐，这里只补「它是个按钮」。 */
+.fold-row-mail {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+/* 它是这一行**唯一的内容**，不是注解 —— 用正文字色，不用 `.fold-text` 默认的
+   次级灰（那个灰是给「序号 / 状态词」这类从属信息用的）。 */
+.fold-row-mail .fold-text {
+  color: var(--sign-fg);
+}
+.fold-row-mail:hover .fold-text {
+  color: var(--sign-fg);
+}
+
+/* 图标本身不参与分格：`.lamp-mail-icon` 只负责撑住那一列（和灯珠同宽），
+   文字仍然从 `.fold-text` 那一列开始 —— 和别的行逐像素对齐。 */
+.lamp-mail-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--size) * 0.8);
+  height: calc(var(--size) * 0.8);
+}
+.lamp-mail-icon svg,
+.sign-mail-icon svg {
+  display: block;
+}
+
+/* 展开态的那一行。**复用 `.sign`**：宽高、圆角、描边、底色、字号都由它和
+   `[data-sign-*]` 提供 —— 它是「牌板上的一块」，不是另一种盒子。这里只去掉
+   按钮的默认外观，并说明「它没有状态，所以也不该有状态色」。 */
+.sign-mail {
+  appearance: none;
+  -webkit-appearance: none;
+  text-align: left;
+  cursor: pointer;
+  /* `.sign` 的右内边距是留给行尾记号列的；这一行没有记号，改成两侧等距，
+     否则字会偏左一截、和上面几块牌的首字不对齐。 */
+  padding-right: calc(var(--size) * 0.36);
+}
+.sign-mail:hover {
+  border-color: var(--sign-fg);
+}
+.sign-mail-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 与 `.dot` 同宽：这样「图标 + 词」和「灯珠 + 词」的首字在同一列上。 */
+  width: calc(var(--size) * 0.8);
+  height: calc(var(--size) * 0.8);
+  color: var(--sign-fg);
+}
+.sign-mail-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  /* 同上：这一行本身就是内容（「3 条留言」），不是牌的注解 */
+  color: var(--sign-fg);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- 折叠 / 展开的一次性反馈 --------------------------------------------- */
