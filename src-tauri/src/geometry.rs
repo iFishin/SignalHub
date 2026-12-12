@@ -131,8 +131,52 @@ fn anchor_screen(window: &tauri::WebviewWindow) -> Option<(Bounds, f64)> {
 ///
 /// 从 `keep_on_screen` 里提出来：圆环菜单的居中扩展也要夹回同一块屏，
 /// 两处判据必须一致（否则会出现「主灯夹在 A 屏、菜单夹在 B 屏」）。
-fn screen_bounds(window: &tauri::WebviewWindow) -> Option<Bounds> {
+pub(super) fn screen_bounds(window: &tauri::WebviewWindow) -> Option<Bounds> {
     anchor_screen(window).map(|(bounds, _)| bounds)
+}
+
+/// 尺寸变化时让**牌在屏幕上不动**（审批气泡那条路，见 `lib.rs` 的 `apply_window_size`）。
+///
+/// 返回 `(新的窗口左上角, 内容要在窗口内右移多少物理像素)`。
+///
+/// **为什么不能照搬 `keep_on_screen`**：它保证的是「贴边时那条边不动」（给牌用的，
+/// 牌和窗口同宽，所以边不动就等于牌不动）。而气泡是给**折叠态的灯**加宽的 ——
+/// 那时窗口比牌宽得多（`folded_size` 按文字容量上限留，牌按实际文字收），牌在窗口里
+/// 是**居中**的。窗口一变宽，居中就把牌推走半个差值：那正是用户报的
+/// 「审批弹出来灯会移动」（89px）。
+///
+/// 所以这里换个不变量：**内容在屏幕上的中心 `C`**。
+///
+/// ```text
+/// C = 窗口左边 + 窗口宽/2 + 内容当前的偏移 c     ← 取变化前的那一份
+/// 新左边 = C − 新窗口宽/2                         ← 偏移归零的位置
+/// 新偏移 = C − 新左边 − 新窗口宽/2                ← 窗口被屏幕挤开多少，就补多少
+/// ```
+///
+/// `c` 就是上一轮算出来的那个偏移，由调用方从 `SharedGeometry` 里取（初值 0）。
+/// **窗口能居中就居中**（`c` 归零），只有在工作区装不下时才把它挤到一边，那时把
+/// 挤掉的量还给内容 —— 牌子在任何情况下都不动，动的只有那块透明的窗口。
+///
+/// 纵向只做夹紧、不做补偿：气泡挂在窗口底部（`bottom: var(--lamp-inset)`），
+/// 内容若往下补就会盖住气泡。贴到屏幕上 / 下边缘时窗口整体上移，牌跟着上移一截 ——
+/// 那是「气泡必须完整可见」的代价，比反过来（按钮掉出屏幕）好接受。
+pub(super) fn place_for_bubble(
+    position: (i32, i32),
+    previous: (i32, i32),
+    size: (i32, i32),
+    shift: i32,
+    bounds: Bounds,
+) -> ((i32, i32), i32) {
+    let ((left, top), (right, bottom)) = bounds;
+    // 内容此刻在屏幕上的中心。**用变化前的窗口宽和变化前的偏移**：这两样一起
+    // 决定了牌现在在哪儿。
+    let center = position.0 + previous.0 / 2 + shift;
+    let preferred = center - size.0 / 2;
+    // 窗口比工作区还宽时 `right - size.0` 会小于 `left`，`clamp` 遇 min > max 会
+    // panic —— 和 `clamp_to_area` 同款兜底：至少让左上角可见。
+    let x = preferred.clamp(left, (right - size.0).max(left));
+    let y = position.1.clamp(top, (bottom - size.1).max(top));
+    ((x, y), center - x - size.0 / 2)
 }
 
 /// 尺寸变了之后，把窗口推回屏幕内。
@@ -432,6 +476,66 @@ mod tests {
     #[test]
     fn an_unchanged_size_does_not_move_the_window() {
         assert_eq!(centered_offset((300, 400), (196, 196), (196, 196)), (300, 400));
+    }
+
+    // ---- 气泡把窗口加宽，但牌不许动 -------------------------------------------
+
+    /// 屏幕中间：窗口以**牌为中心**对称长大，内容偏移为 0。
+    #[test]
+    fn a_bubble_in_the_middle_grows_around_the_sign() {
+        let ((x, _), shift) =
+            place_for_bubble((800, 400), (100, 60), (320, 192), 0, SCREEN);
+        // 窗口中心仍然是 850（原来 800 + 50）
+        assert_eq!(x + 320 / 2, 850, "窗口中心要留在原处");
+        assert_eq!(shift, 0, "能对称长时不该让内容挪");
+    }
+
+    /// 贴右边缘：窗口只能往左长，**长出去多少就让内容补回多少**。
+    ///
+    /// 这就是那个 89px 的 bug 的判据：没有补偿的话，牌会跟着窗口中心一起左移
+    /// 半个加宽量。
+    #[test]
+    fn a_bubble_at_the_right_edge_pushes_the_content_back() {
+        let ((x, _), shift) =
+            place_for_bubble((1820, 400), (100, 60), (320, 192), 0, SCREEN);
+        assert_eq!(x + 320, 1920, "右边贴齐工作区");
+        assert_eq!(shift, 110, "被挤开的 110px 要还给内容");
+        // 牌（原来中心 1870）一步都没动
+        assert_eq!(x + 320 / 2 + shift, 1870);
+    }
+
+    /// 贴左边缘同理，只是方向反过来 —— 偏移可以是**负**的（内容往左补）。
+    #[test]
+    fn a_bubble_at_the_left_edge_shifts_the_content_left() {
+        let ((x, _), shift) = place_for_bubble((0, 400), (100, 60), (320, 192), 0, SCREEN);
+        assert_eq!(x, 0);
+        assert_eq!(shift, -110);
+        assert_eq!(x + 320 / 2 + shift, 50, "牌仍停在原来的中心 50");
+    }
+
+    /// **一伸一缩必须回到原位**：审批答完窗口缩回去，牌不能停在补偿过的位置上。
+    ///
+    /// 这是「用久了灯自己跑偏」的判据 —— 和圆环菜单那条 `closing_the_menu_returns`
+    /// 同一个道理，只是这里的不变量是「内容中心」。
+    #[test]
+    fn shrinking_back_after_a_bubble_returns_to_the_same_place() {
+        let start = (1820, 400);
+        let small = (100, 60);
+        let big = (320, 192);
+        let (grown, shift) = place_for_bubble(start, small, big, 0, SCREEN);
+        assert_eq!(shift, 110);
+        let (back, back_shift) = place_for_bubble(grown, big, small, shift, SCREEN);
+        assert_eq!(back, start, "缩回去必须回到原来那个位置");
+        assert_eq!(back_shift, 0, "回到能对称的状态，偏移要归零");
+    }
+
+    /// 窗口比工作区还宽：`clamp` 在 min > max 时会 panic，这条盯的是「别 panic」，
+    /// 结果贴左上角、剩下的差额全给内容（牌至少还能看见）。
+    #[test]
+    fn a_bubble_wider_than_the_area_does_not_panic() {
+        let ((x, y), shift) = place_for_bubble((500, 400), (100, 60), (4000, 300), 0, SCREEN);
+        assert_eq!((x, y), (0, 400));
+        assert_eq!(shift, 550 - 2000, "中心 550 减去半个新宽度");
     }
 
     // ---- 贴边吸附 -------------------------------------------------------------

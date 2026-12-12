@@ -1280,11 +1280,12 @@ describe("审批气泡", () => {
   });
 
   /**
-   * **气泡只吃高度，不吃宽度**（0.6.16 那条「弹出审批时灯会移动」）。
+   * **卡片自己不定宽**：宽度永远是窗口给的（左右各贴 `--lamp-inset`，
+   * `left/right` 一起写死）。哪天有人给它写一个 `width`，它就会和窗口宽度打架 ——
+   * 要么被裁、要么在窗口里偏到一边。
    *
-   * 原来是窗口加宽到 360 好横着放命令，可牌子在 `.lamp-root` 里是居中的 ——
-   * 窗口一宽，灯就当场横移半个差值。现在气泡跟着窗口宽度折行：左右各自贴
-   * `--lamp-inset`，**自己不写 width**。哪天有人给它写回一个定宽，灯就又开始跑。
+   * 折叠态的窗口可以为了卡片变宽（`config::APPROVAL_BUBBLE_W`），但那是 Rust 的
+   * 事，而且必须带着补偿（见下一条）。CSS 这边只管「铺满窗口」。
    */
   it("气泡按窗口宽度折行，不自己定宽", () => {
     const outer = blockOf(".approvals");
@@ -1321,6 +1322,30 @@ describe("审批气泡", () => {
     expect(down, "onMouseDown 里没判交互岛").toContain("inIsland(event.target)");
     // 顺序：先判岛、再记原点。反过来的话原点已经记下了，后面拦不住。
     expect(down.indexOf("inIsland")).toBeLessThan(down.indexOf("origin.current ="));
+  });
+
+  /**
+   * **窗口为卡片让开多少，内容就补回多少**（0.6.16 的第三次调整）。
+   *
+   * 折叠态窗口只有「折叠格宽 + 留白」，卡片被挤成一条（用户：「审批卡片有点小」）。
+   * 于是窗口可以为卡片加宽，但牌子在 `.lamp-root` 里是居中的 —— 一加宽就横移半个
+   * 差值，正是上一轮报的「灯会跑」。补偿就是这条 `padding-left`：
+   *
+   *     内容中线 = 窗口中线 + (左内边距 − 右内边距) / 2 = 窗口中线 + shift
+   *
+   * Rust 把「窗口让出去多少」写进 `documentElement` 的 `--bubble-shift`
+   * （`lib.rs::set_bubble_shift`），这里读它。三件事都不能改：**只动左内边距**
+   * （改右边会把气泡的右边界一起缩）、**系数是 2**（差别是两倍关系）、**缺省 0px**
+   * （没有气泡时它整个不存在）。
+   */
+  it("窗口为卡片让位时，内容反向补回同样的距离", () => {
+    const rule = blockOf(".lamp-root[data-approvals]");
+    expect(rule, "找不到让位补偿那条规则").not.toBe("");
+    expect(rule).toContain("padding-left: calc(var(--lamp-inset) + 2 * var(--bubble-shift, 0px))");
+    // 用简写会把上面那条 `padding-bottom`（气泡占的高度）一起盖掉
+    expect(rule).not.toMatch(/(^|\s)padding:/);
+    // 变量由 Rust 写在内联样式上；这里不能自己也给它一个值，否则两边打架
+    expect(lampCss).not.toContain("--bubble-shift:");
   });
 
   it("等待时长右对齐，数字等宽", () => {

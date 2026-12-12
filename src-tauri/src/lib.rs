@@ -156,11 +156,18 @@ struct Geometry {
     scale: f64,
     /// 上次设下去的逻辑尺寸；`None` = 还没设过（启动后第一次必然重设一次）。
     size: Option<(u16, u16)>,
+    /// 上一次为「审批气泡」让出去的横向偏移（**物理像素**，见
+    /// `geometry::place_for_bubble`）。
+    ///
+    /// 牌在窗口里是居中的，窗口为了放气泡而加宽时会往一侧让 —— 让出去多少，
+    /// 内容就要在窗口里反向补回多少，牌才不动。这个数必须跨帧记住：下一次
+    /// （气泡消失、窗口缩回去）要靠它反算「牌现在到底在什么位置」。
+    bubble_shift: i32,
 }
 
 impl Default for Geometry {
     fn default() -> Self {
-        Self { scale: 1.0, size: None }
+        Self { scale: 1.0, size: None, bubble_shift: 0 }
     }
 }
 
@@ -3088,9 +3095,9 @@ fn run_lamp_plan(app: &tauri::AppHandle, plan: &lamps::Plan) {
 /// 只由「牌」决定，现在多了一个来源 —— 而它在 `apply_window_size` 里，那是热路径，
 /// 所以这里只做一次加锁 + 取长度。
 ///
-/// **只返回高度，宽度不再参与**：气泡按窗口自己的宽度折行（见 `config.rs` 里
-/// `APPROVAL_BUBBLE_W` 那段注释的来历）。窗口一加宽，居中的牌子就横移一截 ——
-/// 那正是用户报的「审批弹出来信号灯会跑」。
+/// **只返回高度，宽度不归它管**：折叠态那份宽度下限在 `apply_window_size` 里加
+/// （`config::APPROVAL_BUBBLE_W`），而「窗口变宽时牌子不许动」由
+/// `geometry::place_for_bubble` 保证 —— 这里是热路径，只做一次加锁 + 取长度。
 fn approval_area(app: &tauri::AppHandle) -> u16 {
     // 穿透下气泡里那两个按钮本来就点不到，却还白占一截窗口高度 —— 那是纯粹的
     // 遮挡。前端同时不画（`SignalLamp.tsx` 的 `bubbles`），两边一个数；审批本身
@@ -3218,15 +3225,24 @@ fn apply_window_size(
             settings.window_size_with_mail(&sign_heights(settings, &groups), mail)
         };
 
-        // **只长高，不加宽**：见 `approval_area`。窗口宽度仍是牌宽 + 两侧留白，
-        // 牌子在窗口里怎么摆都还是原处。
+        // **折叠态要一份宽度下限**：折叠窗口的宽是「折叠格宽 + 留白」（22 档只有
+        // 50、带组名也就 130 上下），卡片会被挤成一条 —— 见
+        // `config::APPROVAL_BUBBLE_W` 那段，用户报的原话是「审批卡片有点小」。
+        //
+        // **展开态不加**：`size × 7 + 留白` 本来就放得下，而那里的卡片是用户
+        // 已经认可的样子。加宽本身不让灯跑 —— 位移由 `place_for_bubble` 精确补偿。
+        let width = if bubble_h > 0 && collapsed {
+            width.max(config::APPROVAL_BUBBLE_W)
+        } else {
+            width
+        };
         (width, height + bubble_h)
     };
 
     // 和上次设下去的尺寸一样就收工。**这是热路径**：拿缓存比，不问窗口。
     // `force` 只在用户主动改设置时为 true —— 那条路上「缓存说没变」不可信，
     // 前端已经重画了，必须再设一次（见 `sync_layout`）。
-    let (previous, scale) = {
+    let (previous, scale, shift) = {
         let handle = app.state::<SharedGeometry>();
         let mut geometry = handle.lock().expect("geometry poisoned");
         if !force && geometry.size == Some((width, height)) {
@@ -3234,7 +3250,7 @@ fn apply_window_size(
         }
         let previous = geometry.size;
         geometry.size = Some((width, height));
-        (previous, geometry.scale)
+        (previous, geometry.scale, geometry.bubble_shift)
     };
 
     let _ = window.set_size(LogicalSize::new(width, height));
@@ -3252,8 +3268,82 @@ fn apply_window_size(
         // 不能走 `keep_on_screen` —— 它的 `grow_away_from_edges` 会按「贴边就往里
         // 长」再挪一次，和这里的居中偏移叠起来，圆环就歪了。
         center_grow(&window, previous, (width, height), scale);
+        // 菜单形态不画气泡，内容偏移必须归零：否则下次退出菜单，那块内容会被
+        // 上一次审批留下的偏移顶着、牌不在窗口正中。
+        set_bubble_shift(app, &window, 0, scale);
+    } else if bubble_h > 0 || shift != 0 {
+        // 审批气泡这条：窗口可以为卡片加宽，但**牌在屏幕上不许动**。
+        // 判据带上 `shift != 0`，是为了让「气泡消失、窗口缩回去」这一帧也走
+        // 这条补偿路径 —— 只按 `bubble_h` 判的话，缩回会退回 `keep_on_screen`，
+        // 而那时牌正被偏移顶着，一夹就停在别处（用几次就漂走了）。
+        place_bubble(app, &window, (width, height), previous, shift, scale);
     } else {
         keep_on_screen(&window, width, height, previous, scale);
+    }
+}
+
+/// 气泡把窗口加宽 / 缩回时，**牌在屏幕上不动**。几何在
+/// `geometry::place_for_bubble`，这里只负责「告诉谁」。
+///
+/// 顺序有讲究：
+/// 1. **先**把新偏移写进前端（CSS 变量 `--bubble-shift`）；
+/// 2. 再移动窗口；
+/// 3. 最后把物理偏移记回 `SharedGeometry`，下一次靠它反算牌在哪儿。
+///
+/// 第 1 步必须用 `eval` 而不是事件：事件走 IPC，落地时窗口早就移完了 —— 中间那
+/// 一两帧牌会先跳出去再补回来，正是用户报的「审批弹出来灯会移动」。
+/// `evaluateJavaScript` 在 WKWebView 上是同步执行的，排在 `set_position` 之前
+/// 就能保证同一帧里「窗口让开 + 内容补上」一起生效。
+fn place_bubble(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    size: (u16, u16),
+    previous: Option<(u16, u16)>,
+    shift: i32,
+    scale: f64,
+) {
+    let (Some(previous), Ok(position)) = (previous, window.outer_position()) else {
+        return;
+    };
+    let Some(bounds) = geometry::screen_bounds(window) else {
+        return;
+    };
+    let to_physical = |(w, h): (u16, u16)| {
+        (
+            (w as f64 * scale).round() as i32,
+            (h as f64 * scale).round() as i32,
+        )
+    };
+    let ((x, y), next) = geometry::place_for_bubble(
+        (position.x, position.y),
+        to_physical(previous),
+        to_physical(size),
+        shift,
+        bounds,
+    );
+    // 先补内容、再动窗口：见上面那段的第 1 步。
+    set_bubble_shift(app, window, next, scale);
+    if (x, y) != (position.x, position.y) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// 把「内容要在窗口里右移多少」写进 CSS 变量 `--bubble-shift`（见 `lamp.css`）。
+///
+/// 0 的时候**删掉那条属性**而不是写 `0px`：CSS 那边本来就有 `0px` 的缺省值，
+/// 删掉之后这块内容回到它自然的居中位置，不留一个可能过期的内联变量。
+fn set_bubble_shift(app: &tauri::AppHandle, window: &tauri::WebviewWindow, physical: i32, scale: f64) {
+    app.state::<SharedGeometry>().lock_or_recover().bubble_shift = physical;
+    let css = (physical as f64 / scale).round() as i32;
+    let script = if css == 0 {
+        "document.documentElement.style.removeProperty('--bubble-shift')".to_string()
+    } else {
+        format!("document.documentElement.style.setProperty('--bubble-shift','{css}px')")
+    };
+    // 失败要说一声：这个数直接决定「牌有没有动」，静默失败只会表现成「灯偶尔跳一下」，
+    // 没有一行日志根本查不到是哪一步没写进去。
+    if let Err(err) = window.eval(script) {
+        eprintln!("[signalhub] 写 --bubble-shift 失败: {err}");
     }
 }
 
