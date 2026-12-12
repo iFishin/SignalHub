@@ -768,7 +768,13 @@ async fn approve_request(
             agent: Some(ask.agent.clone()),
             source: Some("agent".to_string()),
             cwd: crate::hookmap::cwd_of(&payload),
-            name: None,
+            // 会话标题和上报那条一样从 transcript 读（`session_titles.rs`）。
+            // **审批常常是这个会话的第一个事件**：服务端那时没有历史上报可以沿用，
+            // 而按会话分组时牌名就是标题 —— 缺了它，同一个项目开三个窗口就是三块
+            // 一模一样的「SignalHub · claude-code」。读不到就 `None`，沿用上一次的。
+            name: crate::hookmap::transcript_path(&payload).and_then(|path| {
+                ctx.titles.title(&std::path::PathBuf::from(path))
+            }),
             message,
             ttl_ms: None,
             pid: None,
@@ -2324,6 +2330,62 @@ mod tests {
         assert_eq!(status, 200);
         assert!(body.contains("\"behavior\":\"allow\""), "{body}");
         assert!(server.approvals.list().is_empty(), "点过之后那条就不该再挂着");
+    }
+
+    /// 审批那一条也要带会话标题：按会话分组时，牌名就是标题。
+    ///
+    /// **为什么值得一条测试**：审批**常常是这个会话的第一个事件**（Claude Code 一启动
+    /// 就问「能不能跑这条」很正常），服务端那时没有任何历史上报可以沿用名字。漏了
+    /// 这一步，同一个项目开三个窗口就是三块一模一样的「SignalHub · claude-code」——
+    /// 用户根本对不上是哪一块在等他（0.6.16 之前报上来的正是这个）。
+    #[tokio::test]
+    async fn a_pending_approval_carries_the_session_title() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        // 按会话分组：只有这种分组下组名才会恰好等于会话 id，牌名才走 `session_label`。
+        {
+            let mut guard = server.settings.lock().unwrap();
+            let mut next = (**guard).clone();
+            next.group_by = crate::config::GroupBy::Session;
+            *guard = std::sync::Arc::new(next);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "sh-approval-title-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(&path, "{\"type\":\"custom-title\",\"customTitle\":\"修登录\"}\n").unwrap();
+
+        let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
+            "PermissionRequest",
+            "Bash",
+            serde_json::json!({ "command": "rm -rf build" }),
+        ))
+        .unwrap();
+        payload["transcript_path"] = serde_json::json!(path.to_string_lossy());
+        let body = payload.to_string();
+
+        let port = server.port;
+        let token = server.token.clone();
+        let waiting = tokio::spawn(async move {
+            call_at(port, "POST", "/v1/approve/claude-code", Some(&token), Some(&body)).await
+        });
+        let id = wait_for_approval(&server).await;
+
+        let (_, state) = call(&server, "GET", "/v1/state", Some(&server.token), false, None).await;
+        assert!(state.contains("修登录 · claude-code"), "牌名该是会话标题：{state}");
+
+        let (status, _) = call(
+            &server,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&server.token),
+            false,
+            Some("{\"decision\":\"allow\"}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let _ = waiting.await.unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     /// **看不全就不给放行。** 长命令只能拒绝 —— 而且这条规则在登记表里挡着，

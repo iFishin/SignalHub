@@ -918,6 +918,11 @@ export function SignalLamp({
           : foldLabel === "state"
             ? signalLabel(lang, group.aggregate)
             : "";
+    // 展开态的牌名。牌宽固定（`size × 7`），还要和状态词分行宽，长标题一定被
+    // 省略号吃掉；原生 title 让 hover 还能读到全名 —— 和上面折叠行那条
+    // `title={foldText}` 是同一个理由。**不为此加宽牌**：宽了就要改
+    // `config.rs` 和 `lamp.css` 两处真值，只为一个 hover 不值。
+    const signLabel = labelOf(group, settings.group_meta, labelPref);
     // key 用下标：折叠后组名可能为空（占位那块），不能用名字当 key。
     // `data-lamp-group` 是右键时间线的唯一线索：按下时从 `event.target` 往上找
     // 它就等于「按在了哪一组上」。挂在**每一格**上（裸点、窄板行、展开态牌），
@@ -1041,7 +1046,9 @@ export function SignalLamp({
                  也可以从牌的右键菜单「重命名…」直接跳过去。
                  早先点它就能就地改，但那是一次「点一下就进入编辑状态」的交互 ——
                  灯是常驻在桌面上的，误点一下就开始编辑，比改名的便利更碍事。 */
-              <span className="sign-name">{labelOf(group, settings.group_meta, labelPref)}</span>
+              <span className="sign-name" title={signLabel || undefined}>
+                {signLabel}
+              </span>
             )}
             {guide.show && group.name === "" ? (
               /* 第一次用：占位牌自己变成入口。**仍然只占一行**（按钮是

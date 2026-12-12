@@ -822,6 +822,61 @@ fn ask(flags: &Flags) -> Result<(), Failure> {
     finish(format, outcome)
 }
 
+/// 从**对方那条 hook payload** 凑出我们的审批请求体（`ask --stdin` 走这条）。
+///
+/// `None` = 这一条不该问，不是 `PermissionRequest`。
+///
+/// **为什么单独成函数**：`ask --stdin` 要读进程的 stdin，单元测试没法喂它；
+/// 而这一段逻辑（事件名闸门 / 工具名 / 摘要 / 危险分类 / 标题）恰恰是最该测的。
+fn ask_body_from(payload: &Value, agent: &str) -> Option<Value> {
+    // 只认「它本来就要问你」的那一刻。`PreToolUse` 之类一律不拦 ——
+    // 那是替用户做决定，不是把确认框搬个地方。
+    if let Some(event) = event_name(payload)
+        && event != "PermissionRequest"
+    {
+        return None;
+    }
+    let tool = ["tool_name", "toolName", "tool"]
+        .iter()
+        .find_map(|key| payload[*key].as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let input_value = ["tool_input", "toolInput", "arguments"]
+        .iter()
+        .find_map(|key| payload.get(*key))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let cwd = cwd_of(payload);
+    let (detail, truncated) = hookmap::approval_detail(&tool, &input_value, cwd.as_deref());
+    let mut body = json!({
+        "session": session_id(payload).unwrap_or_else(|| format!("ask-{agent}")),
+        "tool": if tool.is_empty() { "ask".to_string() } else { tool.clone() },
+        "detail": detail,
+        "truncated": truncated,
+    });
+    if let Some(target) = tool_target(&input_value) {
+        body["target"] = json!(target);
+    }
+    if let Some(danger) = hookmap::danger(&tool, &input_value) {
+        body["danger"] = json!(danger);
+    }
+    if let Some(cwd) = cwd {
+        body["cwd"] = json!(cwd);
+    }
+    // 会话标题和 `hook_body` 走同一条路：审批**常常是这个会话的第一个事件**
+    // （Claude Code 一启动就问「能不能跑这条」很正常），服务端那时没有任何历史
+    // 上报可以沿用名字。按会话分组时牌名就是标题，缺了它，同一个项目开三个窗口
+    // 就是三块一模一样的「SignalHub · claude-code」。
+    // 读不到 transcript 的（别家 / 文件还没落盘）就不写这个键，服务端会沿用。
+    if let Some(title) = transcript_path(payload)
+        .and_then(|path| session_titles::read_once(&std::path::PathBuf::from(path)))
+    {
+        body["name"] = json!(title);
+    }
+    Some(body)
+}
+
 /// 组中立请求体。`Ok(None)` = 这一条不该问（不是 `PermissionRequest`）。
 ///
 /// **`--stdin` 只读 Claude 生态的 payload**：它存在的理由就是「命令式审批」那条路，
@@ -835,42 +890,7 @@ fn ask_body(flags: &Flags, agent: &str) -> Result<Option<Value>, Failure> {
             .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
         let payload: Value = serde_json::from_str(&input)
             .map_err(|err| Failure::other(fill(t().stdin_not_json, &[&err.to_string()])))?;
-        // 只认「它本来就要问你」的那一刻。`PreToolUse` 之类一律不拦 ——
-        // 那是替用户做决定，不是把确认框搬个地方。
-        if let Some(event) = event_name(&payload)
-            && event != "PermissionRequest"
-        {
-            return Ok(None);
-        }
-        let tool = ["tool_name", "toolName", "tool"]
-            .iter()
-            .find_map(|key| payload[*key].as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let input_value = ["tool_input", "toolInput", "arguments"]
-            .iter()
-            .find_map(|key| payload.get(*key))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let cwd = cwd_of(&payload);
-        let (detail, truncated) = hookmap::approval_detail(&tool, &input_value, cwd.as_deref());
-        let mut body = json!({
-            "session": session_id(&payload).unwrap_or_else(|| format!("ask-{agent}")),
-            "tool": if tool.is_empty() { "ask".to_string() } else { tool.clone() },
-            "detail": detail,
-            "truncated": truncated,
-        });
-        if let Some(target) = tool_target(&input_value) {
-            body["target"] = json!(target);
-        }
-        if let Some(danger) = hookmap::danger(&tool, &input_value) {
-            body["danger"] = json!(danger);
-        }
-        if let Some(cwd) = cwd {
-            body["cwd"] = json!(cwd);
-        }
-        return Ok(Some(body));
+        return Ok(ask_body_from(&payload, agent));
     }
 
     let Some(detail) = flags
@@ -2715,6 +2735,42 @@ mod tests {
             &flags,
             None,
         );
+        assert!(body.get("name").is_none(), "{body}");
+    }
+
+    /// 审批请求也带会话标题：`ask --stdin` 和 `hook` 读的是同一份 transcript。
+    ///
+    /// 审批常常是会话的**第一个事件**，服务端没有历史上报可沿用 —— 缺了标题，按会话
+    /// 分组时同一个项目的好几块牌会长得一模一样。
+    #[test]
+    fn an_approval_from_a_transcript_carries_the_title() {
+        let path = std::env::temp_dir().join(format!(
+            "sh-cli-ask-title-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(&path, "{\"type\":\"custom-title\",\"customTitle\":\"修登录\"}\n").unwrap();
+
+        let payload = json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": "s-1",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf build" },
+            "transcript_path": path.to_string_lossy(),
+        });
+        let body = ask_body_from(&payload, "claude-code").expect("PermissionRequest 该问");
+        assert_eq!(body["name"], json!("修登录"), "{body}");
+        assert_eq!(body["session"], json!("s-1"), "{body}");
+        let _ = std::fs::remove_file(&path);
+
+        // 没有 transcript 的家（Goose / 插件式三家）**不写这个键**：服务端沿用上一次
+        // 的名字，写个空串反而会把它抹掉。
+        let plain = json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": "s-1",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf build" },
+        });
+        let body = ask_body_from(&plain, "goose").expect("一样该问");
         assert!(body.get("name").is_none(), "{body}");
     }
 

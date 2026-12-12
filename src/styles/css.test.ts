@@ -627,6 +627,19 @@ describe("样式表", () => {
     expect(lampCss).not.toContain(".fold-row[data-empty]");
     expect(lampCss).not.toMatch(/\.fold-row[^{]*\{[^}]*justify-content:\s*center/);
   });
+
+  /**
+   * 展开牌的名字被省略号截断后，hover 还能读到全名。
+   *
+   * 牌宽固定 `size × 7`，同一行还要给状态词让位 —— 会话标题（「修留言板分组和
+   * 设置页搜索」这种）几乎一定会被吃掉。折叠行早就用原生 `title` 兜了同一件事
+   * （上面 `.fold-row` 的 `title={foldText}`），展开牌当时漏了。改回不带 title
+   * 不报错，只会让「牌名用会话标题」变成「牌名用标题的前五个字」。
+   */
+  it("展开牌的名字带悬停全名", () => {
+    expect(lampSource).toContain("const signLabel = labelOf(");
+    expect(lampSource).toContain("title={signLabel || undefined}");
+  });
 });
 
 /**
