@@ -51,6 +51,21 @@ html[data-window="inbox"] body {
   box-sizing: border-box;
 }
 
+/* 只给读屏器的文字。留言的未读从「一颗圆点」改成了左侧 2px 竖线（见下），那根线
+   对读屏器完全不可见 —— 这个类把「未读」这个词放回语义里，不必靠 `aria-label`
+   覆盖整条内容。 */
+.inbox-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---- 标题栏 ------------------------------------------------------------- */
 
 .inbox-head {
@@ -386,41 +401,74 @@ html[data-window="inbox"] body {
 
 /* ---- 留言 --------------------------------------------------------------- */
 
-/* 留言行复用收件箱行的那套底板与 hover，只覆盖「点是什么色」和正文的展开方式 ——
-   两页的列表读起来得是同一种东西，不然切页签像换了个应用。 */
+/* 留言是一条**信笺**，不是一块卡片。
+   原先每条都套一层浅灰底 + 10px 圆角，滚起来是一叠方块；而那层底和窗口底只差
+   0.035 的白，读的时候边界比内容还响。改成「1px 分隔线 + 上下留白」：条目之间的
+   停顿交给空隙，文字上就没有第二套边框在抢注意力。 */
 .inbox-msg-row {
+  margin-bottom: 0;
+  padding: 13px 4px 13px 11px;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
 }
 
-/* 未读用蓝点、已读过就是把点压暗：这里**不用红色**，红在这个窗口里专指
-   「有事在等你」（`--state` 里的 permission / error），留言只是「没读过」。 */
-.inbox-msg-row .inbox-dot {
-  --state: rgba(255, 255, 255, 0.22);
+/* 最后一条不留线：它下面紧跟着窗口边缘，多一条线等于画了个框。 */
+.inbox-msg-row:last-of-type {
+  border-bottom: none;
 }
 
-.inbox-msg-row[data-unread] .inbox-dot {
-  --state: #4a7dfa;
+/* 没有底色之后 hover 必须留一点，否则「这一条能点」完全看不出来；但也不能回到
+   卡片那么重，0.045 刚好够指针划过去时有反应。 */
+.inbox-msg-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+/* 未读：整条左边一条 2px 竖线。
+   不用圆点 —— 圆点是列表里最像模板装饰的元素；也不用红色 —— 红在这个窗口里专指
+   「有事在等你」（`--state` 里的 permission / error），留言只是「没读过」。
+   `inset` 阴影不占布局宽度，所以未读与已读的正文起始位置一致：读完一条，文字
+   不会整体右移 2px。 */
+.inbox-msg-row[data-unread] {
+  box-shadow: inset 2px 0 0 #4a7dfa;
+}
+
+/* 「谁发来的 · 多久以前」。这一行是元信息，比标题低两档：11px、字距略开、中性灰。
+   它得能被扫到，但不该和小标题抢行首。 */
+.inbox-msg-row .inbox-name {
+  color: #86868f;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+
+.inbox-msg-row .inbox-age {
+  font-size: 11px;
 }
 
 .inbox-msg-title {
   overflow: hidden;
-  margin-top: 3px;
-  color: #d9d9df;
-  font-size: 11.5px;
-  font-weight: 600;
+  margin-top: 4px;
+  color: #ececef;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 /* 正文：收起时两行截断，展开后全文。留言可能很长（智能体贴一段报错），但这个
-   面板的默认用途是「扫一眼说了什么」，全文交给设置里的留言页和「复制」。 */
+   面板的默认用途是「扫一眼说了什么」，全文交给设置里的留言页和「复制」。
+   两行而不是三行：同源合并之后，一屏要装下的不再是「几条留言」而是「几组」，
+   而组头已经用标题说了主线 —— 再多给一行正文，等于让两件事各占三行。 */
 .inbox-msg-text {
   display: -webkit-box;
   overflow: hidden;
-  margin-top: 2px;
+  margin-top: 4px;
   color: #b7b7bf;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
   -webkit-box-orient: vertical;
@@ -441,18 +489,123 @@ html[data-window="inbox"] body {
   white-space: nowrap;
 }
 
-/* 「N 条未读 · 全部已读」。只在真有未读时出现，所以不用常驻一条工具行。 */
+/* 「N 条未读 · 全部已读」。只在真有未读时出现，所以不用常驻一条工具行。
+   它压在第一条之上并共用同一条分隔线，视觉上属于列表而不属于标题栏 —— 窗口
+   只有 420px 宽，标题栏已经被两个页签、暂停标记和两个图标占满了。 */
 .inbox-msg-tools {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 6px 6px;
+  padding: 0 4px 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .inbox-msg-unread {
   flex: 1;
   color: #9b9ba3;
   font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+/* 智能体名是补充信息，比正文再弱一档，并且和正文拉开一点距离 —— 否则读起来像
+   跟在同一句话后面。 */
+.inbox-msg-row .inbox-meta {
+  margin-top: 6px;
+}
+
+/* ---- 按天分段 ----------------------------------------------------------- */
+
+/* 分段标题是 11px 灰 + 一条撑满剩余宽度的横线，和收件箱页「需要你」那条泳道
+   同一套语言：它把时间切开，不是第二个页面标题，所以不加底色、不占一整块。 */
+.inbox-msg-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 4px 7px 0;
+}
+
+.inbox-msg-section-name {
+  flex: none;
+  color: #86868f;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.inbox-msg-section-rule {
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.inbox-msg-section-count {
+  flex: none;
+  color: #4a7dfa;
+  font-size: 11px;
+}
+
+/* 来源名后面那个「2 条未读」。合并之后「有一条没读」和「三条都没读」是两件事，
+   而这个数字只在组里有多条时才存在。 */
+.inbox-msg-count {
+  flex: none;
+  color: #4a7dfa;
+  font-size: 11px;
+}
+
+/* 组内有一条以上时，收起状态的这一句：「还有 1 条：灯上信格效果验证」。
+   它比正文再弱一档 —— 是索引，不是内容。 */
+.inbox-msg-more {
+  overflow: hidden;
+  margin-top: 6px;
+  color: #86868f;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-msg-more-title {
+  color: #b7b7bf;
+}
+
+/* 展开后的其余几条：左边一条细线把它们挂在一起，说明「这属于上面那一组」。
+   不再重复来源和时间（组头已经说过），只给标题、时间和正文开头。 */
+.inbox-msg-rest {
+  margin-top: 9px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.inbox-msg-rest-item + .inbox-msg-rest-item {
+  margin-top: 9px;
+}
+
+.inbox-msg-rest-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.inbox-msg-rest-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #d9d9df;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-msg-rest-text {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 2px;
+  color: #9b9ba3;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /* 连不上的原因（可能是很长的 URL / 一串英文错误）。它能被读，但不能把空态

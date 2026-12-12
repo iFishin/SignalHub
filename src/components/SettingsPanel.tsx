@@ -1035,9 +1035,13 @@ function LookPreview({ settings }: { settings: Settings }) {
 /**
  * 一行设置：左边名字，右边控件。
  *
- * `hint` 是**这一行**的说明，写在名字下面 —— 堆在页尾的那些说明和它解释的那一行
- * 隔了十几行，读的时候根本连不上。`title` 是鼠标停上去的一句话，给「一行放不下、
- * 又不值得单占一行」的补充。
+ * `hint` 是**这一行**的说明，紧跟在名字后面、与名字同一行 —— 堆在页尾的那些说明
+ * 和它解释的那一行隔了十几行，读的时候根本连不上。`title` 是鼠标停上去的一句话，
+ * 给「一行放不下、又不值得单占一行」的补充。
+ *
+ * **hint 曾经写在名字下面、独占一整行**（`flex: 1 0 100%`）：那让每一个带说明的
+ * 设置项都变成两倍高，一页六七十项里有一半带说明，滚起来就是「堆砌」。窗口有
+ * 1000px 宽，说明完全放得进同一行，省下的是整整一屏。
  */
 function Row({
   label,
@@ -1056,7 +1060,7 @@ function Row({
   const m = useMessages();
   const labelId = useId();
   return (
-    <div className="row" title={title}>
+    <div className="row" title={title ?? hint}>
       <span className="row-label" id={labelId}>
         {label}
         {/* ↺ 紧跟在名字后面，而不是压在右边控件的后面：控件的位置于是不会因为
@@ -1073,8 +1077,16 @@ function Row({
           </button>
         )}
       </span>
+      {/* 顺序很重要：说明排在控件**之前**，才能留在标签那一行；排到后面就会被
+          `justify-content: space-between` 推到最右边、跑到控件右边去。太长时由
+          CSS 截断 —— 所以行的 `title` 兜底用 hint 本身：截掉的那半句在悬停里
+          还读得到，不用为了「说明要放得下」把每一项都写成小作文。 */}
+      {hint && (
+        <p className="row-hint" title={hint}>
+          {hint}
+        </p>
+      )}
       <RowLabel.Provider value={labelId}>{children}</RowLabel.Provider>
-      {hint && <p className="row-hint">{hint}</p>}
     </div>
   );
 }
@@ -1420,7 +1432,7 @@ function HealthCard({
   const verdict = checks ? healthVerdict(checks) : null;
   const counts = checks ? healthCounts(checks) : null;
   return (
-    <div className="section">
+    <div className="section dense">
       <div className="row">
         <span>{m.healthTitle}</span>
         <div className="row-start">
@@ -1482,7 +1494,7 @@ function DigestCard({
   copied: boolean;
 }) {
   return (
-    <div className="section">
+    <div className="section dense">
       <div className="row">
         <span>{m.digestTitle}</span>
         <button type="button" className="btn btn-tiny" onClick={onCopy}>
@@ -1527,7 +1539,7 @@ function InsightCard({
 }) {
   if (failed) {
     return (
-      <div className="section">
+      <div className="section dense">
         <div className="row">
           <span>{m.insightTitle}</span>
           <button type="button" className="btn btn-tiny" onClick={onRefresh}>
@@ -1539,7 +1551,7 @@ function InsightCard({
     );
   }
   return (
-    <div className="section">
+    <div className="section dense">
       <div className="row">
         <span>{m.insightTitle}</span>
         <button type="button" className="btn btn-tiny" onClick={onCopy}>
@@ -1893,7 +1905,7 @@ function NotifyPermission({ m, enabled }: { m: Messages; enabled: boolean }) {
   };
 
   return (
-    <div className="section">
+    <div className="section dense">
       <div className="row">
         <span>{m.notifyPermission}</span>
         <span className="badge" data-on={state === "granted"}>
@@ -2078,6 +2090,7 @@ export function SettingsPanel({ snapshot }: Props) {
   );
   const pageRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+
   // 记住上次翻到哪一页。页签里找东西，重开设置又被送回「状态」最烦人。
   // 存页签 id 而不是下标 —— 以后插一页也不会把人送错地方；认不出来就退回默认。
   // 「打开设置并翻到某页」的纸条（收件箱空态的「接入」、灯上引导的「看演示」）
@@ -2134,6 +2147,108 @@ export function SettingsPanel({ snapshot }: Props) {
     window.addEventListener("focus", apply);
     return () => window.removeEventListener("focus", apply);
   }, [m]);
+
+  /**
+   * 「在本页筛选」——和左栏那个搜索框是**两件事**，别合并：
+   *
+   * - 左栏搜的是「去哪一页」，命中的是页签名字（`matchesTab`）；
+   * - 这里筛的是「这一页里的哪一行」，命中的是每一行渲染出来的文字。
+   *
+   * 为什么不做全局行搜索：设置项散在十几个页里，只有当前页在 DOM 里（`page()`
+   * 是 switch，切页就重挂）。要做全局就得给每一行建一份跨页索引，而那份索引
+   * 一旦和真实渲染的文案脱钩，就会「搜到点过去是空的」。两级搜索——先找页、
+   * 再筛行——在 67 个设置项这个规模上够用，也不会有第二份真值。
+   *
+   * 默认收起（`⌘F` 或标题右侧那个放大镜打开）：一条常驻的输入框本身就是这页
+   * 想减掉的那种「堆砌」。
+   */
+  const [rowQuery, setRowQuery] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [rowHits, setRowHits] = useState(0);
+  const rowFilterRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (filterOpen) rowFilterRef.current?.focus();
+  }, [filterOpen]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setFilterOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /**
+   * 按行过滤，走 DOM 而不是 React state：
+   *
+   * 设置页是一个 7500 行的巨型组件，每一行都是直接写在 `page()` 里的 JSX，没有
+   * 一个统一的列表可以 `filter`。给 67 个 `Row` 各接一个过滤 prop 既改不完，
+   * 也会在下次加项时漏掉一个 —— 而漏掉的那一行会**永远显示**，看起来像过滤
+   * 失灵。按 `.row` 的真实渲染结果过滤，新加的行天然就被覆盖。
+   *
+   * 用 `data-` 属性而不是内联 `style.display`：隐藏规则留在 CSS 里，`:has()`
+   * 之类的选择器、以及将来可能的动画都还接得上。
+   */
+  useEffect(() => {
+    const root = pageRef.current;
+    if (!root) return;
+    const rows = Array.from(root.querySelectorAll<HTMLElement>(".row"));
+    const sections = Array.from(root.querySelectorAll<HTMLElement>(".section"));
+    const marks = Array.from(
+      root.querySelectorAll<HTMLElement>(".section-title, .page-header"),
+    );
+
+    const clear = (el: HTMLElement, key: "filtered" | "empty") => {
+      if (key in el.dataset) delete el.dataset[key];
+    };
+
+    const needle = rowQuery.trim().toLowerCase();
+    if (!needle) {
+      rows.forEach((row) => clear(row, "filtered"));
+      sections.forEach((section) => clear(section, "empty"));
+      marks.forEach((mark) => clear(mark, "empty"));
+      setRowHits(0);
+      return;
+    }
+
+    let hits = 0;
+    for (const row of rows) {
+      // 整行的 textContent：名字、说明、以及控件上的读数（36、1.0× 这些）都在里面
+      if ((row.textContent ?? "").toLowerCase().includes(needle)) {
+        clear(row, "filtered");
+        hits += 1;
+      } else {
+        row.dataset.filtered = "";
+      }
+    }
+
+    // 一整节都被筛没了，就连节标题一起收起来 —— 否则页面上只剩一串空标题
+    for (const section of sections) {
+      const visible = section.querySelector(".row:not([data-filtered])");
+      if (visible) clear(section, "empty");
+      else section.dataset.empty = "";
+    }
+
+    // 页头（`.page-header`）和外观页那些散落的小节标题不在 `.section` 里，
+    // 单独按「它之后到下一个标题之前还有没有可见行」判断。
+    for (const mark of marks) {
+      let node = mark.nextElementSibling;
+      let visible = false;
+      while (node && !node.matches(".section-title, .page-header")) {
+        if (node.matches(".row:not([data-filtered])")) visible = true;
+        if (node.matches(".section:not([data-empty])")) visible = true;
+        node = node.nextElementSibling;
+      }
+      if (visible) clear(mark, "empty");
+      else mark.dataset.empty = "";
+    }
+
+    setRowHits(hits);
+  }, [rowQuery, tab, lookSub, connectSub, callmeSub, systemSub]);
   useEffect(() => {
     try {
       localStorage.setItem("signalhub.settings.tab", tab);
@@ -3182,7 +3297,7 @@ export function SettingsPanel({ snapshot }: Props) {
    */
   const renderSessionGroups = (full: boolean) =>
     snapshot.groups.length === 0 ? (
-      <div className="section">
+      <div className="section dense">
         <p className="empty">{full ? m.sessionListEmpty : m.emptySessions}</p>
         {!full && (
           <>
@@ -3341,7 +3456,7 @@ export function SettingsPanel({ snapshot }: Props) {
    * 置顶 / 隐藏 / 静音的判据分叉，所以只留这一个渲染函数。
    */
   const renderGroupDisplay = () => (
-    <div className="section">
+    <div className="section dense">
       <div className="section-title">{m.groupDisplayTitle}</div>
       {knownGroups.length === 0 ? (
         <p className="muted-text">{m.groupDisplayEmpty}</p>
@@ -3560,7 +3675,7 @@ export function SettingsPanel({ snapshot }: Props) {
               copied={copied === "insights"}
             />
 
-            <div className="section">
+            <div className="section dense">
               <div className="row">
                 <span>{m.historyTitle}</span>
                 <button type="button" className="btn btn-tiny" onClick={refreshHistory}>
@@ -3576,7 +3691,7 @@ export function SettingsPanel({ snapshot }: Props) {
             </div>
 
             {/* 审批记录（A1）：和时长统计同页 —— 都是「过去发生了什么」 */}
-            <div className="section">
+            <div className="section dense">
               <div className="row">
                 <span>{m.approvalLogTitle}</span>
                 <button
@@ -3611,7 +3726,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
             {/* 最近消息：灯上只有每个会话**当前**那条，这一节回答「刚才发生了什么」。
                 放在最后 —— 它是回顾，不如上面的实时状态要紧。 */}
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.feedTitle}</div>
               {feed.length === 0 ? (
                 <p className="muted-text">{m.feedEmpty}</p>
@@ -4628,7 +4743,7 @@ export function SettingsPanel({ snapshot }: Props) {
           <>
             <PageHeader title={m.tabSessions} hint={m.pageHint.sessions} />
 
-            <div className="section section-flush">
+            <div className="section section-flush dense">
               <div className="row">
                 <span>
                   {m.sessionListTitle} · {m.sessions(currentCount)}
@@ -4664,7 +4779,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 铃铛就跟着消失了，不给一个入口的话用户没法取消一个已经不在的会话。
                 空名单是升级兼容的「全部常驻」，这里如实说明。 */}
             {settings.persistent_sessions.length > 0 && (
-              <div className="section">
+              <div className="section dense">
                 <div className="row">
                   <span>{m.persistentSessionsTitle}</span>
                   <span className="meta">{m.persistentSessionsCount(settings.persistent_sessions.length)}</span>
@@ -4715,7 +4830,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 表达不了「换一种」。
 
                 放在这一页**最上面**：下面那串组会随会话数变长，沉底就等于被埋掉。 */}
-            <div className="section section-flush">
+            <div className="section section-flush dense">
               <div className="row">
                 <span>{m.groupBy}</span>
                 <div className="seg">
@@ -4979,7 +5094,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
             {/* B4：三条写死的预设规则。**不是规则编辑器** —— 每条一个开关，
                 说明写清楚它什么时候会改变打扰行为。 */}
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.rulesTitle}</div>
               <p className="hint">{m.rulesHint}</p>
               <Row
@@ -5073,7 +5188,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     这一页现在只做一件事：把智能体接上。接口速查、状态词表那些「查
                     细节」的内容搬去了「指南」—— 它们是给已经接好的人读的，混在这里
                     会把「点哪个按钮」淹没掉（原来这一页有两倍于可视区的内容）。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.agentsTitle}</div>
                   <p className="hint">{m.agentsHint}</p>
                   {sortedAgents.map((agent) => {
@@ -5242,7 +5357,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
                     「能替用户写配置的只有 Claude Code 一家」这一条写在 hint 里，
                     **不摆支持清单**：别家的接法是一段提示词，清单发一版就过期。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.approveSectionTitle}</div>
                   <p className="hint">{m.approveSectionHint}</p>
                   <div className="row">
@@ -5272,7 +5387,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     **这一节必须自己说清能力边界**：格式真不一样的还是得加代码。否则
                     用户会以为「写个配置就能接任何东西」，然后在事件名对不上的地方
                     卡住，而且不知道卡在哪儿。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.customAgentsTitle}</div>
 
                   {/* ---- 让智能体自己接上报 ----
@@ -5412,7 +5527,7 @@ export function SettingsPanel({ snapshot }: Props) {
                      这一节**空着也显示**：它是「信号源不只有智能体」这个概念唯一的
                      落点，藏起来的话，用户在采集器做出来之前根本不知道有这条路。
                      而且它顺手把用法写出来了 —— 一句话就能把自己的脚本报进来。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.systemSourcesTitle}</div>
                   <p className="hint">{m.systemSourcesHint}</p>
                   {/* ---- 内置采集器（B2）----
@@ -5460,7 +5575,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     会让人以为按钮没渲染出来。它有它自己的价值：**它是「上报通道是通的」
                     的活证据**，用户自己写的脚本、另一台机器、手抄的一条 curl 都在这里。 */}
                 {otherSources.length > 0 && (
-                  <div className="section">
+                  <div className="section dense">
                     <div className="section-title">{m.otherSourcesTitle}</div>
                     <p className="hint">{m.otherSourcesHint}</p>
                     {otherSources.map((source) => (
@@ -5486,7 +5601,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     单独一节、不混进上面那个列表：那一排每一行都有「接入 / 卸载」
                     按钮，而这一类没有能写 hook 的配置文件，也就没有可接入、可卸载的
                     东西。混进去会让人以为按钮没渲染出来。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.cliAgentsTitle}</div>
                   <p className="hint">{m.cliAgentsHint}</p>
                   {/* 「包一条命令」放在 Pi Agent 上面：它是**通用**那条，而 Pi Agent 是
@@ -5536,7 +5651,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     放在智能体列表之后、试一下之前：上面两节是「怎么接」和「接完怎么看」，
                     这一节回答的是「接不上时拿什么去问」——把散在三个页签里的东西一次
                     拼成一段可以复制出去的文本。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.diagnoseCopy}</span>
                     <button type="button" className="btn btn-tiny" onClick={copyDiagnosis}>
@@ -5553,7 +5668,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     它跑的是和 HTTP 上报完全相同的 Store 链路，所以看到灯亮了就说明
                     聚合、窗口尺寸、推送这几段都是活的。**但 HTTP 那一层它测不到**，
                     所以说明里明确指向「指南」页那条 curl，免得有人以为这就等于测通了。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.tryItTitle}</div>
                   <div className="row-start">
                     {TRY_STATES.map((state) => (
@@ -5584,7 +5699,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
                     「重启才生效」只在**真的不一致**时才说：`bound_lan` 是服务实际
                     绑到哪了，无条件挂一句会让人以为一直没生效。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.lanAccess}</span>
                     <Switch
@@ -5617,7 +5732,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     紧挨着「局域网访问」：这两个开关合起来才决定「手机上能不能看到灯」
                     —— 一个管从哪能连进来，一个管那边能看到什么。分成两节也是因为
                     它们是**两件事**：面板开着、但只绑回环时，就只有本机能看。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.webPanel}</span>
                     <Switch
@@ -5668,7 +5783,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* ---- 通知转发入口 ----
                     放在「接入」页靠上的位置、接口速查之前：想「完成后 POST 到我的
                     服务器」的人不会去翻「钩子」，得在接入流程里就看见它。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.outboundHooks}</span>
                     <button type="button" className="btn" onClick={() => setTab("hooks")}>
@@ -5694,7 +5809,7 @@ export function SettingsPanel({ snapshot }: Props) {
             <PageHeader title={m.tabMachines} hint={m.pageHint.machines} />
             <p className="hint">{m.machines.hint}</p>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.machines.title}</div>
               {settings.machines.length === 0 && (
                 <p className="empty">{m.machines.empty}</p>
@@ -5853,7 +5968,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
             {/* 轮询间隔。**和「多久发现掉线」是同一个旋钮**：远程会话的存活时间是
                 它的三倍，所以调慢一半，掉线在灯上显形也慢一半。 */}
-            <div className="section">
+            <div className="section dense">
               <Row label={m.machines.poll}>
                 <select
                   className="input input-tiny"
@@ -5961,12 +6076,12 @@ export function SettingsPanel({ snapshot }: Props) {
             {/* 手册的顺序：先说这是什么，再说怎么接上，然后才是查细节用的速查表，
                 最后是「不工作了怎么办」。倒过来写的话，第一次用的人得先读一份
                 接口规范才知道这软件是干嘛的。 */}
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.guideWhatTitle}</div>
               <p className="doc">{m.guideWhat}</p>
             </div>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.guideStepsTitle}</div>
               <ol className="steps">
                 <li>{m.guideStep1}</li>
@@ -5995,7 +6110,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 接入方最需要的那几样都在这一页：端口、token、端点表、状态词表、
                 能直接粘的示例。**这一份是跟着包走的** —— 装了 .app 的人手上没有
                 仓库，而 docs/ 刻意没打进 bundle（见 lib.rs 的 DOCS_URL）。 */}
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.apiTitle}</div>
               <div className="kv">
                 <span className="k">{m.port}</span>
@@ -6038,7 +6153,7 @@ export function SettingsPanel({ snapshot }: Props) {
               <p className="hint">{m.apiAuthHint}</p>
             </div>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.apiEndpoints}</div>
               {endpoints.map(([method, path, note]) => (
                 <div className="kv endpoint" key={method + path}>
@@ -6049,13 +6164,13 @@ export function SettingsPanel({ snapshot }: Props) {
               ))}
             </div>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.apiStates}</div>
               <p className="mono states">{REPORTABLE_SIGNALS.join("  ")}</p>
               <p className="hint">{m.apiStatesHint}</p>
             </div>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.apiExamples}</div>
               {curlExample && (
                 <>
@@ -6090,7 +6205,7 @@ export function SettingsPanel({ snapshot }: Props) {
               </div>
             </div>
 
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.guideFaqTitle}</div>
               <p className="faq-q">{m.guideFaqNoLightQ}</p>
               <p className="doc">{m.guideFaqNoLightA}</p>
@@ -6534,7 +6649,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 挂在「转发」页里而不是新开一个页签：它和出站钩子是同一件事 ——
                 SignalHub 主动往外发，区别只是发的东西不一样（那边发一段文字，
                 这边发一个颜色）。为一个功能多开一个页签的成本比这个功能本身还大。 */}
-            <div className="section">
+            <div className="section dense">
               <div className="section-title">{m.devicesTitle}</div>
               {settings.devices.length === 0 && (
                 <p className="empty">{m.noDevices}</p>
@@ -6720,7 +6835,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* 全局快捷键。**抢不到的那一个必须说出来** —— 一个按了没反应的键，
                     用户只会以为是 SignalHub 坏了（注册失败只写 stderr，从 Dock 启动
                     的话根本没地方看）。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.shortcutsTitle}</div>
                   {shortcuts.map((shortcut) => (
                     <div className="row" key={shortcut.action}>
@@ -6740,7 +6855,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* 展示模式：手动触发的独立大屏窗口。放在「常规」而不是「外观」，
                     因为它和穿透、快捷键同属全局动作；按钮文案跟着 toggles.stage 走
                     —— 托盘菜单和全局快捷键也能改这个状态。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.stage.title}</div>
                   <div className="row-start">
                     <button
@@ -6852,7 +6967,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* 自动更新。**只在 macOS 上真的能用**（原因见 Rust 侧 update.rs 顶部），
                     别的平台如实说「请手动下载」，而不是摆一个点了没反应的按钮。
                     另：**装永远由用户点** —— 检查可以自动，装不行。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.updateTitle}</span>
                     {/* 版本号是 Rust 那边读的运行时常量。第一帧还没回来时**不画** ——
@@ -6942,7 +7057,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* 内网 / 代理：连不上 GitHub、或公司给了更新镜像时用。公网三项全空，
                     和加这些设置之前一字不差。放在更新区下面而不是「接入」页 —— 它改的是
                     更新这一个出口，不是上报。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.updateSourceTitle}</span>
                   </div>
@@ -7005,7 +7120,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     而顶部栏那个位置现在归左栏了，留在那儿等于占着每一页。
                     用 `row-start` 而不是 `row`：后者是「标签在左、控件在右」的
                     两端分布，两个并列按钮用它会被拆到两头。 */}
-                <div className="section section-flush">
+                <div className="section section-flush dense">
                   <div className="row-start">
                     <button
                       type="button"
@@ -7048,7 +7163,7 @@ export function SettingsPanel({ snapshot }: Props) {
 
                 {/* 配置备份。和上面那节是同一类（文件层面的事），但单独一节 ——
                     它有一句要读的说明，而上面那两个只是两个诊断入口。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row-start">
                     <button type="button" className="btn btn-tiny" onClick={exportConfig}>
                       {m.exportConfig}
@@ -7063,7 +7178,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 {/* 彻底卸载。和「退出」的区别写清楚：退出只是停，这里会删。
                     三段式把「会删什么」摆在确认按钮之前 —— 不可恢复的操作，
                     让用户自己看清清单比一句警告有用。 */}
-                <div className="section">
+                <div className="section dense">
                   <div className="row">
                     <span>{m.uninstall}</span>
                     <button
@@ -7188,7 +7303,7 @@ export function SettingsPanel({ snapshot }: Props) {
               <LocalPanel id="developer">
                 <p className="hint">{m.dev.caution}</p>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.dev.stateTitle}</div>
                   <div className="row-start">
                     {DEV_STATES.map((state) => (
@@ -7236,7 +7351,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.dev.stateHint}</p>
                 </div>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.dev.scenarioTitle}</div>
                   <div className="row-start">
                     {DEV_SCENARIOS.map((scenario) => (
@@ -7267,7 +7382,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.dev.scenarioHint}</p>
                 </div>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.dev.lightsTitle}</div>
                   <div className="row-start">
                     {DEV_LIGHT_IDS.map((id) => (
@@ -7284,7 +7399,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.dev.lightsHint}</p>
                 </div>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.dev.inboxTitle}</div>
                   <div className="row-start">
                     <button
@@ -7301,7 +7416,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.dev.inboxHint}</p>
                 </div>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="section-title">{m.dev.messagesTitle}</div>
                   <div className="row-start">
                     <button
@@ -7334,7 +7449,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.dev.messagesHint}</p>
                 </div>
 
-                <div className="section">
+                <div className="section dense">
                   <div className="row-start">
                     <button
                       type="button"
@@ -7372,11 +7487,32 @@ export function SettingsPanel({ snapshot }: Props) {
       <h1 data-state={snapshot.aggregate}>
         <span className="state-dot" />
         {signalLabel(lang, snapshot.aggregate)}
-        {snapshot.groups.length > 0 && (
-          <span className="headline-count">
-            {m.groupsAndSessions(snapshot.groups.length, sessionCount)}
-          </span>
-        )}
+        {/* 右端这一簇整体靠右：计数和放大镜各自 `margin-left: auto` 的话，
+            两者会平分空白，计数就跑到中间去了。 */}
+        <span className="headline-tools">
+          {snapshot.groups.length > 0 && (
+            <span className="headline-count">
+              {m.groupsAndSessions(snapshot.groups.length, sessionCount)}
+            </span>
+          )}
+          {/* 找设置项：放在标题这一行的右端，因为它属于「整个面板」而不属于某一页。
+              默认收起，按一下才在内容区顶上长出那条输入框 —— 常驻一个输入框，本身
+              就是这页要减掉的那种堆砌。⌘F 也能叫出来（见上面的 keydown）。 */}
+          <button
+            type="button"
+            className="row-filter-toggle"
+            data-active={filterOpen || undefined}
+            title={m.rowFilterHint}
+            aria-label={m.rowFilterHint}
+            aria-expanded={filterOpen}
+            onClick={() => {
+              setFilterOpen((open) => !open);
+              if (filterOpen) setRowQuery("");
+            }}
+          >
+            <Icon name="search" size={12} />
+          </button>
+        </span>
       </h1>
       {/* 没有提示文本时整段不渲染 —— 否则会白占一行高度 */}
       {(snapshot.paused || snapshot.message) && (
@@ -7499,7 +7635,46 @@ export function SettingsPanel({ snapshot }: Props) {
 
         {/* key 让切页时重挂内容：滚动回到顶部，顺带重播 page-in 入场。
             表单都是受控的（值来自 settings / draft），重挂不会丢输入。 */}
-        <div className="page" key={tab} ref={pageRef}>
+        <div className="page dense" key={tab} ref={pageRef}>
+          {/* 筛选条吸在内容区顶端：往下翻的时候还得能改关键字，否则「筛完」和
+              「翻页」就不能同时做。背景必须不透明 —— 它要盖住滚上来的内容。 */}
+          {filterOpen && (
+            <div className="row-filter">
+              <Icon name="search" size={11} className="row-filter-icon" />
+              <input
+                ref={rowFilterRef}
+                className="row-filter-input"
+                type="search"
+                value={rowQuery}
+                placeholder={m.rowFilterPlaceholder}
+                aria-label={m.rowFilterPlaceholder}
+                onChange={(event) => setRowQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  // Esc 先清空再关：一次 Esc 就从「筛着」回到「没筛」，不用按两下
+                  if (rowQuery) setRowQuery("");
+                  else setFilterOpen(false);
+                }}
+              />
+              {rowQuery && (
+                <span className="row-filter-count">
+                  {rowHits > 0 ? m.rowFilterCount(rowHits) : m.rowFilterNone}
+                </span>
+              )}
+              <button
+                type="button"
+                className="row-filter-close"
+                title={m.rowFilterClose}
+                aria-label={m.rowFilterClose}
+                onClick={() => {
+                  setFilterOpen(false);
+                  setRowQuery("");
+                }}
+              >
+                ×
+              </button>
+            </div>
+          )}
           {page()}
         </div>
       </div>

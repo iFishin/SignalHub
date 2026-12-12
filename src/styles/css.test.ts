@@ -6,6 +6,7 @@ import inboxCss from "./inbox.css?raw";
 import demoCss from "./demo.css?raw";
 import stageCss from "./stage.css?raw";
 import settingsPanelSource from "../components/SettingsPanel.tsx?raw";
+import settingsPageSource from "../components/settings/SettingsPage.tsx?raw";
 import lampSource from "../components/SignalLamp.tsx?raw";
 import stageSource from "../components/StageWindow.tsx?raw";
 import demoPanelSource from "../components/DemoPanel.tsx?raw";
@@ -498,8 +499,9 @@ describe("样式表", () => {
     const rule = inboxCss.slice(active, inboxCss.indexOf("}", active));
     expect(rule).toContain("background: rgba(255, 255, 255, 0.1)");
 
-    // 未读点是蓝的：红在这个窗口里专指「有事在等你」，两种点不能同色
-    expect(inboxCss).toContain(".inbox-msg-row[data-unread] .inbox-dot");
+    // 未读是整条左边一条蓝线（不再是一颗圆点）：红在这个窗口里专指「有事在
+    // 等你」，两种标记不能同色；`inset` 阴影不占位，读/未读的正文起始位置一致
+    expect(inboxCss).toContain("box-shadow: inset 2px 0 0 #4a7dfa");
     // 正文收起时两行截断 —— 少了它，一条长留言会把整列挤成一面墙
     expect(inboxCss).toContain("-webkit-line-clamp: 2");
   });
@@ -540,7 +542,7 @@ describe("样式表", () => {
       ".inbox-empty",
       ".inbox-foot",
       ".inbox-away",
-      ".inbox-msg-row[data-unread] .inbox-dot",
+      ".inbox-msg-row[data-unread]",
     ]) {
       expect(inboxCss, `inbox.css 里找不到 ${needle}`).toContain(needle);
     }
@@ -1119,5 +1121,90 @@ describe("未读留言那一格", () => {
   it("点它走「打开留言页」这条命令，不顺手标已读", () => {
     expect(lampSource).toContain('invoke("open_inbox_tab", { tab: "messages" })');
     expect(lampSource).not.toContain("callme_mark_read");
+  });
+});
+
+/**
+ * 留言板的「信笺化」和设置页的「减字」都是**结构**上的改动，任何一条规则掉队
+ * 都不会报错，只会在真机上退回成原来那种「一叠卡片 / 每项两行」。这里钉住
+ * 四处最容易悄悄回退的地方。
+ */
+describe("留言板与设置页的减字改动", () => {
+  it("留言条目是分隔线，不是卡片", () => {
+    const rule = /\.inbox-msg-row\s*\{[^}]*\}/.exec(inboxCss)?.[0] ?? "";
+    expect(rule, "找不到 .inbox-msg-row").not.toBe("");
+    // 有底色 + 圆角就退回成「一叠卡片」了
+    expect(rule).toContain("background: transparent");
+    expect(rule).toContain("border-radius: 0");
+    expect(rule).toContain("border-bottom: 1px solid");
+  });
+
+  it("未读是整条左边的竖线，且不占布局宽度", () => {
+    const rule = /\.inbox-msg-row\[data-unread\]\s*\{[^}]*\}/.exec(inboxCss)?.[0] ?? "";
+    expect(rule).toContain("box-shadow: inset 2px 0 0");
+    // border-left 会真的占掉 2px，未读和已读的正文起点就不一样了
+    expect(rule).not.toContain("border-left");
+  });
+
+  it("设置行是「标签 · 说明」一行，说明不再独占下一行", () => {
+    const rule = /\.settings \.row-hint\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
+    expect(rule, "找不到 .settings .row-hint").not.toBe("");
+    expect(rule).not.toContain("flex: 1 0 100%");
+    // 顺序反了说明会被 space-between 推到控件右边去
+    const start = settingsPanelSource.indexOf("function Row(");
+    expect(start, "找不到 Row 组件").toBeGreaterThan(-1);
+    const row = settingsPanelSource.slice(start, start + 2600);
+    expect(row.indexOf("row-hint")).toBeLessThan(row.indexOf("RowLabel.Provider"));
+    // 截断的那半句得能悬停读到
+    expect(row).toContain("title={title ?? hint}");
+  });
+
+  it("密排只收窄控件，宽控件自己占整行", () => {
+    const box = /\.settings \.dense\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
+    expect(box, "找不到 .settings .dense").not.toBe("");
+    expect(box).toContain("flex-wrap: wrap");
+
+    // 不是行的一律整行：少了它，节标题会被塞进半格
+    const full = /\.settings \.dense > \*\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
+    expect(full).toContain("flex: 0 0 100%");
+
+    // 并排只给「只有一枚开关」的行；落单时靠 flex-grow 撑满，不留半格空洞
+    const narrow =
+      /\.settings \.dense > \.row:has\(\.switch\):not\(:has\([^)]*\)\)\s*\{[^}]*\}/.exec(
+        settingsCss,
+      )?.[0] ?? "";
+    expect(narrow, "找不到窄控件的并排规则").not.toBe("");
+    expect(narrow).toContain("flex: 1 1 300px");
+    // 分段按钮 / chip 排 / 滑块 / 下拉必须留在整行
+    expect(narrow).toContain(".seg");
+    expect(narrow).toContain(".chips");
+    expect(narrow).toContain(".slider");
+    expect(narrow).toContain(".select");
+  });
+
+  it("密排容器里不丢外边距合并的那 8px", () => {
+    // flex 不合并外边距：标题的 8px 下边距 + 说明的 8px 上边距会变成 16px
+    const fix = /\.settings \.dense > \.section-title \+ \.hint[^{]*\{[^}]*\}/.exec(
+      settingsCss,
+    )?.[0] ?? "";
+    expect(fix, "找不到「标题 + 说明」的差价补偿").not.toBe("");
+    expect(fix).toContain("margin-top: 0");
+  });
+
+  it("三层容器都挂了密排", () => {
+    // 分页（没有子页的那些）、节、有子页的分页 —— 少一层就有整页回到单栏
+    expect(settingsPanelSource).toContain('className="page dense"');
+    expect(settingsPanelSource).toContain('className="section dense"');
+    expect(settingsPageSource).toContain('className="local-panel dense"');
+    // 栅格换成了 flex：栅格落单会留半格空洞
+    expect(settingsCss).not.toContain('data-cols="2"');
+  });
+
+  it("筛掉的行和筛空的节都不占位", () => {
+    const rule = /\.settings \.page \[data-filtered\],\s*\.settings \.page \[data-empty\]\s*\{[^}]*\}/.exec(
+      settingsCss,
+    )?.[0] ?? "";
+    expect(rule, "找不到筛除规则").not.toBe("");
+    expect(rule).toContain("display: none");
   });
 });

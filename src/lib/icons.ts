@@ -34,7 +34,8 @@ export type IconName =
   | "plus"
   | "power"
   | "pause"
-  | "stop";
+  | "stop"
+  | "search";
 
 /** 每项是一组 `<path d>`。圆一律用 arc 写，避免再引入 `<circle>` 这种第二种形状。 */
 export const ICONS: Record<IconName, string[]> = {
@@ -123,4 +124,7 @@ export const ICONS: Record<IconName, string[]> = {
   // 灯上那枚角标的「暂停监控」。两道竖线，比 `stop` 的方块更像「暂停」而不是「停掉」。
   pause: ["M6.2 3.6v8.8", "M9.8 3.6v8.8"],
   stop: ["M4.2 4.2h7.6v7.6H4.2z"],
+  // 查设置项：圆 + 一段 45° 斜柄。柄从圆周上出发（半径 4，圆心 6.6 → 45° 处
+  // 正好 9.43），不是从中心画出去 —— 否则交点上会多出一小截线头。
+  search: ["M6.6 2.6a4 4 0 1 0 0 8 4 4 0 0 0 0-8", "M9.4 9.4 13.4 13.4"],
 };

@@ -117,6 +117,47 @@ html[data-window="settings"] #root {
   font-weight: 400;
 }
 
+/* 标题右端那一簇（计数 + 放大镜）。`margin-left: auto` 提到这一层，里面两项
+   就都跟着靠右；各自 auto 的话会平分空白，计数跑到标题中间去。 */
+.settings .headline-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.settings .headline-tools .headline-count {
+  margin-left: 0;
+}
+
+/* 找设置项。平时只是一枚 22px 的图标，和标题同高 —— 它不该比标题更抢眼；
+   打开后才接管内容区顶端那条输入框。 */
+.settings .row-filter-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.settings .row-filter-toggle:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.settings .row-filter-toggle[data-active] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
 .settings .headline-message {
   margin: 4px 0 0;
   color: var(--muted);
@@ -341,6 +382,78 @@ html[data-window="settings"] #root {
   animation: page-in 140ms ease-out;
 }
 
+/* ---- 在本页筛选 ---------------------------------------------------------
+ *
+ * 和左栏那个 `.rail-search` 是两件事：那边找「哪一页」，这边筛「这一页的哪一行」。
+ * 条子吸顶：往下翻的时候还得能改关键字，否则「筛」和「翻」就不能同时做。
+ * 背景必须不透明 —— 它要盖住滚上来的内容。
+ */
+.settings .row-filter {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  margin-bottom: 10px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.settings .row-filter-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.settings .row-filter-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.settings .row-filter-input::placeholder {
+  color: var(--muted);
+}
+
+.settings .row-filter-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .row-filter-close {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.settings .row-filter-close:hover {
+  color: var(--fg);
+}
+
+/* 被筛掉的行、以及筛空了的节和标题：`display: none` 而不是 `visibility` ——
+   它们不该继续占位，也不该再被 Tab 键走进去。 */
+.settings .page [data-filtered],
+.settings .page [data-empty] {
+  display: none;
+}
+
 .footer {
   margin-top: auto;
   padding-top: 14px;
@@ -434,10 +547,13 @@ html[data-window="settings"] #root {
   text-align: center;
 }
 
-/* 一行设置。`flex-wrap` + 行内说明占满整行：说明要落在它解释的那一行**下面**，
-   而不是页尾那堆和谁都对不上的灰字。 */
+/* 一行设置。名字在左、控件在右，**说明跟在名字后面、和名字同一行**。
+   说明曾经是 `flex: 1 0 100%`（独占下一整行）：那让每个带说明的项都翻倍高，
+   而设置页里过半的项都带说明 —— 这就是「堆砌」。窗口有 1000px 宽，说明放得下，
+   省掉的是一整屏的滚动。 */
 .settings .row-label {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 4px;
 }
@@ -463,12 +579,39 @@ html[data-window="settings"] #root {
   opacity: 1;
 }
 
+/* 行内说明：跟在名字后面，前面一个居中的「·」把它和名字连成一句话。
+   上限 58% —— 再宽就把右边的控件挤到窗口外。说明本身按一句话写（见 i18n 里那批
+   文案的改法），真放不下的尾巴由 `title` 兜着（`Row` 用它兜底）。 */
 .settings .row-hint {
-  flex: 1 0 100%;
-  margin: 2px 0 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 58%;
+  margin: 0;
+  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .row-hint::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.65;
+}
+
+/* 宽控件（分段按钮、chip 排、滑块带读数）自己就要半行以上，再并一句说明就只剩
+   挤。这类行的说明退回「换行独占一行」—— 它们本来就少，且都在真需要解释的地方。 */
+.settings .row:has(.seg, .chips, .slider) .row-hint {
+  flex: 1 0 100%;
+  order: 3;
+  max-width: none;
+  white-space: normal;
+}
+
+.settings .row:has(.seg, .chips, .slider) .row-hint::before {
+  content: none;
 }
 
 /* 可折叠的一节（目前只有「外观」页的「逐个状态覆盖」）。
@@ -511,14 +654,20 @@ html[data-window="settings"] #root {
   color: var(--fg);
 }
 
+/* 一行设置。名字在左、控件在右，**说明跟在名字后面、和名字同一行**。
+   说明曾经是 `flex: 1 0 100%`（独占下一整行）：那让每个带说明的项都翻倍高，
+   而设置页里过半的项都带说明 —— 这就是「堆砌」。窗口有 1000px 宽，说明放得下，
+   省掉的是一整屏的滚动。 */
 .row {
   display: flex;
-  /* 行内说明（`.row-hint`）要能占满下一整行 —— 见 `Row` 组件的注释 */
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 30px;
+  min-height: 32px;
+  /* 32 是开关本身的触达下限（Apple HIG 44、WCAG 2.2 的 24 之间折中）；
+     上下各 2px 让相邻两行之间留出 4px 的空隙，不会再连成一片。 */
+  padding: 2px 0;
 }
 
 .row + .row {
@@ -2022,6 +2171,71 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 .settings .local-tabs + .local-panel > .section:first-child {
   padding-top: 0;
   border-top: 0;
+}
+
+/* ---- 密排 ---------------------------------------------------------------
+ *
+ * 开关类的一行是窄控件：左边一个词、右边一枚开关，一整行只用到一半宽度。两行
+ * 并排，同样高度就能多放一倍的项 —— 这是「一屏装得下」最有效的一刀，比缩字号
+ * 划算得多（字号已经压到 12.5px 的下限了）。
+ *
+ * 用 flex 而不是栅格：栅格碰到落单的窄行会留一个半格空洞（`grid-column: auto`
+ * 只占一格），看起来像渲染坏了；flex 让落单的那个 `grow` 撑满整行，于是规则
+ * 退化成「能并排就并排，不能就照旧」。窄到放不下两栏时（设置窗最小 820px，
+ * 内容区约 616px）它们自己换行，不需要断点。
+ *
+ * 为什么用 `:has()` 而不是给 Row 加一个 `wide` prop：几百个 Row 散在十几页里，
+ * 逐个标注迟早漏一个，而「这一行的控件宽不宽」从控件类名就能判出来。
+ * 不支持 `:has()` 的 WebView 会把每条 Row 都当整行 —— 结果就是原样的单栏，
+ * 退化但没坏。
+ */
+.settings .dense {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: 28px;
+}
+
+/* 节标题、说明、seg / chip 排、列表、表格……不是行的东西照旧占一整行。 */
+.settings .dense > * {
+  flex: 0 0 100%;
+  /* 长代码块 / 表格要能自己截断，而不是把父容器的宽度顶开 */
+  min-width: 0;
+}
+
+/* 窄控件：只有一枚开关的行。300px 是「标签 + 开关」不至于挤成两行的下限。
+   这 6px 上边距对每条窄行一视同仁 —— 包括紧跟说明或 seg 的那一条。块流里
+   那种情况本来没有间距，但并排的两行里若只有第二个带边距，它会比同伴低
+   6px，两条开关一高一低比多这 6px 难看得多。 */
+.settings .dense > .row:has(.switch):not(:has(.seg, .chips, .slider, .select)) {
+  flex: 1 1 300px;
+  margin-top: 6px;
+  /* 半宽里不许再换行。flex 的换行是按**理论宽度**判的，标签 + 说明 + 开关
+     一超就把开关挤到第二行，那一行会比同伴高一截（英文标签最容易踩到）。
+     不许换行之后由说明自己截断（它本来就有 `min-width: 0` 和省略号）。 */
+  flex-wrap: nowrap;
+}
+
+/* 不许换行之后，空间不够时该让说明先缩（它有省略号），标签不能缩 ——
+   标签缩了是直接把字裁掉，而且没有省略号可看。 */
+.settings .dense > .row:has(.switch) .row-label {
+  flex: none;
+}
+
+/* flex 容器里的外边距**不再合并**。下面几对是「上一块自己带下边距、下一块带
+   上边距」，在块流里会合并成一个（8px），在 flex 里会加成两个（16px）。补回
+   去，间距就和以前一样（窄行那多出来的 6px 除外，见上）。
+   只列真实出现的组合 —— 多写一条没用的选择器，下次读的人还得验证它。
+   （`.hint` 后跟 `.hint`、`.row` 后跟 `.row` 这些只有一侧带上边距的，本来
+   就不受合并影响，不在此列。） */
+.settings .dense > .section-title + .hint,
+.settings .dense > .page-header + .hint,
+.settings .dense > .chips + .hint,
+.settings .dense > .states + .hint,
+.settings .dense > .timeline + .hint,
+.settings .dense > .hidden-summary + .hint,
+.settings .dense > .code + .hint {
+  margin-top: 0;
 }
 
 .settings .demo-tab .hint {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   filterBySource,
   fullLink,
+  groupMessages,
   lastSeqOf,
   newestFirst,
   normalizeBase,
@@ -125,5 +126,69 @@ describe("openableUrl", () => {
     expect(openableUrl("javascript:alert(1)")).toBeNull();
     expect(openableUrl(null)).toBeNull();
     expect(openableUrl("我在某篇文章的页脚读到的")).toBeNull();
+  });
+});
+
+describe("groupMessages", () => {
+  // 固定「现在」为本地时间 2026-12-12 10:00，免得测试跟着跑的时刻漂。
+  const NOW = new Date(2026, 11, 12, 10, 0, 0, 0).getTime();
+
+  const at = (daysAgo: number, hour: number) => {
+    const d = new Date(2026, 11, 12, hour, 0, 0, 0);
+    d.setDate(d.getDate() - daysAgo);
+    return d.getTime();
+  };
+
+  const msg = (seq: number, sourceId: string, received: number): CallMeMessage => ({
+    seq,
+    id: `id${seq}`,
+    source_id: sourceId,
+    received_ms: received,
+    title: `第 ${seq} 条`,
+    text: `正文 ${seq}`,
+    agent: null,
+    context: null,
+  });
+
+  // 输入必须是 newest-first（和面板里一样）
+  const list = [
+    msg(5, "a", at(0, 9)),
+    msg(4, "a", at(0, 8)),
+    msg(3, "b", at(0, 7)),
+    msg(2, "a", at(1, 15)),
+    msg(1, "c", at(3, 12)),
+  ];
+
+  it("同一天同一来源合并，最新一条当主条", () => {
+    const groups = groupMessages(list, {}, NOW);
+    expect(
+      groups.map((g) => [g.bucket, g.sourceId, g.latest.seq, g.rest.map((m) => m.seq)]),
+    ).toEqual([
+      ["today", "a", 5, [4]],
+      ["today", "b", 3, []],
+      ["yesterday", "a", 2, []],
+      ["earlier", "c", 1, []],
+    ]);
+  });
+
+  it("跨天不合并 —— 否则「今天」那段里会躺着一条昨天的", () => {
+    const groups = groupMessages(list, {}, NOW);
+    const aGroups = groups.filter((g) => g.sourceId === "a");
+    expect(aGroups.map((g) => g.bucket)).toEqual(["today", "yesterday"]);
+  });
+
+  it("组内未读按条数算，按来源游标判定", () => {
+    expect(groupMessages(list, {}, NOW)[0].unread).toBe(2);
+    // 游标读到 4：组里只剩 seq 5 未读
+    expect(groupMessages(list, { a: 4 }, NOW)[0].unread).toBe(1);
+    // 读到 5：整组都读过了
+    expect(groupMessages(list, { a: 5 }, NOW)[0].unread).toBe(0);
+  });
+
+  it("零点那一条算今天，不算昨天", () => {
+    const edge = [msg(1, "a", at(0, 0))];
+    expect(groupMessages(edge, {}, NOW)[0].bucket).toBe("today");
+    const beforeMidnight = [msg(1, "a", at(1, 23))];
+    expect(groupMessages(beforeMidnight, {}, NOW)[0].bucket).toBe("yesterday");
   });
 });

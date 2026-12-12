@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatAge } from "../lib/age";
 import {
+  groupMessages,
   lastSeqOf,
   newestFirst,
   openableUrl,
@@ -9,6 +10,8 @@ import {
   unreadCount,
   type CallMeMessage,
   type CallMeState,
+  type MailBucket,
+  type MailGroup,
 } from "../lib/callme";
 import type { Messages } from "../lib/i18n";
 
@@ -19,6 +22,10 @@ import type { Messages } from "../lib/i18n";
  * 有 1000px 宽，能放来源筛选、大标题和卡片；面板只有 420px、还常驻在屏幕角落，
  * 所以这里砍成一列「谁发来的 · 多久以前 · 说了什么」，来源名放在行里而不是
  * 一排 chips 上 —— 筛选是「整理」的动作，而这个面板回答的是「刚才有人找我吗」。
+ *
+ * **列表不是「一条留言一行」，是「一天之内、同一个来源」一组**（见 `groupMessages`）。
+ * 同一个链接连发三条时，平铺会把「来源 · 时间」重复三遍，而它们本来就该一起读。
+ * 组里只展开最新一条，其余收成「还有 N 条」。
  *
  * 不自己订阅数据：`useCallMe` 由面板壳持有（页签上的未读数也要用它），这里只收
  * 一份 state，两个地方就不会各自记一份「读到第几条」。
@@ -42,6 +49,12 @@ interface Props {
   initialOpenSeq?: number | null;
 }
 
+/** 没有标题的留言用正文首行当标题：「还有 1 条：…」总得说点什么。 */
+function firstLine(text: string): string {
+  const line = text.split("\n", 1)[0].trim();
+  return line.length > 42 ? `${line.slice(0, 42)}…` : line;
+}
+
 export function InboxMessages({
   m,
   state,
@@ -63,10 +76,31 @@ export function InboxMessages({
   const messages = useMemo(() => newestFirst(state?.messages ?? []), [state?.messages]);
   const unread = unreadCount(messages, read);
 
+  /**
+   * 分段 + 同源合并。「天」的边界跟 `now` 走，所以面板一直开着、跨过零点时，
+   * 昨天那几条会自己挪到「昨天」那一段 —— 不需要定时器，下次渲染就对了
+   * （`now` 由面板壳每分钟推一次）。
+   */
+  const groups = useMemo(() => groupMessages(messages, read, now), [messages, read, now]);
+
+  /** 连续的同一段并成一组，渲染时就只画一次分段标题。 */
+  const sections = useMemo(() => {
+    const out: { bucket: MailBucket; groups: MailGroup[] }[] = [];
+    for (const group of groups) {
+      const last = out[out.length - 1];
+      if (last && last.bucket === group.bucket) last.groups.push(group);
+      else out.push({ bucket: group.bucket, groups: [group] });
+    }
+    return out;
+  }, [groups]);
+
   // 来源被彻底删掉后旧留言仍在，但名字找不到了 —— 显示「已删除的链接」比把
   // 8 位内部 id 摊给用户好。
   const labelOf = (sourceId: string) =>
     sources.find((source) => source.id === sourceId)?.label ?? c.deletedSource;
+
+  const bucketLabel = (bucket: MailBucket) =>
+    bucket === "today" ? c.dayToday : bucket === "yesterday" ? c.dayYesterday : c.dayEarlier;
 
   const markRead = (message: CallMeMessage) => {
     if (message.seq <= readOf(read, message.source_id)) return;
@@ -78,11 +112,16 @@ export function InboxMessages({
       .catch((err) => setError(String(err)));
   };
 
-  const toggle = (message: CallMeMessage) => {
-    const next = openSeq === message.seq ? null : message.seq;
+  /**
+   * 展开一个组就是「这一串都看了」，所以游标推到这个来源的最新 seq ——
+   * 组内其余几条跟着一起变已读。游标本来就是按来源记的，组内只标一条会让
+   * 「还有 N 条」里那几条仍然亮着，看着像没生效。
+   */
+  const toggle = (group: MailGroup) => {
+    const next = openSeq === group.latest.seq ? null : group.latest.seq;
     setOpenSeq(next);
     // 展开即「读到了」：点开一条还要再点一次「标为已读」是多余的一步。
-    if (next !== null) markRead(message);
+    if (next !== null) markRead(group.latest);
   };
 
   const markAllRead = () => {
@@ -155,58 +194,128 @@ export function InboxMessages({
         </div>
       )}
 
-      {messages.map((message) => {
-        const isUnread = message.seq > readOf(read, message.source_id);
-        const isOpen = openSeq === message.seq;
-        const from = openableUrl(message.context);
+      {sections.map((section) => {
+        const sectionUnread = section.groups.reduce((n, group) => n + group.unread, 0);
         return (
-          <div
-            key={message.id}
-            className="inbox-row inbox-msg-row"
-            data-unread={isUnread || undefined}
-            data-open={isOpen || undefined}
-            onClick={() => toggle(message)}
-          >
-            <span className="inbox-dot" aria-hidden />
-            <div className="inbox-body">
-              <div className="inbox-line">
-                <span className="inbox-name">{labelOf(message.source_id)}</span>
-                <span className="inbox-age">{formatAge(message.received_ms, now)}</span>
-              </div>
-              {message.title && <div className="inbox-msg-title">{message.title}</div>}
-              <div className="inbox-msg-text">{message.text}</div>
-              {/* 元信息放在正文之后：留言的名字和内容才是要读的，agent 名字是
-                  补充 —— 和收件箱行相反，那边「哪个项目」才是第一眼要找的。 */}
-              <div className="inbox-meta">
-                {message.agent && <span className="inbox-agent">{message.agent}</span>}
-              </div>
-              {isOpen && (
-                <div className="inbox-actions" onClick={(event) => event.stopPropagation()}>
-                  {from && (
-                    <button
-                      type="button"
-                      className="inbox-btn"
-                      onClick={() => {
-                        // 演示里不打开浏览器：那是「操作这台机器」，不是看演示。
-                        if (preview) return;
-                        invoke("open_url", { url: from }).catch((err) =>
-                          setError(String(err)),
-                        );
-                      }}
-                    >
-                      {c.openSource}
-                    </button>
-                  )}
-                  {message.context && !from && (
-                    <span className="inbox-msg-context">{message.context}</span>
-                  )}
-                  <button type="button" className="inbox-btn" onClick={() => copy(message)}>
-                    {copied === message.seq ? c.copiedText : c.copyText}
-                  </button>
-                </div>
+          <section className="inbox-msg-section" key={section.bucket}>
+            {/* 分段标题是 11px 灰 + 一条横线，和收件箱页「需要你」那条泳道同一套
+                语言：它只是把时间切开，不是第二级页面标题。 */}
+            <div className="inbox-msg-section-head">
+              <span className="inbox-msg-section-name">
+                {bucketLabel(section.bucket)}
+              </span>
+              <span className="inbox-msg-section-rule" aria-hidden />
+              {sectionUnread > 0 && (
+                <span className="inbox-msg-section-count">{c.unread(sectionUnread)}</span>
               )}
             </div>
-          </div>
+
+            {section.groups.map((group) => {
+              const latest = group.latest;
+              const isOpen = openSeq === latest.seq;
+              const from = openableUrl(latest.context);
+              return (
+                <div
+                  key={`${group.bucket}:${group.sourceId}`}
+                  className="inbox-row inbox-msg-row"
+                  data-unread={group.unread > 0 || undefined}
+                  data-open={isOpen || undefined}
+                  onClick={() => toggle(group)}
+                >
+                  {/* 未读从「一颗圆点」改成整条左侧的 2px 竖线（见 `inbox.css`）。
+                      线是纯视觉的，读屏器拿不到，所以这里补一句「未读」—— 它必须
+                      比线的位置更靠前，否则读屏时先读完正文才知道这条没读过。 */}
+                  {group.unread > 0 && <span className="inbox-sr">{c.unreadOne}</span>}
+                  <div className="inbox-body">
+                    <div className="inbox-line">
+                      <span className="inbox-name">{labelOf(group.sourceId)}</span>
+                      {/* 组内几条未读：合并之后「有一条没读」和「三条都没读」是
+                          两件事，而这个数字只在合并时才存在。 */}
+                      {group.unread > 0 && group.rest.length > 0 && (
+                        <span className="inbox-msg-count">{c.unread(group.unread)}</span>
+                      )}
+                      <span className="inbox-age">
+                        {formatAge(latest.received_ms, now)}
+                      </span>
+                    </div>
+                    {latest.title && (
+                      <div className="inbox-msg-title">{latest.title}</div>
+                    )}
+                    <div className="inbox-msg-text">{latest.text}</div>
+
+                    {/* 组内其余几条：收起时只报一句「还有 N 条：最新那条的标题」，
+                        展开时逐条给出标题和正文开头 —— 展开一个组是想把这一串都
+                        看完，不该只放出最新一条。 */}
+                    {group.rest.length > 0 &&
+                      (isOpen ? (
+                        <div className="inbox-msg-rest">
+                          {group.rest.map((older) => (
+                            <div className="inbox-msg-rest-item" key={older.id}>
+                              <div className="inbox-msg-rest-head">
+                                <span className="inbox-msg-rest-title">
+                                  {older.title || firstLine(older.text)}
+                                </span>
+                                <span className="inbox-age">
+                                  {formatAge(older.received_ms, now)}
+                                </span>
+                              </div>
+                              <div className="inbox-msg-rest-text">{older.text}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="inbox-msg-more">
+                          {c.moreInGroup(group.rest.length)}
+                          <span className="inbox-msg-more-title">
+                            {group.rest[0].title || firstLine(group.rest[0].text)}
+                          </span>
+                        </div>
+                      ))}
+
+                    {/* 元信息放在正文之后：留言的名字和内容才是要读的，agent 名字是
+                        补充 —— 和收件箱行相反，那边「哪个项目」才是第一眼要找的。 */}
+                    <div className="inbox-meta">
+                      {latest.agent && (
+                        <span className="inbox-agent">{latest.agent}</span>
+                      )}
+                    </div>
+                    {isOpen && (
+                      <div
+                        className="inbox-actions"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {from && (
+                          <button
+                            type="button"
+                            className="inbox-btn"
+                            onClick={() => {
+                              // 演示里不打开浏览器：那是「操作这台机器」，不是看演示。
+                              if (preview) return;
+                              invoke("open_url", { url: from }).catch((err) =>
+                                setError(String(err)),
+                              );
+                            }}
+                          >
+                            {c.openSource}
+                          </button>
+                        )}
+                        {latest.context && !from && (
+                          <span className="inbox-msg-context">{latest.context}</span>
+                        )}
+                        <button
+                          type="button"
+                          className="inbox-btn"
+                          onClick={() => copy(latest)}
+                        >
+                          {copied === latest.seq ? c.copiedText : c.copyText}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
         );
       })}
 

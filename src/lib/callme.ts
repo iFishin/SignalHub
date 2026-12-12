@@ -159,3 +159,76 @@ export function openableUrl(context: string | null | undefined): string | null {
 export function newestFirst(messages: CallMeMessage[]): CallMeMessage[] {
   return [...messages].sort((a, b) => b.seq - a.seq);
 }
+
+/** 留言按「天」分的三段。 */
+export type MailBucket = "today" | "yesterday" | "earlier";
+
+/**
+ * 面板里的一个折叠单位：**同一天 + 同一个来源**的若干条留言。
+ *
+ * 为什么合并：同一个链接被连着留言三条时，平铺会把「来源 · 时间」重复三遍，
+ * 而这三条本来就该一起读。合并之后组头说一次「谁、几条、多久以前」，下面只
+ * 展开最新那条，其余收成「还有 N 条」。
+ */
+export interface MailGroup {
+  bucket: MailBucket;
+  sourceId: string;
+  /** 组内最新一条，默认展开正文。 */
+  latest: CallMeMessage;
+  /** 组内更早的，收起时只显示标题。 */
+  rest: CallMeMessage[];
+  /** 组内未读条数（不是「是否未读」——组里可能只读了其中一条）。 */
+  unread: number;
+}
+
+/**
+ * 分段 + 同源合并。
+ *
+ * 输入必须是 `newestFirst` 之后的：合并靠「第一次遇到的那条就是最新」，
+ * 排序变了会静默把最旧的一条当成主条展开。
+ *
+ * 跨天不合并：最上面一段是「今天」时，昨天的同一条链接仍单独成组 —— 否则
+ * 「今天」这个分段标题就不再成立（有一条会跑到它下面却属于昨天）。
+ */
+export function groupMessages(
+  messages: CallMeMessage[],
+  read: Record<string, number>,
+  now: number,
+): MailGroup[] {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const today = startOfToday.getTime();
+  // 用日期加减而不是减去 86_400_000：夏令时那天少一小时，减法会让「昨天」
+  // 从 23:00 就开始。
+  const startOfYesterday = new Date(today);
+  startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+  const yesterday = startOfYesterday.getTime();
+
+  const bucketOf = (ms: number): MailBucket =>
+    ms >= today ? "today" : ms >= yesterday ? "yesterday" : "earlier";
+
+  const groups = new Map<string, MailGroup>();
+  const order: string[] = [];
+
+  for (const message of messages) {
+    const bucket = bucketOf(message.received_ms);
+    const key = `${bucket}:${message.source_id}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        bucket,
+        sourceId: message.source_id,
+        latest: message,
+        rest: [],
+        unread: 0,
+      };
+      groups.set(key, group);
+      order.push(key);
+    } else {
+      group.rest.push(message);
+    }
+    if (message.seq > readOf(read, message.source_id)) group.unread += 1;
+  }
+
+  return order.map((key) => groups.get(key)!);
+}

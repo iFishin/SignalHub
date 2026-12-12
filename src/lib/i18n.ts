@@ -346,6 +346,16 @@ export interface Messages {
   /** 一个页签都没匹配上 */
   railSearchEmpty: string;
 
+  // 右栏「在本页筛选」。和左栏搜索是两件事：那边找页，这边筛行。
+  /** 放大镜按钮的提示 */
+  rowFilterHint: string;
+  rowFilterPlaceholder: string;
+  /** 「12 项」 */
+  rowFilterCount: (n: number) => string;
+  /** 一个字都没匹配上 */
+  rowFilterNone: string;
+  rowFilterClose: string;
+
   // 首次启动引导（占位牌上那一枚）
   lampFirstRun: string;
   lampFirstRunDemo: string;
@@ -1443,6 +1453,14 @@ export interface Messages {
     checkServer: string;
     goCreateLink: string;
     unread: (n: number) => string;
+    /** 单条未读的读屏提示。灯上/圆点这些视觉标记对读屏器不可见，得有话说。 */
+    unreadOne: string;
+    /** 留言按天分段的三段标题。 */
+    dayToday: string;
+    dayYesterday: string;
+    dayEarlier: string;
+    /** 同源合并后收起的那几条：「还有 1 条：…」。 */
+    moreInGroup: (n: number) => string;
     markAllRead: string;
     openSource: string;
     copyText: string;
@@ -1637,6 +1655,11 @@ export const MESSAGES: Record<Lang, Messages> = {
 
     railSearch: "找设置…",
     railSearchEmpty: "没有匹配的页签",
+    rowFilterHint: "在本页筛选设置项（⌘F）",
+    rowFilterPlaceholder: "在本页筛选…",
+    rowFilterCount: (n) => `${n} 项`,
+    rowFilterNone: "没有匹配的项",
+    rowFilterClose: "关闭筛选",
     lampFirstRun: "第一次用？",
     lampFirstRunDemo: "看演示",
     lampFirstRunDemoHint: "不接智能体，先看它怎么亮（按场景循环，每段 10–30 秒）",
@@ -1972,54 +1995,54 @@ export const MESSAGES: Record<Lang, Messages> = {
     presets: "预设",
     form: "形态",
     formHint:
-      "预览跟着这一行走：选「一颗灯」，上方那块立刻换成折叠后的样子。下面的「折叠排列 / 折叠内容」也只在折叠时看得到效果。",
+      "预览跟着这一行走；折叠那两项只在折叠时看得到效果。",
     expanded: "展开牌面",
     singleLight: "一颗灯",
     foldAxis: "折叠排列",
     foldVertical: "竖排",
     foldHorizontal: "横排",
     foldAxisHint:
-      "折叠后几颗灯往哪个方向排。默认竖排，只占桌面一条窄边；想回到旧版那样横着排就选横排。只在折叠时生效。",
+      "默认竖排只占一条窄边；只在折叠时生效。",
     foldLabel: "折叠内容",
     foldNone: "只有灯",
     foldName: "组名",
     foldIndex: "序号",
     foldState: "状态",
     foldLabelHint:
-      "不想完全缩成一颗灯时，给每颗灯配一个词。带文字时几格拼成一条窄板，板宽跟着实际文字收，最长到档位上限（组名约 5 个字、状态约 4 个字，再长就显示省略号，鼠标悬停能看全）；横排也照样带字。只在折叠时生效。",
+      "给每颗灯配一个词；只在折叠时生效。",
     foldPreviewTitle: "折叠后",
     lampLayout: "灯的数量",
     layoutSingle: "一盏灯",
     layoutPerGroup: "每组分灯",
     layoutHint:
-      "上面那一项定的是有哪些组，这一项定的是它们摆成几盏灯。「每组分灯」让每个组各有一盏能单独拖动的灯，主灯只剩全局状态；每盏灯第一次出现在屏幕右缘，拖到想要的地方后各自记住。超过 8 个组会自动变回一盏灯。",
+      "组怎么摆成几盏灯。超过 8 个组会自动变回一盏。",
     resetLamps: "灯的位置",
     resetLampsAction: "全部归位",
     resetLampsDone: "已归位",
     resetLampsEmpty: "已清空位置",
     resetLampsHint:
-      "把散落在桌面各处的组灯收回屏幕右缘的默认一列，同时清掉拖过的位置记忆；下次新开的灯也会接着这列往下排。不会改变自由拖动的用法，随时可以再拖走。当前没有开着的组灯时只清记忆。灯上右键菜单（空白处或灯珠上）也有同一项。",
+      "收回屏幕右缘的默认一列，并清掉拖过的位置记忆。",
     size: "大小",
     maxSigns: "灯牌上限",
     maxSignsHint:
-      "灯上同时显示几组，超出的收成末尾一块「+N」汇总牌，点开收件箱仍能看到全部。默认 6 块——同时开五六个会话也不会挤满；调到 8 一眼看全，调到 4 更省地方。牌是往下叠的，调高会让灯变长。",
+      "超出的组收成「+N」牌。调高会让灯变长。",
     shape: "形状",
     palette: "配色方案",
     signOpacity: "背景透明度",
     signOpacityHint:
-      "最低 65%：牌里的字全靠这层深色托着，再淡就落在桌面上，浅色窗口里会看不清。想让灯更隐形，用「安静模式」而不把它调没。",
+      "最低 65%，再淡字就落在桌面上，浅色窗口里看不清。",
     signWidth: "牌宽",
     signHeight: "牌高",
     blinkSpeed: "闪烁节奏",
     onSign: "牌上显示",
     lampMailShow: "留言未读",
     lampMailShowHint:
-      "Call Me 收到未读留言时，在灯上多出一格：点它直接打开收件箱的「留言」页。它没有状态色、不参与聚合 —— 只回答「有人给你留了话」。关掉之后灯和以前一样，留言仍能在收件箱里看。",
+      "未读留言在灯尾多一格，点它直接打开留言页。",
     quietMode: "安静模式",
     snapToEdge: "贴边吸附",
-    snapToEdgeHint: "拖到屏幕左 / 右边缘附近松手时自动贴齐（上下不吸 —— 任务栏和 Dock 在那边）。",
+    snapToEdgeHint: "拖到左右边缘松手时自动贴齐；上下不吸。",
     lookHint:
-      "形状只影响灯珠：改成圆角方或环会让 permission / error 的方角区分失效，此时建议配合色盲友好配色。",
+      "只影响灯珠；改成圆角方或环，方角区分会失效。",
     resetToDefault: "恢复默认",
     previewTitle: "预览",
     previewExpanded: "展开后",
@@ -2044,7 +2067,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       "这几项只改牌面的画法，不改牌子和窗口的大小 —— 怎么调都不会裁掉内容。",
     signRadius: "圆角",
     signRadiusHint:
-      "轮廓选了胶囊 / 对角圆 / 拱形时，这一档仍然决定它们有多圆（以前会被轮廓覆盖掉）。折叠窄板的大圆角封顶在「标准」—— 再大的弧会吃掉灯珠；直角 / 小 / 标准照常生效。",
+      "轮廓决定哪几个角大，这一档决定它们有多圆。",
     radiusSquare: "直角",
     radiusSoft: "小",
     radiusStandard: "标准",
@@ -2063,19 +2086,19 @@ export const MESSAGES: Record<Lang, Messages> = {
     tintFrost: "霜白",
     tintMist: "雾灰",
     signTintHint:
-      "后四档是浅色底，会把字色、分隔线和牌内的小块一起翻成深色 —— 它们不靠「加白」画细节。浅色在深色壁纸上会透成浅灰：想要更白，把「不透明度」调高。",
+      "后四档是浅底，字色和分隔线会一起翻成深色。",
     signTextSize: "字号",
     textCompact: "紧凑",
     textStandard: "标准",
     textLarge: "大",
     signFont: "字体",
     signFontHint:
-      "「等宽」把整块牌换成终端字形 —— 组名、状态、消息一起换，读起来像一段日志。",
+      "等宽会把整块牌换成终端字形。",
     fontSystem: "系统",
     fontMono: "等宽",
     signGap: "牌间距",
     signGapHint:
-      "多组时共享一块板，这一项管每行之间留多宽 —— 留白也是牌面，不再露出桌面。它会让窗口跟着变高，所以只有三档。",
+      "行间留白。会让窗口跟着变高，所以只有三档。",
     gapTight: "紧凑",
     gapStandard: "标准",
     gapLoose: "宽松",
@@ -2096,7 +2119,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       "上下两枚行沿短刻线 + 行尾四格微记号，共六个独立灯位，共用一套粗细、明暗和颜色。行尾四格从上到下就是第 1～4 格（旧版的左上 / 右上 / 右下 / 左下），点击穿透挂在其中一格；每个灯位在「行为」页各有自己的九档触发条件。它们只画在展开牌上 —— 收成一颗灯时没有边、也没有角，折叠态下这一页调什么都看不到变化。预览始终按常亮画：它是一张静态样机，不跟着触发条件走。",
     lightScale: "粗细",
     lightScaleHint:
-      "刻线的高度和四格记号的大小一起变。分开调很容易调出「一条粗线配四颗小芝麻」 —— 它们本来就是同一组微记号。",
+      "刻线高度和四格记号的大小一起变。",
     scaleThin: "细",
     scaleNormal: "标准",
     scaleThick: "粗",
@@ -2106,7 +2129,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     alphaStrong: "亮",
     frameColor: "颜色",
     frameColorHint:
-      "「状态色」跟着每行自己的状态走；「中性」让刻线只负责形状，不抢灯珠那点颜色。",
+      "状态色跟行走；中性只画形状，不抢灯珠的颜色。",
     frameColorState: "状态色",
     frameColorNeutral: "中性",
     lightBehavior: "边框光什么时候亮",
@@ -2135,7 +2158,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     labelCustom: "自定义模板",
     labelTemplate: "模板",
     labelTemplateHint:
-      "可用 {session}（项目名）、{agent}（智能体名）、{group}（原始组名）。空掉的占位符会被清掉，不会留一个孤零零的分隔符。转发摘要和 Web 面板仍用全名 —— 它们不受牌宽限制。",
+      "可用 {session}、{agent}、{group}。",
     labelTemplatePlaceholder: "{session} · {agent}",
     skinTitle: "皮肤",
     skinHint:
@@ -2156,14 +2179,14 @@ export const MESSAGES: Record<Lang, Messages> = {
     shapeCapsule: "胶囊",
     outlineTitle: "牌的轮廓",
     outlineHint:
-      "轮廓决定哪几个角大、哪几个角方（胶囊四角同大、对角圆左大右小、拱形上大下小），圆角决定它们有多圆。四档都只用圆角画，不会裁掉行沿刻线与行尾记号；外框归整块板，行自己没有框。",
+      "决定哪几个角大、哪几个角方；圆角决定它们有多圆。",
     outlineRect: "矩形",
     outlineCapsule: "胶囊",
     outlineLeaf: "对角圆",
     outlineArch: "拱形",
     effect: "效果",
     effectHint:
-      "以前只有一个「灵动效果」开关，现在八选一：柔光呼吸就是原来开着的样子。后三档换的是灯珠自己的闪法（双闪 / 心跳 / 硬闪），闪烁节奏和逐个状态的间隔照旧生效。系统开了「减少动态效果」时，八档一律自动降级成静止。",
+      "八选一。系统开了「减少动态效果」时一律静止。",
     effectOff: "关闭",
     effectBreathe: "柔光呼吸",
     effectPulse: "脉冲",
@@ -2187,7 +2210,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     emphasisAuto: "区分",
     emphasisFlat: "一致",
     emphasisHint:
-      "选「区分」时，需要你动手的那几行灯珠更大、组名更重，其余浮一层薄雾并退到灰字，好让人一眼知道先看谁。觉得这个差异莫名其妙就选「一致」，所有行同等分量。",
+      "需要你动手的行更重，其余退成灰字。",
     fieldDot: "圆点",
     fieldName: "组名",
     fieldState: "状态",
@@ -2252,13 +2275,13 @@ export const MESSAGES: Record<Lang, Messages> = {
       "三条写死的规则，各自一个开关 —— 不做表达式引擎。它们只决定「什么时候打扰你」，不改变灯的聚合、排序和转发。",
     ruleStuckPush: "授权卡住 60 秒 → 再推一次手机",
     ruleStuckPushHint:
-      "某组停在「需要授权」超过 60 秒还没人处理时，用「转发」里配好的手机推送钩子（Bark / PushDeer / ntfy……）再发一次 —— 没配钩子就没有东西可发。一动就批准的权限请求不值得吵你。",
+      "停在「需要授权」超 60 秒还没人处理时，再推一次手机。",
     ruleBusySilence: "有会话在跑 → 暂停通知",
     ruleBusySilenceHint:
-      "任一智能体处于「思考 / 执行」时，不弹系统通知和重复提醒（授权提醒也一样）。灯照常显示、上报照常进来；忙完那一轮不会补发。",
+      "有会话在跑时不让通知打扰，忙完也不补发。",
     ruleMeeting: "会议中 → 灯变蓝 + 静音",
     ruleMeetingHint:
-      "配合「会议中」采集器：开会期间会议那块牌画成蓝色，系统通知与提醒暂停；散会后不补发。蓝色只表达「在开会」，不改变排序和托盘。",
+      "开会期间那块牌画成蓝色，通知与提醒暂停。",
     delayNow: "立刻",
     alertForwardHint: "想让状态变化转发到服务器，或跑一条命令？在「转发」页。",
 
@@ -2548,7 +2571,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       "只是预填一条，加进来照样能改。三个模板都停在「只报需要你处理的事」上：手机推送选授权 / 关注 / 出错，团队群只要授权和出错，脚本盯着出错。",
     respectQuiet: "勿扰时跳过",
     respectQuietHint:
-      "打开后，这条钩子在勿扰时段内、以及命中的组全被静音时不发。默认关 —— 转发到手机或另一台设备常常就是要穿透勿扰，那时打开反而会把该收的漏掉。发到团队群的那条通常适合打开。",
+      "勿扰时段和全被静音的组不发。默认关：穿勿扰时别开。",
 
     alwaysOnTop: "保持在最前",
     trayFollowsState: "托盘跟随状态",
@@ -2712,7 +2735,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       "例如 http://127.0.0.1:7890。留空 = 跟随系统代理（Windows / macOS 会自动认，也认 HTTP_PROXY 环境变量）。只有系统代理不对时才填。",
     updateNoProxy: "忽略系统代理，直连更新源",
     updateNoProxyHint:
-      "更新源本来就在内网时勾上：有些公司代理会把内网地址当外网请求、回一个 502。勾上后上面填的代理也不再用。",
+      "更新源在内网时勾上，否则代理可能回 502。",
     updateSourceHint:
       "改完不用重启，下一次「检查更新」就按新地址走。三项都留空 / 不勾，和加这些设置之前完全一样。",
     updateFailed: (reason) => `检查失败：${reason}`,
@@ -2903,6 +2926,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       checkServer: "去检查服务器",
       goCreateLink: "去新建链接",
       unread: (n) => `${n} 条未读`,
+      unreadOne: "未读",
+      dayToday: "今天",
+      dayYesterday: "昨天",
+      dayEarlier: "更早",
+      moreInGroup: (n) => `还有 ${n} 条：`,
       markAllRead: "全部标为已读",
       openSource: "打开出处",
       copyText: "复制全文",
@@ -3069,6 +3097,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
 
     railSearch: "Find a setting…",
     railSearchEmpty: "No matching page",
+    rowFilterHint: "Filter this page (⌘F)",
+    rowFilterPlaceholder: "Filter this page…",
+    rowFilterCount: (n) => `${n} ${n === 1 ? "item" : "items"}`,
+    rowFilterNone: "Nothing here matches",
+    rowFilterClose: "Close filter",
     lampFirstRun: "New here?",
     lampFirstRunDemo: "See a demo",
     lampFirstRunDemoHint:
@@ -3400,56 +3433,46 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
 
     presets: "Presets",
     form: "Form",
-    formHint:
-      "The preview follows this row: pick \"Single light\" and the panel above switches to the folded look. \"Fold direction\" and \"Folded content\" only show an effect when collapsed.",
+    formHint: 'The preview follows this row; the two fold options only show an effect when collapsed.',
     expanded: "Expanded",
     singleLight: "Single light",
     foldAxis: "Fold direction",
     foldVertical: "Vertical",
     foldHorizontal: "Horizontal",
-    foldAxisHint:
-      "How the lights line up when folded. Vertical is the default — it takes only a narrow strip of the desktop; pick Horizontal for the old row. Folded state only.",
+    foldAxisHint: 'Vertical by default, one narrow strip. Folded state only.',
     foldLabel: "Folded content",
     foldNone: "Light only",
     foldName: "Group name",
     foldIndex: "Number",
     foldState: "State",
-    foldLabelHint:
-      "If a bare dot is too little, give each light one word. Labelled lights share one narrow board that shrinks to fit the text, up to a per-option cap — about five characters for a group name, four for a state. Longer text is ellipsized; hover to read it all. Horizontal keeps the words too. Folded state only.",
+    foldLabelHint: 'One word per light. Folded state only.',
     foldPreviewTitle: "When collapsed",
     lampLayout: "Lamps",
     layoutSingle: "One lamp",
     layoutPerGroup: "One per group",
-    layoutHint:
-      "The row above decides which groups exist; this one decides how many lamps they sit on. \"One per group\" gives each group its own draggable lamp and leaves the main lamp showing global state; new lamps appear along the right edge and each remembers where you drag it. More than 8 groups falls back to a single lamp.",
+    layoutHint: 'How many lamps the groups sit on. Over 8 groups falls back to one.',
     resetLamps: "Lamp positions",
     resetLampsAction: "Reset positions",
     resetLampsDone: "Reset",
     resetLampsEmpty: "Cleared",
-    resetLampsHint:
-      "Bring scattered group lamps back to the default column along the right edge and forget every dragged position; new lamps will join the bottom of that column. Free dragging still works — move them again whenever you like. When no group lamp is open, this only clears the remembered positions. The same action is in the lamp's right-click menu, both on empty space and on a dot.",
+    resetLampsHint: 'Bring group lamps back to the right edge and forget dragged positions.',
     size: "Size",
     maxSigns: "Visible signs",
-    maxSignsHint:
-      "How many groups show on the lamp at once; the rest collapse into a single \"+N\" summary sign, and the inbox still lists every one. The default is 6 — five or six sessions no longer crowd the lamp. Go to 8 to see them all, or 4 to take less space. Signs stack downward, so a higher limit makes the lamp taller.",
+    maxSignsHint: 'The rest collapse into a "+N" sign. A higher limit makes the lamp taller.',
     shape: "Shape",
     palette: "Palette",
     signOpacity: "Sign opacity",
-    signOpacityHint:
-      "65% is the floor: the text sits on that dark plate, so any thinner and it lands on your desktop where pale windows swallow it. For a less obtrusive lamp, use Quiet mode instead.",
+    signOpacityHint: '65% is the floor — any thinner and the text lands on your desktop.',
     signWidth: "Sign width",
     signHeight: "Sign height",
     blinkSpeed: "Blink speed",
     onSign: "On the sign",
     lampMailShow: "Unread messages",
-    lampMailShowHint:
-      "When Call Me has unread messages, the lamp grows one extra cell — click it to open the Messages tab in the inbox. It carries no state colour and never joins the aggregate: it only answers \"someone left you a message\". Turn it off and the lamp looks exactly as before; the messages are still in the inbox.",
+    lampMailShowHint: 'Unread notes add one cell at the end of the lamp; click it to open them.',
     quietMode: "Quiet mode",
     snapToEdge: "Snap to edges",
-    snapToEdgeHint:
-      "Snap flush to the left or right screen edge when released nearby (top and bottom are left alone — the taskbar and Dock live there).",
-    lookHint:
-      "Shape affects only the light: rounded or ring drops the square-corner cue for permission / error, so pair it with the colourblind palette.",
+    snapToEdgeHint: 'Snap to the left or right screen edge. Top and bottom never snap.',
+    lookHint: 'Affects the light only; rounded or ring drops the square-corner cue.',
     resetToDefault: "Reset to default",
     previewTitle: "Preview",
     previewExpanded: "When expanded",
@@ -3473,8 +3496,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     textureHint:
       "These change how the sign is drawn, not how big it is — the window is sized from the dot size and the multipliers, so nothing here can clip.",
     signRadius: "Corners",
-    signRadiusHint:
-      "With the Capsule, Diagonal or Arch outline this still sets how round they are (the outline used to override it). The folded board caps its big corners at Standard — a larger arc would eat the dot; Square, Soft and Standard apply as usual.",
+    signRadiusHint: 'The outline decides which corners are large; this sets how round.',
     radiusSquare: "Square",
     radiusSoft: "Soft",
     radiusStandard: "Standard",
@@ -3492,20 +3514,17 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     tintIvory: "Ivory",
     tintFrost: "Frost",
     tintMist: "Mist",
-    signTintHint:
-      "The last four are light surfaces: they flip the text, dividers and inner chips dark too, so they do not draw their details by adding white. Over a dark wallpaper a light surface shows through as pale grey; raise Opacity for a brighter white.",
+    signTintHint: 'The last four are light surfaces: text and dividers flip dark too.',
     signTextSize: "Text size",
     textCompact: "Compact",
     textStandard: "Standard",
     textLarge: "Large",
     signFont: "Typeface",
-    signFontHint:
-      'Pick "Mono" for a terminal face across the whole sign — group, state and message alike.',
+    signFontHint: 'Mono gives the whole sign a terminal face.',
     fontSystem: "System",
     fontMono: "Mono",
     signGap: "Spacing",
-    signGapHint:
-      "With several groups the rows share one board; this sets how much breathing room each row gets — the gap is still board, not desktop. It changes the window height, so there are just three steps.",
+    signGapHint: 'Row spacing — it makes the window taller, so there are only three steps.',
     gapTight: "Tight",
     gapStandard: "Standard",
     gapLoose: "Loose",
@@ -3525,8 +3544,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     frameLightHint:
       "Two short ticks on the row edges plus four micro-marks at the row end: six independent slots sharing one weight, one brightness and one colour. The four end slots run top to bottom as Slot 1–4 (formerly top left / top right / bottom right / bottom left); click-through can hang on any one of them. Each slot has its own nine-condition trigger under Behavior. They are drawn on expanded signs only — a folded lamp has no edges or corners, so this page shows no visible change while collapsed. The preview is always drawn lit: it is a static mock-up and deliberately ignores the triggers.",
     lightScale: "Weight",
-    lightScaleHint:
-      "Tick height and the four end marks move together. Set separately they drift into a thick line with four tiny dots — they are one set of marks.",
+    lightScaleHint: 'Tick height and the four end marks move together.',
     scaleThin: "Thin",
     scaleNormal: "Normal",
     scaleThick: "Thick",
@@ -3535,8 +3553,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     alphaNormal: "Normal",
     alphaStrong: "Strong",
     frameColor: "Colour",
-    frameColorHint:
-      '"State" follows each row\'s own state; "Neutral" lets the tick carry only the shape and leaves the colour to the dot.',
+    frameColorHint: '"State" follows each row; "Neutral" leaves the colour to the dot.',
     frameColorState: "State",
     frameColorNeutral: "Neutral",
     lightBehavior: "When the frame light comes on",
@@ -3564,8 +3581,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     labelWithAgent: "Session · agent",
     labelCustom: "Custom template",
     labelTemplate: "Template",
-    labelTemplateHint:
-      "Tokens: {session} (project), {agent} (agent), {group} (raw group name). Empty tokens are cleaned up, so no orphan separator is left behind. Forwarded summaries and the web panel still use the full name — they aren't width-constrained.",
+    labelTemplateHint: 'Tokens: {session}, {agent}, {group}.',
     labelTemplatePlaceholder: "{session} · {agent}",
     skinTitle: "Skin",
     skinHint:
@@ -3588,15 +3604,13 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     shapeDiamond: "Diamond",
     shapeCapsule: "Capsule",
     outlineTitle: "Card outline",
-    outlineHint:
-      "The outline decides which corners are large and which stay square (capsule: all four, diagonal: left large, arch: top large); the corner setting decides how round they are. All four use border-radius only, so edge ticks and end marks are never clipped; the outline belongs to the whole board, not to a row.",
+    outlineHint: 'Which corners are large and which stay square; the radius sets how round.',
     outlineRect: "Rectangle",
     outlineCapsule: "Capsule",
     outlineLeaf: "Diagonal round",
     outlineArch: "Arch",
     effect: "Effect",
-    effectHint:
-      "There used to be a single 'Lively motion' switch; now pick one of eight. 'Breathing halo' is exactly what that switch used to enable. The last three change how the dot itself blinks (double, heartbeat, hard) and still follow the rhythm and per-state interval settings. All eight fall back to static when the system asks for reduced motion.",
+    effectHint: 'Pick one of eight. All fall back to static under reduced motion.',
     effectOff: "Off",
     effectBreathe: "Breathing halo",
     effectPulse: "Pulse",
@@ -3619,8 +3633,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     signEmphasis: "Emphasis",
     emphasisAuto: "Tiered",
     emphasisFlat: "Uniform",
-    emphasisHint:
-      'With "Tiered", rows that need you get a larger dot and a heavier name while the rest get a faint mist and muted text, so it is obvious what to look at first. If that difference feels arbitrary, pick "Uniform" — every row carries the same weight.',
+    emphasisHint: 'Rows that need you get a heavier name; the rest fade to muted.',
     fieldDot: "Dot",
     fieldName: "Group",
     fieldState: "State",
@@ -3684,14 +3697,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     rulesHint:
       "Three hard-coded rules, each with its own switch — no expression engine. They only decide when to interrupt you; aggregation, ordering and forwarding are untouched.",
     ruleStuckPush: "Approval stuck 60s → push again",
-    ruleStuckPushHint:
-      "When a group has been waiting for approval for over 60 seconds, send one more message through the phone-push hooks configured in Forwarding (Bark / PushDeer / ntfy…). No hook, nothing to send. Approvals that pass in a second are not worth the noise.",
+    ruleStuckPushHint: 'Waiting for approval over 60s: send one more phone push.',
     ruleBusySilence: "An agent is working → hold notifications",
-    ruleBusySilenceHint:
-      "While any agent is thinking or working, system notifications and reminders (including approval ones) are held. The lamp and reporting keep working; nothing is replayed when the work finishes.",
+    ruleBusySilenceHint: 'While an agent is working, notifications are held; nothing is replayed.',
     ruleMeeting: "In a meeting → blue lamp + silence",
-    ruleMeetingHint:
-      "Works with the \"In a meeting\" collector: while a call is on, that sign turns blue and notifications are held; nothing is replayed after it ends. Blue only means \"in a meeting\" — ordering and the tray are unchanged.",
+    ruleMeetingHint: 'During a call that sign turns blue and notifications are held.',
     delayNow: "Now",
     alertForwardHint:
       "Want state changes forwarded to your server, or a command run? See the Forwarding tab.",
@@ -3984,8 +3994,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     hookScenesHint:
       "Each one just pre-fills a hook; edit it afterwards as you like. All three stop at things that need you: phone gets permission / attention / error, the team channel only permission and error, the script watches for errors.",
     respectQuiet: "Skip during quiet hours",
-    respectQuietHint:
-      "When on, this hook stays silent inside quiet hours and when every group it covers is muted. Off by default — forwarding to your phone or another machine is often meant to cut through quiet hours, and turning it on there is how you miss the one that mattered. The team-channel hook is usually the one to turn it on for.",
+    respectQuietHint: 'Silent in quiet hours and for muted groups. Off by default.',
 
     alwaysOnTop: "Always on top",
     trayFollowsState: "Tray follows state",
@@ -4149,8 +4158,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     updateProxyHint:
       "e.g. http://127.0.0.1:7890. Leave blank to follow system proxy (picked up automatically on Windows/macOS, and from HTTP_PROXY). Only fill this if the system proxy is wrong.",
     updateNoProxy: "Ignore system proxy, connect directly",
-    updateNoProxyHint:
-      "Turn this on when the update source is already on your LAN: some corporate proxies treat private addresses as outbound and return 502. The proxy above is ignored too when this is on.",
+    updateNoProxyHint: 'Turn on when the update source is on your LAN — proxies may return 502.',
     updateSourceHint:
       "No restart needed — the next “Check for updates” uses the new values. All three left blank is exactly the old behavior.",
     updateFailed: (reason) => `Check failed: ${reason}`,
@@ -4350,6 +4358,11 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       checkServer: "Check the server",
       goCreateLink: "Create a link",
       unread: (n) => `${n} unread`,
+      unreadOne: "Unread",
+      dayToday: "Today",
+      dayYesterday: "Yesterday",
+      dayEarlier: "Earlier",
+      moreInGroup: (n) => (n === 1 ? "1 more: " : `${n} more: `),
       markAllRead: "Mark all read",
       openSource: "Open source",
       copyText: "Copy text",

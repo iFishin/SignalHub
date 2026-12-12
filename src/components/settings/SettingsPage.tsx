@@ -97,10 +97,25 @@ export function LocalTabs<T extends string>({
   );
 }
 
+/**
+ * 子页内容容器。
+ *
+ * 永远是「密排」的（`.dense`，规则在 `settings.css`）：**只有窄控件（开关）会
+ * 并排**，分段按钮、chip 排和滑块带读数仍占整行 —— 它们的宽度本来就要半行以上，
+ * 硬塞进 380px 会挤成一团。落单的开关行会自己撑满整行，所以「这一页只有一项
+ * 窄控件」和以前长得一模一样。
+ *
+ * 三处容器都是密排：`.page`（没有子页的分页）、`.section`（节）、这里（有子页的
+ * 分页）。三层嵌套不冲突 —— 每一层只决定自己那几个直接子元素怎么摆。
+ *
+ * 代价是 Tab 键顺序变成「能并排的走完再往后」，而视觉是左右左右。读屏器跟着
+ * DOM 走，所以也读成先左后右。这是主动接受的：开关之间没有先后依赖，跳着读
+ * 不会让人漏掉上下文，换来的是同样高度多放一倍的项。
+ */
 export function LocalPanel({ id, children }: { id: string; children: ReactNode }) {
   return (
     <div
-      className="local-panel"
+      className="local-panel dense"
       role="tabpanel"
       id={`local-panel-${id}`}
       aria-labelledby={`local-tab-${id}`}
