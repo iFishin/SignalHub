@@ -768,12 +768,20 @@ async fn approve_request(
             agent: Some(ask.agent.clone()),
             source: Some("agent".to_string()),
             cwd: crate::hookmap::cwd_of(&payload),
-            // 会话标题和上报那条一样从 transcript 读（`session_titles.rs`）。
-            // **审批常常是这个会话的第一个事件**：服务端那时没有历史上报可以沿用，
-            // 而按会话分组时牌名就是标题 —— 缺了它，同一个项目开三个窗口就是三块
-            // 一模一样的「SignalHub · claude-code」。读不到就 `None`，沿用上一次的。
-            name: crate::hookmap::transcript_path(&payload).and_then(|path| {
-                ctx.titles.title(&std::path::PathBuf::from(path))
+            // 会话标题走两条路，**先看请求体里有没有现成的**：
+            //
+            // - 命令式（`signalhub ask --stdin`）：CLI 自己读过 transcript，标题就在
+            //   `name` 里 —— 它手里那份缓存和 `hook` 上报是同一份；
+            // - HTTP 式直连：payload 里只有 `transcript_path`，这里用 `ctx.titles` 读。
+            //
+            // **为什么不只读 transcript_path**：命令式的请求体里根本没有那个字段
+            // （CLI 只把读出来的标题塞进来），只认路径就等于白读一遍 transcript、
+            // 还让「命令式审批」这条主路永远没有标题 —— 这正是 0.6.16 之前的表现。
+            //
+            // 两者都没有就 `None`：服务端沿用上一次上报的名字，不会闪回「目录 · 智能体」。
+            name: payload["name"].as_str().map(str::to_string).or_else(|| {
+                crate::hookmap::transcript_path(&payload)
+                    .and_then(|path| ctx.titles.title(&std::path::PathBuf::from(path)))
             }),
             message,
             ttl_ms: None,
@@ -2332,50 +2340,26 @@ mod tests {
         assert!(server.approvals.list().is_empty(), "点过之后那条就不该再挂着");
     }
 
-    /// 审批那一条也要带会话标题：按会话分组时，牌名就是标题。
-    ///
-    /// **为什么值得一条测试**：审批**常常是这个会话的第一个事件**（Claude Code 一启动
-    /// 就问「能不能跑这条」很正常），服务端那时没有任何历史上报可以沿用名字。漏了
-    /// 这一步，同一个项目开三个窗口就是三块一模一样的「SignalHub · claude-code」——
-    /// 用户根本对不上是哪一块在等他（0.6.16 之前报上来的正是这个）。
-    #[tokio::test]
-    async fn a_pending_approval_carries_the_session_title() {
-        let server = start().await;
-        enable_approvals(&server.settings);
-        // 按会话分组：只有这种分组下组名才会恰好等于会话 id，牌名才走 `session_label`。
-        {
-            let mut guard = server.settings.lock().unwrap();
-            let mut next = (**guard).clone();
-            next.group_by = crate::config::GroupBy::Session;
-            *guard = std::sync::Arc::new(next);
-        }
-        let path = std::env::temp_dir().join(format!(
-            "sh-approval-title-{}.jsonl",
-            std::process::id()
-        ));
-        std::fs::write(&path, "{\"type\":\"custom-title\",\"customTitle\":\"修登录\"}\n").unwrap();
+    /// 按会话分组（一个会话一块牌），这才是牌名会走 `session_label` 的前提。
+    fn group_by_session(settings: &crate::SharedSettings) {
+        let mut guard = settings.lock().unwrap();
+        let mut next = (**guard).clone();
+        next.group_by = crate::config::GroupBy::Session;
+        *guard = std::sync::Arc::new(next);
+    }
 
-        let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
-            "PermissionRequest",
-            "Bash",
-            serde_json::json!({ "command": "rm -rf build" }),
-        ))
-        .unwrap();
-        payload["transcript_path"] = serde_json::json!(path.to_string_lossy());
-        let body = payload.to_string();
-
+    /// 发一条审批（请求体原样给），等它登记上，读回 `/v1/state`，再点允许收尾。
+    async fn state_during_approval(server: &TestServer, payload: serde_json::Value) -> String {
         let port = server.port;
         let token = server.token.clone();
+        let body = payload.to_string();
         let waiting = tokio::spawn(async move {
             call_at(port, "POST", "/v1/approve/claude-code", Some(&token), Some(&body)).await
         });
-        let id = wait_for_approval(&server).await;
-
-        let (_, state) = call(&server, "GET", "/v1/state", Some(&server.token), false, None).await;
-        assert!(state.contains("修登录 · claude-code"), "牌名该是会话标题：{state}");
-
+        let id = wait_for_approval(server).await;
+        let (_, state) = call(server, "GET", "/v1/state", Some(&server.token), false, None).await;
         let (status, _) = call(
-            &server,
+            server,
             "POST",
             &format!("/v1/approvals/{id}"),
             Some(&server.token),
@@ -2383,8 +2367,53 @@ mod tests {
             Some("{\"decision\":\"allow\"}"),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 200, "收尾要能点掉");
         let _ = waiting.await.unwrap();
+        state
+    }
+
+    /// 审批那一条也要带会话标题：按会话分组时，牌名就是标题。
+    ///
+    /// **为什么值得一条测试**：审批**常常是这个会话的第一个事件**（Claude Code 一启动
+    /// 就问「能不能跑这条」很正常），服务端那时没有任何历史上报可以沿用名字。漏了
+    /// 这一步，同一个项目开三个窗口就是三块一模一样的「SignalHub · claude-code」——
+    /// 用户根本对不上是哪一块在等他（0.6.16 之前报上来的正是这个）。
+    ///
+    /// 两条来路都要认：命令式的 `signalhub ask` **只把读好的标题放进 `name`**
+    /// （它的请求体里没有 `transcript_path`），HTTP 式直连才只有路径。
+    #[tokio::test]
+    async fn a_pending_approval_carries_the_session_title() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        group_by_session(&server.settings);
+
+        // 1. 命令式：CLI 读过 transcript，标题就在请求体里。
+        let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
+            "PermissionRequest",
+            "Bash",
+            serde_json::json!({ "command": "rm -rf build" }),
+        ))
+        .unwrap();
+        payload["name"] = serde_json::json!("修登录");
+        let state = state_during_approval(&server, payload).await;
+        assert!(state.contains("修登录 · claude-code"), "牌名该是标题：{state}");
+
+        // 2. HTTP 式直连：请求体里没有 `name`，只有 `transcript_path`。
+        let path = std::env::temp_dir().join(format!(
+            "sh-approval-title-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(&path, "{\"type\":\"ai-title\",\"aiTitle\":\"盯着 CI\"}\n").unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
+            "PermissionRequest",
+            "Bash",
+            serde_json::json!({ "command": "gh run watch 1" }),
+        ))
+        .unwrap();
+        payload["session_id"] = serde_json::json!("cc-2");
+        payload["transcript_path"] = serde_json::json!(path.to_string_lossy());
+        let state = state_during_approval(&server, payload).await;
+        assert!(state.contains("盯着 CI · claude-code"), "HTTP 式也该从 transcript 读：{state}");
         let _ = std::fs::remove_file(&path);
     }
 
