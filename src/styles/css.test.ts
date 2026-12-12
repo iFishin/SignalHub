@@ -1279,6 +1279,24 @@ describe("审批气泡", () => {
     expect(lampCss).not.toContain(".approval-warn + .approval-buttons");
   });
 
+  /**
+   * **气泡只吃高度，不吃宽度**（0.6.16 那条「弹出审批时灯会移动」）。
+   *
+   * 原来是窗口加宽到 360 好横着放命令，可牌子在 `.lamp-root` 里是居中的 ——
+   * 窗口一宽，灯就当场横移半个差值。现在气泡跟着窗口宽度折行：左右各自贴
+   * `--lamp-inset`，**自己不写 width**。哪天有人给它写回一个定宽，灯就又开始跑。
+   */
+  it("气泡按窗口宽度折行，不自己定宽", () => {
+    const outer = blockOf(".approvals");
+    expect(outer).not.toBe("");
+    expect(outer).toContain("left: var(--lamp-inset)");
+    expect(outer).toContain("right: var(--lamp-inset)");
+    expect(outer, "气泡自己定宽 = 和窗口宽度打架").not.toContain("width:");
+    // 灯宽 182 时按钮区只有约 130px：10px 内边距会让「允许」刚好差 1px，
+    // 那 1px 正好吃掉半个字。8px 是量出来的，不是随手改的。
+    expect(blockOf(".approval-btn")).toContain("padding: 0 8px");
+  });
+
   it("等待时长右对齐，数字等宽", () => {
     const rule = blockOf(".approval-wait");
     expect(rule, "找不到 .approval-wait").not.toBe("");

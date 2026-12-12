@@ -759,7 +759,7 @@ async fn approve_request(
         Dialect::Neutral => crate::hookmap::tool_verb(&ask.tool)
             .map(|verb| crate::lang::tool_doing(ctx.lang.get(), verb, &ask.target)),
     };
-    ingest(
+    ingest_approval(
         &ctx,
         Report {
             state: Signal::Permission,
@@ -788,7 +788,6 @@ async fn approve_request(
             pid: None,
             machine: None,
         },
-        None,
     );
 
     let rx = ctx.approvals.open(pending);
@@ -803,8 +802,13 @@ async fn approve_request(
 
     // 点完之后把牌子从「等你」改回「在干活」：无论允许还是拒绝，对方都已经往下走了。
     // 后面的事件（PostToolUse 之类）会把它修正成更准确的状态。
+    //
+    // **和上面那条 permission 一样走 `ingest_approval`**：会话本来就不在灯上的话，
+    // 这一条也不该把它建出来 —— 否则「审批不要凭空占一格」只做到了等待那一半，
+    // 点完立刻又冒出一块牌（实测就是这个表现）。真的在跑的时候，`PreToolUse`
+    // 会照常把它报上来。
     if decision.is_some() {
-        ingest(
+        ingest_approval(
             &ctx,
             Report {
                 state: Signal::Working,
@@ -819,7 +823,6 @@ async fn approve_request(
                 pid: None,
                 machine: None,
             },
-            None,
         );
     }
     let outcome = match decision {
@@ -967,11 +970,37 @@ fn apply(ctx: &Ctx, path_session: Option<String>, mut report: Report) -> Result<
 
 /// 记一次上报，有变化就推前端。返回 `(是否变化, 快照)`。`ttl` 见 [`ingest_core`]。
 fn ingest(ctx: &Ctx, report: Report, ttl: Option<Duration>) -> (bool, Snapshot) {
-    let (changed, snapshot) = ingest_core(ctx, report, ttl);
+    let (changed, snapshot) = ingest_core(ctx, report, ttl, Origin::Report);
     if changed {
         (ctx.notify)(&snapshot);
     }
     (changed, snapshot)
+}
+
+/// 记一次**审批**带过来的状态，其余和 [`ingest`] 一样。
+///
+/// 和普通上报的唯一差别：**不给不存在的会话造牌**（见 `Store::apply_approval`）。
+/// 审批常常是一个会话的第一个事件，照普通上报那样新建，灯上就凭空多出一块只有
+/// 「有人等你点」的牌 —— 而那句话气泡里已经写着，用户的原话是「审批单独占据一个
+/// 信号灯会话，太挤占」。
+fn ingest_approval(ctx: &Ctx, report: Report) -> (bool, Snapshot) {
+    let (changed, snapshot) = ingest_core(ctx, report, None, Origin::Approval);
+    if changed {
+        (ctx.notify)(&snapshot);
+    }
+    (changed, snapshot)
+}
+
+/// 这条上报从哪来。只影响一件事：**会话不在灯上时要不要把它建出来**。
+///
+/// 刻意不用 `Report` 上的字段表达：`Report` 是 HTTP 的请求体契约，多一个字段就要在
+/// `docs/api.md` 里解释一遍「谁可以写它」，而这个问题只有进程内这条审批路径有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// 智能体自己的事件（`PreToolUse`、`Stop`、spool 重放……）：没见过就建。
+    Report,
+    /// 审批里的那条 `permission`：只在会话已经存在时刷状态。
+    Approval,
 }
 
 /// 记一次上报的**核心**：解析兜底分组 → 定停留时长 → 进状态机。
@@ -983,7 +1012,12 @@ fn ingest(ctx: &Ctx, report: Report, ttl: Option<Duration>) -> (bool, Snapshot) 
 /// 不推前端：调用方决定什么时候推。HTTP 是每条都推（改完就得看见），重放是攒完
 /// 推一次（见 [`replay_spool`]）—— 但**聚合和分组解析只有这一份**，重放不会走
 /// 到另一套逻辑上去。
-fn ingest_core(ctx: &Ctx, mut report: Report, ttl: Option<Duration>) -> (bool, Snapshot) {
+fn ingest_core(
+    ctx: &Ctx,
+    mut report: Report,
+    ttl: Option<Duration>,
+    origin: Origin,
+) -> (bool, Snapshot) {
     // 先记凭证：**这里是上报的唯一入口**，所以 HTTP、CLI 钩子、spool 重放全都
     // 会留下痕迹（见 `receipts.rs`）。放在最前面是有意的 —— 哪怕后面这条上报
     // 因为某种原因没能改变状态，用户也该看到「它确实调过我们」，这正是接入页
@@ -1013,7 +1047,10 @@ fn ingest_core(ctx: &Ctx, mut report: Report, ttl: Option<Duration>) -> (bool, S
     report.group = resolved;
 
     let mut guard = ctx.store.lock().expect("state store poisoned");
-    let changed = guard.apply(Instant::now(), report, ttl);
+    let changed = match origin {
+        Origin::Report => guard.apply(Instant::now(), report, ttl),
+        Origin::Approval => guard.apply_approval(Instant::now(), report, ttl),
+    };
     (changed, guard.snapshot())
 }
 
@@ -1083,7 +1120,7 @@ fn replay_spool(ctx: &Ctx, path: &std::path::Path) -> ReplayStats {
                     stats.expired += 1;
                     continue;
                 };
-                let (changed, _) = ingest_core(ctx, report, Some(remaining));
+                let (changed, _) = ingest_core(ctx, report, Some(remaining), Origin::Report);
                 stats.changed |= changed;
                 stats.replayed += 1;
             }
@@ -2296,6 +2333,8 @@ mod tests {
     async fn a_pending_approval_waits_for_the_decision() {
         let server = start().await;
         enable_approvals(&server.settings);
+        // 审批只刷**已经存在**的会话（见 `Store::apply_approval`），先让它有一个
+        running(&server, "cc-1").await;
         let port = server.port;
         let token = server.token.clone();
         let body = permission_request(
@@ -2348,6 +2387,30 @@ mod tests {
         *guard = std::sync::Arc::new(next);
     }
 
+    /// 先让这个会话在灯上「在干活」。
+    ///
+    /// 审批只刷**已经存在**的会话（见 `Store::apply_approval`），所以想验「审批把牌
+    /// 刷成等你」这条路，得先有一条会话。刻意不带 `name`：标题那一步正是要验的。
+    async fn running(server: &TestServer, session: &str) {
+        let body = serde_json::json!({
+            "state": "working",
+            "session": session,
+            "agent": "claude-code",
+            "cwd": "/proj/signalhub",
+        })
+        .to_string();
+        let (status, _) = call(
+            server,
+            "POST",
+            "/v1/state",
+            Some(&server.token),
+            false,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(status, 200, "先报一条 working");
+    }
+
     /// 发一条审批（请求体原样给），等它登记上，读回 `/v1/state`，再点允许收尾。
     async fn state_during_approval(server: &TestServer, payload: serde_json::Value) -> String {
         let port = server.port;
@@ -2388,6 +2451,7 @@ mod tests {
         group_by_session(&server.settings);
 
         // 1. 命令式：CLI 读过 transcript，标题就在请求体里。
+        running(&server, "cc-1").await;
         let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
             "PermissionRequest",
             "Bash",
@@ -2404,6 +2468,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, "{\"type\":\"ai-title\",\"aiTitle\":\"盯着 CI\"}\n").unwrap();
+        running(&server, "cc-2").await;
         let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
             "PermissionRequest",
             "Bash",
@@ -2415,6 +2480,68 @@ mod tests {
         let state = state_during_approval(&server, payload).await;
         assert!(state.contains("盯着 CI · claude-code"), "HTTP 式也该从 transcript 读：{state}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// **审批不给不存在的会话造牌**（0.6.16 的第二条用户反馈：
+    /// 「审批还是会单独占据一个信号灯会话，有点过于挤占」）。
+    ///
+    /// 两种情形都要钉住：
+    /// - 会话不在灯上 → 审批照常登记（气泡会出现、`/v1/approvals` 里有），
+    ///   但 `/v1/state` **一个字都不多**；
+    /// - 会话已经在灯上 → 照旧刷成 `permission`，那一块牌变黄。
+    ///
+    /// 丢掉第一条不会丢审批本身：气泡读的是登记表，不是状态机。
+    #[tokio::test]
+    async fn an_approval_does_not_open_a_lamp_of_its_own() {
+        let server = start().await;
+        enable_approvals(&server.settings);
+        group_by_session(&server.settings);
+
+        let body = permission_request(
+            "PermissionRequest",
+            "Bash",
+            serde_json::json!({ "command": "rm -rf build" }),
+        );
+        let port = server.port;
+        let token = server.token.clone();
+        let waiting = tokio::spawn(async move {
+            call_at(port, "POST", "/v1/approve/claude-code", Some(&token), Some(&body)).await
+        });
+        let id = wait_for_approval(&server).await;
+        let (_, state) = call(&server, "GET", "/v1/state", Some(&server.token), false, None).await;
+        assert!(!state.contains("cc-1"), "审批不该把会话建出来：{state}");
+        let (status, _) = call(
+            &server,
+            "POST",
+            &format!("/v1/approvals/{id}"),
+            Some(&server.token),
+            false,
+            Some("{\"decision\":\"allow\"}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let _ = waiting.await.unwrap();
+
+        // **点完之后也不能冒出来**：决定之后服务端会补一条「在干活」，那条同样
+        // 只刷已有会话。不然「审批不占一格」只做到了等待那一半，点完立刻多一块牌
+        // （真机上第一次就是这么露的）。
+        let (_, state) = call(&server, "GET", "/v1/state", Some(&server.token), false, None).await;
+        assert!(!state.contains("cc-1"), "点完也不该建出会话：{state}");
+
+        // 会话在灯上时，这一条照旧把牌刷成「等你」。
+        running(&server, "cc-1").await;
+        let mut payload: serde_json::Value = serde_json::from_str(&permission_request(
+            "PermissionRequest",
+            "Bash",
+            serde_json::json!({ "command": "rm -rf build" }),
+        ))
+        .unwrap();
+        payload["session_id"] = serde_json::json!("cc-1");
+        let state = state_during_approval(&server, payload).await;
+        assert!(
+            state.contains("\"state\":\"permission\""),
+            "已有会话该变黄：{state}"
+        );
     }
 
     /// **看不全就不给放行。** 长命令只能拒绝 —— 而且这条规则在登记表里挡着，
@@ -2477,6 +2604,7 @@ mod tests {
     async fn the_neutral_protocol_answers_in_its_own_shape_for_any_agent() {
         let server = start().await;
         enable_approvals(&server.settings);
+        running(&server, "ci-1").await;
         let port = server.port;
         let token = server.token.clone();
         let body = json!({

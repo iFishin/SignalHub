@@ -599,6 +599,24 @@ impl Store {
         self.apply_tagged(now, req, ttl)
     }
 
+    /// 记一次**审批**带过来的状态：**只有这个会话已经在灯上才更新**。
+    ///
+    /// **为什么要单独一个入口**：审批常常是一个会话的第一个事件（Claude Code 一
+    /// 启动就问「能不能跑这条」很正常）。照普通上报那样「没见过就新建」，灯上就
+    /// 凭空多出一块牌，而那块牌的全部内容就是「有人等你点」—— 气泡里已经写着它，
+    /// 会话名、工具、命令一行不缺。用户的原话是「审批单独占据一个信号灯会话，
+    /// 太挤占信号灯了」。
+    ///
+    /// 丢掉这一条不会丢审批本身：气泡、通知、`/v1/approvals` 都还在登记表里
+    /// （那是另一份状态）。答完之后会话照常由 `PreToolUse` 之类报上来，那时才
+    /// 占一格 —— 顺序上也就成了「先有会话，才有它的状态」。
+    pub fn apply_approval(&mut self, now: Instant, req: Report, ttl: Duration) -> bool {
+        if !self.sessions.contains_key(req.session_id()) {
+            return false;
+        }
+        self.apply_tagged(now, req, ttl)
+    }
+
     /// 记一次**用户手动设的状态**（`manual.rs` 用：托盘那三个 + 灯上右键那一组）。
     ///
     /// 和普通上报走同一条 `apply_tagged`，只多一步：把这条会话标成「本组牌面由

@@ -3082,12 +3082,16 @@ fn run_lamp_plan(app: &tauri::AppHandle, plan: &lamps::Plan) {
 }
 
 /// 一次状态 / 设置变化之后，把**所有**窗口的布局同步一遍：主灯尺寸 + 各组的灯。
-/// 待审批气泡要占的地方：`(宽, 高)`。没有待审批时是 `(0, 0)`。
+/// 待审批气泡要占的**高度**。没有待审批时是 0。
 ///
 /// 单独一个函数，因为它读的是**和快照无关**的一份状态（审批登记表）。窗口尺寸本来
 /// 只由「牌」决定，现在多了一个来源 —— 而它在 `apply_window_size` 里，那是热路径，
 /// 所以这里只做一次加锁 + 取长度。
-fn approval_area(app: &tauri::AppHandle) -> (u16, u16) {
+///
+/// **只返回高度，宽度不再参与**：气泡按窗口自己的宽度折行（见 `config.rs` 里
+/// `APPROVAL_BUBBLE_W` 那段注释的来历）。窗口一加宽，居中的牌子就横移一截 ——
+/// 那正是用户报的「审批弹出来信号灯会跑」。
+fn approval_area(app: &tauri::AppHandle) -> u16 {
     // 穿透下气泡里那两个按钮本来就点不到，却还白占一截窗口高度 —— 那是纯粹的
     // 遮挡。前端同时不画（`SignalLamp.tsx` 的 `bubbles`），两边一个数；审批本身
     // 还在 `SharedApprovals` 里等着，通知也照发，不是把它们丢掉。
@@ -3095,20 +3099,14 @@ fn approval_area(app: &tauri::AppHandle) -> (u16, u16) {
     // 展示模式同理：灯已经被一整块大屏盖住，气泡既看不见也点不到；而且大屏
     // 只画灯牌本来就有的语义，不把审批详情搬上去。退出后数据还在，原样回来。
     if pass_through_on(app) || stage_on(app) {
-        return (0, 0);
+        return 0;
     }
     let count = app
         .state::<approvals::SharedApprovals>()
         .list()
         .len()
         .min(MAX_APPROVAL_BUBBLES);
-    if count == 0 {
-        return (0, 0);
-    }
-    (
-        config::APPROVAL_BUBBLE_W,
-        config::APPROVAL_BUBBLE_H * count as u16,
-    )
+    config::APPROVAL_BUBBLE_H * count as u16
 }
 
 /// 一次最多画几条待审批。多出来的**不画**（也不占窗口高度）—— 它们不会丢：那几条
@@ -3187,7 +3185,7 @@ fn apply_window_size(
     // 前端按同一个 `settings.collapsed` 渲染，两边不一致就会裁内容。
     let collapsed = settings.collapsed;
     // 待审批的气泡挂在牌子下面（见 `approval_area`）：有多条就多占一份高度。
-    let (bubble_w, bubble_h) = approval_area(app);
+    let bubble_h = approval_area(app);
     // 有未读留言就多一格 / 一行（见 `lamp_mail_unread`）。**菜单形态下不画**：
     // 那一帧前端只画圆环，多留的高度会让圆环不在窗口中心。
     let mail = !menu_open && lamp_mail_unread(app, settings.lamp_show_mail) > 0;
@@ -3220,7 +3218,9 @@ fn apply_window_size(
             settings.window_size_with_mail(&sign_heights(settings, &groups), mail)
         };
 
-        (width.max(bubble_w), height + bubble_h)
+        // **只长高，不加宽**：见 `approval_area`。窗口宽度仍是牌宽 + 两侧留白，
+        // 牌子在窗口里怎么摆都还是原处。
+        (width, height + bubble_h)
     };
 
     // 和上次设下去的尺寸一样就收工。**这是热路径**：拿缓存比，不问窗口。
