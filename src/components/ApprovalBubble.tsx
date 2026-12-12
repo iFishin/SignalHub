@@ -67,15 +67,23 @@ export function ApprovalBubble({ approvals, onDecide }: Props) {
               <span className="approval-session" title={approval.session}>
                 {approval.session}
               </span>
-              <span>
+              {/* 等宽数字 + 右端对齐（见 lamp.css 的 `.approval-wait`）：几条并排时
+                  「4 秒」和「41 秒」不会把右边那一头推来推去。 */}
+              <span className="approval-wait">
                 {m.approvalWaiting(
                   Math.round(Math.max(0, now - (startedAt.get(approval.id) ?? now)) / 1000),
                 )}
               </span>
             </div>
 
-            {/* 危险横幅：只说「这条会干什么」，不替用户拒绝 */}
-            {danger && <div className="approval-danger">{danger}</div>}
+            {/* 危险横幅：只说「这条会干什么」，不替用户拒绝。窄窗口里单行截断，
+                完整文案留在 title 上 —— 截断的是这句话，不能连「它到底危险在哪」
+                一起看不见。 */}
+            {danger && (
+              <div className="approval-danger" title={danger}>
+                {danger}
+              </div>
+            )}
 
             {picking ? (
               /* 选理由时，详情区换成这一排 —— 气泡高度是固定的，只能占这块地方 */
@@ -110,13 +118,16 @@ export function ApprovalBubble({ approvals, onDecide }: Props) {
             {!approval.allowable && <div className="approval-warn">{m.approvalTooLong}</div>}
             <div className="approval-buttons">
               {/* 「看不全」时这个按钮**不画**：规则在 Rust 里挡着，这里只是不给它
-                  一个点了没反应的地方。 */}
+                  一个点了没反应的地方。
+                  **不挂 `data-state`**：那会让 `state.css` 给按钮设一个状态色，
+                  而状态色在这个界面上表示的是「这盏灯现在什么状态」。原来挂的是
+                  `working`，于是红灯下面长出一根绿边，看着像「按了就是安全」。
+                  主次由 `.approval-btn[data-decision="allow"]` 的实底表达。 */}
               {approval.allowable &&
                 (danger ? (
                   <HoldButton
                     className="approval-btn"
                     data-decision="allow"
-                    data-state="working"
                     title={m.approvalHold}
                     ariaLabel={`${m.approvalAllow} · ${m.approvalHold}`}
                     onConfirm={() => onDecide(approval.id, "allow")}
@@ -128,7 +139,6 @@ export function ApprovalBubble({ approvals, onDecide }: Props) {
                     type="button"
                     className="approval-btn"
                     data-decision="allow"
-                    data-state="working"
                     onClick={() => onDecide(approval.id, "allow")}
                   >
                     {m.approvalAllow}

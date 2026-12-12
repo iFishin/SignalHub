@@ -12,6 +12,7 @@ import stageSource from "../components/StageWindow.tsx?raw";
 import demoPanelSource from "../components/DemoPanel.tsx?raw";
 import inboxMessagesSource from "../components/InboxMessages.tsx?raw";
 import lampMenuSource from "../components/LampMenu.tsx?raw";
+import approvalBubbleSource from "../components/ApprovalBubble.tsx?raw";
 import settingsSource from "../lib/useSettings.ts?raw";
 
 /**
@@ -813,16 +814,18 @@ describe("牌底：浅色一族是一块反过来的牌", () => {
 
   it("牌内的叠色只走 --sign-ink-rgb，不写死白色", () => {
     for (const needle of [
-      "rgba(var(--sign-ink-rgb), 0.08)", // 审批按钮 / 悬停
+      "rgba(var(--sign-ink-rgb), 0.14)", // 审批的「允许」（主操作实底）
       "rgba(var(--sign-ink-rgb), 0.045)", // calm 那一层薄雾
-      "rgba(var(--sign-ink-rgb), 0.1)", // `+N` 角标
+      "rgba(var(--sign-ink-rgb), 0.1)", // `+N` 角标 / 按钮悬停
       "--sign-border-c: rgba(var(--sign-ink-rgb), 0.32)", // 强描边
     ]) {
       expect(lampCss, `牌内叠色又写回白色了：${needle}`).toContain(needle);
     }
 
-    // 审批气泡整块都跟着牌底：底色 + 按钮 + 危险文案，漏一块就是浅底白字
-    expect(blockOf(".approval")).toContain("rgba(var(--sign-rgb, 28, 28, 32), 0.97)");
+    // 审批气泡整块都跟着牌底：外框底色 + 按钮 + 危险文案，漏一块就是浅底白字。
+    // 底色在**外框**（`.approvals`）上，不在单条 `.approval` 上 —— 多条共用一条框
+    expect(blockOf(".approvals")).toContain("rgba(var(--sign-rgb, 28, 28, 32), 0.97)");
+    expect(blockOf(".approval")).not.toContain("rgba(var(--sign-rgb, 28, 28, 32), 0.97)");
     expect(blockOf(".approval-btn")).not.toContain("255, 255, 255");
     expect(blockOf(".approval-danger")).toContain("var(--sign-danger)");
   });
@@ -1206,5 +1209,68 @@ describe("留言板与设置页的减字改动", () => {
     )?.[0] ?? "";
     expect(rule, "找不到筛除规则").not.toBe("");
     expect(rule).toContain("display: none");
+  });
+});
+
+/**
+ * 审批气泡（0.6.16）两处改动都是「改错了不报错、只在真机上难看」的那种：
+ *
+ * - 字号从 `calc(var(--size) * …)` 换成固定 px。**换回任何一条都会在默认 22px
+ *   的灯上缩成 9.7px 正文**，而单测、类型检查、构建全都不会有反应。
+ * - 多条共用一个外框，底色和外框都从 `.approval` 挪到了 `.approvals`。少挪一条
+ *   就是「第一条有底、第二条透明」，在深色桌面上根本看不出来。
+ */
+describe("审批气泡", () => {
+  const blockOf = (selector: string): string =>
+    new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(
+      lampCss,
+    )?.[1] ?? "";
+
+  it("字号固定，不跟灯珠直径缩放", () => {
+    for (const selector of [".approval", ".approval-btn", ".approval-detail"]) {
+      const rule = blockOf(selector);
+      expect(rule, `找不到 ${selector}`).not.toBe("");
+      // 灯珠直径 22 → 0.44 只有 9.7px；调大灯又会撑破 132 的固定高度
+      expect(rule, `${selector} 的字号又乘 --size 了`).not.toContain("--size");
+    }
+    // 三档字号必须真的写出来，否则上面那条「不含 --size」可以靠「干脆不写字号」通过
+    expect(blockOf(".approval-head")).toContain("font-size: 11px");
+    expect(blockOf(".approval")).toContain("font-size: 12px");
+    expect(blockOf(".approval-detail")).toContain("font-size: 11.5px");
+  });
+
+  it("多条共用一个外框，分隔线不占高度", () => {
+    const outer = blockOf(".approvals");
+    expect(outer).toContain("border-radius");
+    expect(outer).toContain("overflow: hidden");
+    // 单条不再自己长一圈卡片：否则接缝处是两条弧线对着，看着像没画完
+    const one = blockOf(".approval");
+    expect(one).not.toContain("border-radius");
+    expect(one).not.toContain("border: 1px solid");
+    // 用 border-top 会真的占 1px，N 条比 Rust 留的 N × 132 高 N 像素，末条被裁
+    const divider = blockOf(".approval + .approval");
+    expect(divider).toContain("box-shadow");
+    expect(divider).not.toContain("border-top");
+  });
+
+  it("「允许」不借状态色，主次靠实底表达", () => {
+    const allow = blockOf('.approval-btn[data-decision="allow"]');
+    expect(allow, "找不到允许按钮").not.toBe("");
+    expect(allow, "允许按钮又去借状态色了").not.toContain("var(--state)");
+    expect(allow).toContain("background: rgba(var(--sign-ink-rgb), 0.14)");
+    // 组件里也不能再挂 data-state：`state.css` 会把它解释成「这盏灯的状态」
+    expect(approvalBubbleSource, "允许按钮又挂了 data-state").not.toContain(
+      'data-state="working"',
+    );
+    // 「只剩拒绝」那条 flex-end 从来没生效过（按钮是 flex: 1），别再写回来
+    expect(lampCss).not.toContain(".approval-warn + .approval-buttons");
+  });
+
+  it("等待时长右对齐，数字等宽", () => {
+    const rule = blockOf(".approval-wait");
+    expect(rule, "找不到 .approval-wait").not.toBe("");
+    expect(rule).toContain("tabular-nums");
+    // 组件里这个 span 必须挂上那个类，否则上面全是死规则
+    expect(approvalBubbleSource).toContain('className="approval-wait"');
   });
 });

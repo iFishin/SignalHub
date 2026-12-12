@@ -347,14 +347,25 @@ body,
   border-right: 1px solid var(--sign-line);
 }
 
-/* ---- 待审批的气泡（C3）---------------------------------------------------- */
-
-/* 气泡挂在牌子**下面**，占一块单独的固定高度区域。
-   两个数字和 Rust 是**两处真值**（同 `.sign` 那套几何，见 config.rs 文件头）：
-   - 每条气泡的高度 = `config::APPROVAL_BUBBLE_H`
-   - 窗口加宽到 = `config::APPROVAL_BUBBLE_W`
-   对不上的表现是「按钮被裁掉一半」—— 看不见的按钮等于没有按钮，而这个功能
-   唯一的出路就是那两个按钮。改一处必须同步另一处。 */
+/* ---- 待审批的气泡（C3）----------------------------------------------------
+ *
+ * 气泡挂在牌子**下面**，占一块单独的固定高度区域。
+ * 两个数字和 Rust 是**两处真值**（同 `.sign` 那套几何，见 config.rs 文件头）：
+ *   - 每条气泡的高度 = `config::APPROVAL_BUBBLE_H`（132）
+ *   - 窗口加宽到       = `config::APPROVAL_BUBBLE_W`（360）
+ * 对不上的表现是「按钮被裁掉一半」—— 看不见的按钮等于没有按钮，而这个功能
+ * 唯一的出路就是那两个按钮。改一处必须同步另一处。
+ *
+ * **字号和间距用固定 px，不再乘 `--size`**（0.6.16）。牌面是「整块等比缩放」，
+ * 字号跟着灯珠走是对的；气泡不是 —— 它的宽高是固定像素，字号再乘灯珠直径就
+ * 两头不靠：默认 22px 的灯下正文只有 9.7px（比正文的最小可读字号还小），把灯
+ * 调大又会撑破 132 的高度、把按钮挤出可视区。整块改用 11 / 12 / 12.5 三档，
+ * 只有圆角仍按尺寸派生（和牌面视觉协调）。
+ *
+ * **多条共用一条外框**，和 `.sign-board` 同一套做法（0.6.7）：它们本来就是同一
+ * 件事的队列。各自一张圆角卡片叠在一起时，接缝处是两条弧线对着，看着像没画完；
+ * 外框 + 内部一条分隔线，和「多块牌共享一个框」是同一个语言。
+ */
 .lamp-root {
   --bubble-h: 132px;
   /* 待审批的条数（前端挂上来的，和 Rust `approval_area` 是同一个数）。没有气泡时
@@ -372,6 +383,10 @@ body,
   bottom: var(--lamp-inset);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--sign-line);
+  border-radius: 10px;
+  background: rgba(var(--sign-rgb, 28, 28, 32), 0.97);
   cursor: default;
 }
 
@@ -379,34 +394,41 @@ body,
    窗口高度就得跟着文字长度变，而那会让灯在屏幕上跳。 */
 .approval {
   box-sizing: border-box;
+  flex: none;
   height: var(--bubble-h);
   display: flex;
   flex-direction: column;
-  gap: calc(var(--size) * 0.2);
-  padding: calc(var(--size) * 0.32);
-  border: 1px solid var(--sign-line);
-  border-radius: calc(var(--size) * 0.32);
-  /* 比牌面更实一点：这一块是要动手的，不该和背景混在一起 */
-  background: rgba(var(--sign-rgb, 28, 28, 32), 0.97);
+  gap: 6px;
+  padding: 10px 12px;
   color: var(--sign-fg);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  font-size: calc(var(--size) * 0.44);
-  line-height: 1.25;
+  font-size: 12px;
+  line-height: 1.35;
   overflow: hidden;
 }
 
-/* 气泡里的字用**根上那套牌面颜色**就够了：气泡底色是实的深色（0.97），它本身就是
-   「深底浅字」，不需要任何额外处理。这里只留一条说明 —— 以前牌面淡到一半会给字
-   加描边，气泡得单独把颜色钉回来；描边那套已经删了，这条覆盖也跟着没用了。
-   （删干净比留着一条「恒等于根值」的规则好：留着的话，以后改根上的颜色会有人
-   以为气泡也要跟着改。） */
+/* 队列里第 2、3 条只画一条分隔线，不再各长一圈圆角。
+   **用 `box-shadow` 而不是 `border-top`**：边框会真的占掉 1px，N 条就比 Rust 留的
+   `N × 132` 高 N 个像素，最后一条会被窗口底边裁掉一线。 */
+.approval + .approval {
+  box-shadow: inset 0 1px 0 var(--sign-line);
+}
 
 .approval-head {
   display: flex;
+  flex: none;
   align-items: baseline;
-  gap: calc(var(--size) * 0.2);
+  gap: 6px;
   color: var(--sign-muted);
-  font-size: calc(var(--size) * 0.38);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+/* 工具名是这一行里唯一的「这是什么」，给正文字色和 600；会话名是补充，留灰。 */
+.approval-tool {
+  flex: none;
+  color: var(--sign-fg);
+  font-weight: 600;
 }
 
 .approval-session {
@@ -417,26 +439,39 @@ body,
   white-space: nowrap;
 }
 
+/* 等待时长右端对齐且等宽数字：三条并排时 4 / 12 / 41 不会左右跳。 */
+.approval-wait {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 详情：长命令在这里滚（高度固定，见上，不能让它把窗口撑开）。
+   `break-word` 而不是 `break-all`：文件路径该在 `/` 之后断，从词中间断开
+   （`lam` / `p.css`）比换行难读；`anywhere` 兜住没有空格的超长路径。 */
 .approval-detail {
   flex: 1;
   min-height: 0;
-  /* 长命令在这里滚：气泡高度是固定的（见上），不能让它把窗口撑开 */
   overflow: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: calc(var(--size) * 0.42);
+  font-size: 11.5px;
+  line-height: 1.5;
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
 
 .approval-warn {
+  flex: none;
   color: var(--sign-muted);
+  font-size: 11px;
 }
 
 .approval-buttons {
   display: flex;
-  gap: calc(var(--size) * 0.2);
+  flex: none;
+  gap: 6px;
 }
 
 /* 自己一套按钮样式，不复用设置面板那个 `.btn`：那是 settings.css 里的东西，
@@ -447,30 +482,49 @@ body,
   /* 按住确认的那条进度条绝对定位在里面（见下） */
   position: relative;
   overflow: hidden;
-  padding: calc(var(--size) * 0.2) 0;
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--sign-line);
-  border-radius: calc(var(--size) * 0.24);
-  background: rgba(var(--sign-ink-rgb), 0.08);
-  color: var(--sign-fg);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sign-muted);
   font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .approval-btn:hover {
-  background: rgba(var(--sign-ink-rgb), 0.16);
+  background: rgba(var(--sign-ink-rgb), 0.1);
+  color: var(--sign-fg);
 }
 
-/* 「允许」用状态色描边：点下去就是让智能体动手，该有点分量 */
+/* 「允许」是这一步的主操作：实底 + 正文字色，**不借用状态色**。
+   原来给按钮挂 `data-state="working"`，`state.css` 就会把 `--state` 设成绿色，
+   于是灯是红的（permission）、允许按钮一根绿边 —— 红屏上的绿边最容易被读成
+   「安全」。状态色在这个界面上只表示「这盏灯现在是什么状态」，不表示按钮语义。 */
 .approval-btn[data-decision="allow"] {
-  border-color: var(--state);
+  background: rgba(var(--sign-ink-rgb), 0.14);
+  color: var(--sign-fg);
+  font-weight: 600;
+}
+
+.approval-btn[data-decision="allow"]:hover {
+  background: rgba(var(--sign-ink-rgb), 0.22);
+}
+
+/* 危险命令的「允许」要按住（`HoldButton`），红边提示「按之前先看一眼」。
+   和下面那条横幅同一层意思，不另加图标或加粗。 */
+.approval[data-danger] .approval-btn[data-decision="allow"] {
+  border-color: color-mix(in srgb, var(--sign-danger) 55%, transparent);
+  color: var(--sign-danger);
 }
 
 /* 「看不全就不给放行」：那个按钮**不画**（不是画成灰的）—— 一个点了没反应的
    按钮比没有按钮更让人困惑。规则在 Rust 的登记表里挡着（`Registry::decide`），
-   这里只是不给它一个能点的地方。 */
-.approval-warn + .approval-buttons {
-  justify-content: flex-end;
-}
+   这里只是不给它一个能点的地方。
+   **不再试图「只剩拒绝时靠右」**：那需要 `justify-content: flex-end`，而按钮是
+   `flex: 1` 的，两者互相抵消 —— 那条规则从来没生效过。剩一个时整宽反而更好点。 */
 
 .approval-btn:disabled {
   opacity: 0.5;
@@ -481,11 +535,16 @@ body,
    「看不全」才是不能放行，「危险」只是多按一下。两者分开，误报的代价才只是
    一次多余的按住。 */
 .approval-danger {
+  flex: none;
+  padding-left: 7px;
+  border-left: 2px solid var(--sign-danger);
   color: var(--sign-danger);
-  font-size: calc(var(--size) * 0.38);
+  font-size: 11px;
   line-height: 1.2;
-  padding-left: calc(var(--size) * 0.18);
-  border-left: 2px solid #e24b4a;
+  /* 一条就够；长句子截断，全文在 title 上（见 `ApprovalBubble`） */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 按住确认的进度条：宽度由 `--hold`（0..1）驱动 —— 不重排、不 state */
@@ -509,24 +568,24 @@ body,
   display: flex;
   flex-wrap: wrap;
   align-content: flex-start;
-  gap: calc(var(--size) * 0.14);
+  gap: 6px;
   overflow: auto;
 }
 
 .approval-reason {
   box-sizing: border-box;
-  padding: calc(var(--size) * 0.1) calc(var(--size) * 0.2);
+  padding: 3px 9px;
   border: 1px solid var(--sign-line);
-  border-radius: calc(var(--size) * 0.2);
-  background: rgba(var(--sign-ink-rgb), 0.06);
+  border-radius: 6px;
+  background: transparent;
   color: var(--sign-fg);
   font: inherit;
-  font-size: calc(var(--size) * 0.38);
+  font-size: 11.5px;
   cursor: pointer;
 }
 
 .approval-reason:hover {
-  background: rgba(var(--sign-ink-rgb), 0.14);
+  background: rgba(var(--sign-ink-rgb), 0.12);
 }
 
 .approval-reason-cancel {
@@ -535,9 +594,10 @@ body,
 
 /* 那个小三角不抢宽度 */
 .approval-btn-reason {
-  flex: 0 0 auto;
-  padding-left: calc(var(--size) * 0.3);
-  padding-right: calc(var(--size) * 0.3);
+  flex: 0 0 26px;
+  padding: 0;
+  color: var(--sign-muted);
+  font-size: 10px;
 }
 
 /* ---- 一整块灯牌（0.6.7）--------------------------------------------------

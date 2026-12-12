@@ -209,27 +209,29 @@ fn place(
 
 fn lamp_position(app: &AppHandle, window: &WebviewWindow) -> Option<(i32, i32)> {
     let lamp = app.get_webview_window("main")?;
-    let (Ok(position), Ok(size), Ok(inbox), Some(monitor)) = (
+    let (Ok(position), Ok(size), Ok(inbox)) = (
         lamp.outer_position(),
         lamp.outer_size(),
         window.outer_size(),
-        lamp.current_monitor().ok().flatten(),
     ) else {
         // 拿不到几何就算了：窗口会出现在系统给它的默认位置。**不要**为了「有个位置」
         // 硬猜一个 —— 那可能把收件箱放到另一块屏上。
         return None;
     };
 
-    let area = monitor.work_area();
+    // 灯的归属屏按**左上角**挑，和 `geometry::anchor_screen` 是同一判据。
+    //
+    // **不能用 `lamp.current_monitor()`**：它答的是「窗口盖得最多的那块屏」，而灯的
+    // 宽度会随内容变（有待审批就加宽到 360、悬停展开时更宽）。灯贴在两块屏的接缝上
+    // 时，`current_monitor()` 会答邻居屏 —— 用户点的是眼前这盏灯，收件箱却开到了
+    // 另一块屏上。那是「灯在衔接处乱跳」的另一半。
+    let (bounds, _scale) = crate::nearest_screen(app, (position.x, position.y))?;
+    let ((left, top), (right, bottom)) = bounds;
+
     Some(place(
         (position.x, position.y, size.width as i32, size.height as i32),
         (inbox.width as i32, inbox.height as i32),
-        (
-            area.position.x,
-            area.position.y,
-            area.size.width as i32,
-            area.size.height as i32,
-        ),
+        (left, top, right - left, bottom - top),
     ))
 }
 

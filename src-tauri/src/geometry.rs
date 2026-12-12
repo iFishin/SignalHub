@@ -89,16 +89,50 @@ fn centered_offset(position: (i32, i32), previous: (i32, i32), size: (i32, i32))
     )
 }
 
-/// 这个窗口现在盖在哪块屏的工作区上；拿不到就退回「离它最近的那块」。
+/// 这盏灯「属于」哪块屏：**按窗口左上角挑**，不是按 `current_monitor()`。
+///
+/// **为什么不能用 `current_monitor()`**（0.6.16 修的那条「多屏衔接处灯自己跳」）：
+/// 它问的是「窗口盖得最多的那块屏」（macOS 上是 `NSWindow.screen`）。而灯的窗口
+/// 尺寸会随内容变 —— 来一条待审批就加宽到 360、悬停展开时更宽。一盏贴在两块屏
+/// **接缝**上的灯，加宽之后「盖得最多」的那块换成了邻居屏，于是 `clamp_to_area`
+/// 拿邻居屏的边界去夹，整盏灯跳到另一块屏上；审批答完、窗口缩回去，又跳回来。
+/// 用户看到的就是「审批弹出来的时候灯跑到另一块屏去了」。
+///
+/// 左上角不随尺寸变化：`set_size` 不动位置，`grow_away_from_edges` 只会把它往
+/// 屏内挪（挪完仍在同一块）。所以用它挑屏，窗口怎么长都不换归属；真的把灯拖到
+/// 另一块屏时，左上角跟着过去，归属自然切换。
+///
+/// 拿不到显示器列表（无头环境、多屏拔插的瞬间）才退回 `current_monitor()` ——
+/// 那条路至少还能给出一个边界，比不夹好。
+fn anchor_screen(window: &tauri::WebviewWindow) -> Option<(Bounds, f64)> {
+    if let Ok(position) = window.outer_position()
+        && let Some((bounds, scale)) =
+            nearest_screen(window.app_handle(), (position.x, position.y))
+    {
+        // 左上角落在所有屏之外：坐标留在一块**已经不在了**的屏上（拔掉外接屏、
+        // 改分辨率、换布局）。这条平时不走，但「我的灯怎么跑到这边来了」得有个
+        // 地方查 —— 就近归到最近的屏之后，至少它还看得见、拖得动。
+        let ((left, top), (right, bottom)) = bounds;
+        if position.x < left || position.x > right || position.y < top || position.y > bottom {
+            config::append_hook_log(&format!(
+                "{} [lamp] ({}, {}) 不在任何屏内，就近归到 {bounds:?}\n",
+                config::utc_hms(),
+                position.x,
+                position.y,
+            ));
+        }
+        return Some((bounds, scale));
+    }
+    let monitor = window.current_monitor().ok().flatten()?;
+    Some((work_bounds(&monitor), monitor.scale_factor()))
+}
+
+/// 这个窗口现在属于哪块屏的工作区。
 ///
 /// 从 `keep_on_screen` 里提出来：圆环菜单的居中扩展也要夹回同一块屏，
 /// 两处判据必须一致（否则会出现「主灯夹在 A 屏、菜单夹在 B 屏」）。
 fn screen_bounds(window: &tauri::WebviewWindow) -> Option<Bounds> {
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        return Some(work_bounds(&monitor));
-    }
-    let position = window.outer_position().ok()?;
-    nearest_screen(window.app_handle(), (position.x, position.y)).map(|(bounds, _)| bounds)
+    anchor_screen(window).map(|(bounds, _)| bounds)
 }
 
 /// 尺寸变了之后，把窗口推回屏幕内。
@@ -134,29 +168,17 @@ pub(super) fn keep_on_screen(
         // 拿不到位置就什么都不做 —— 这只是个兜底，失败不该有任何副作用
         return;
     };
-    // 窗口盖在哪块屏上；拿不到就退回「离它最近的那块」。
+    // 归属哪块屏按**左上角**挑（见 `anchor_screen`）：尺寸一变窗口可能跨过接缝，
+    // 而 `current_monitor()` 会跟着「盖得最多的那块」换屏 —— 那正是「审批弹出来
+    // 的时候灯跑到另一块屏上」的原因。
     //
     // **这一条的退路必须有**：拔掉外接屏之后，窗口的坐标还留在那块不存在的屏上，
-    // 而 `current_monitor()` 对「一块屏都没盖住」的窗口给 `None` —— 原来直接
+    // 而 `current_monitor()` 对「一块屏都没盖住」的窗口给 `None` —— 原来这里是直接
     // `return`，于是这条兜底在**最需要它的时候**（正是屏没了的时候）恰好失效，
     // 灯永远留在屏幕外，用户再也点不到它。
-    let bounds = match window.current_monitor() {
-        Ok(Some(monitor)) => work_bounds(&monitor),
-        // 屏不见了（拔掉外接屏 / 改分辨率 / 换布局）：`current_monitor()` 给不出屏，
-        // 就退回「离它最近的那一块」。这条路平时不走，所以留一行记录 —— 「我的灯
-        // 怎么跑到这边来了」得有个地方查。
-        _ => match nearest_screen(window.app_handle(), (position.x, position.y)) {
-            Some((bounds, _)) => {
-                config::append_hook_log(&format!(
-                    "{} [lamp] 当前屏幕不可用，({}, {}) 就近回到 {bounds:?}\n",
-                    config::utc_hms(),
-                    position.x,
-                    position.y,
-                ));
-                bounds
-            }
-            None => return,
-        },
+    let bounds = match screen_bounds(window) {
+        Some(bounds) => bounds,
+        None => return,
     };
 
     let to_physical = |size: (u16, u16)| {
@@ -489,6 +511,28 @@ mod tests {
         assert_eq!(nearest_index(&areas, (-2000, 540)), Some(1), "只出界一点，还是副屏");
         assert_eq!(nearest_index(&areas, (-3000, 540)), Some(1), "更左仍然是副屏最近");
         assert_eq!(nearest_index(&[], (0, 0)), None, "一块屏都没有");
+    }
+
+    /// **多屏接缝**：一条加宽的灯跨在两块屏之间时，归属看**左上角**，不看面积。
+    ///
+    /// 这是「审批弹出来的时候灯跳到另一块屏」那条 bug 的判据本身：窗口从 154 宽
+    /// 加宽到 360 之后，大半面积伸进了右屏，`current_monitor()` 会答右屏，于是
+    /// 用右屏的边界去夹 —— 灯整体跳到接缝右侧。`nearest_index` 只看那一个角，
+    /// 尺寸怎么变都留在左屏。
+    ///
+    /// 「真的把灯拖过去」的反方向也钉住：左上角过了接缝就该换屏，否则灯会被
+    /// 一直拽回原来的屏、拖不走。
+    #[test]
+    fn a_window_straddling_the_seam_belongs_to_the_screen_under_its_top_left() {
+        let areas = [((0, 0), (1920, 1080)), ((1920, 0), (3840, 1080))];
+        // 贴在左屏右缘展开：左上角还在左屏内（(1860, 500)），右半已经伸进右屏
+        assert_eq!(nearest_index(&areas, (1860, 500)), Some(0), "接缝左侧归左屏");
+        // 再往右一个像素就过界了 —— 归属立刻切到右屏，灯才拖得走
+        assert_eq!(nearest_index(&areas, (1921, 500)), Some(1), "过了接缝归右屏");
+        // 左屏在左边时坐标是负的，接缝是 0：不能把负数四舍五入成「左屏」
+        let areas = [((-1920, 0), (0, 1080)), ((0, 0), (1920, 1080))];
+        assert_eq!(nearest_index(&areas, (-10, 500)), Some(0), "负坐标那一侧");
+        assert_eq!(nearest_index(&areas, (10, 500)), Some(1), "越过 0 就该换屏");
     }
 
     // ---- 贴边生长 -------------------------------------------------------------
