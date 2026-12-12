@@ -56,7 +56,13 @@ export function ApprovalBubble({ approvals, onDecide }: Props) {
 
   const shown = approvals.slice(0, MAX_APPROVAL_BUBBLES);
   return (
-    <div className="approvals">
+    /* `data-lamp-island`：整块气泡是「交互岛」，里面的按下既不拖窗口，也不算
+       「点了一下灯」（判据在 `SignalLamp.tsx` 的 `inIsland`）。没有它的话，
+       按住危险命令那枚「允许」0.8 秒，松手会同时触发灯的单击折叠 —— 用户报的
+       「长按允许结果把灯折了」就是这个。和牌尾那些 `stopMouse` 不重复：那是
+       逐元素拦冒泡，这里是根容器一个属性罩住整棵子树（气泡里的按钮是会变的，
+       三条审批、每条一排，逐个挂迟早漏）。 */
+    <div className="approvals" data-lamp-island="">
       {shown.map((approval) => {
         const danger = dangerLabel(m, approval.danger);
         const picking = reasonFor === approval.id;

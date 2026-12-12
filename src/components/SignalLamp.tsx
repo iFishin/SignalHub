@@ -189,6 +189,26 @@ function stopMouse(event: React.MouseEvent) {
 }
 
 /**
+ * 「交互岛」：挂了这个属性的区域里，按住**既不拖窗口、也不算单击**。
+ *
+ * 和上面 `stopMouse` 的分工：一个元素一个按钮的拦截适合牌尾那几枚小动作（它们
+ * 各自独立、数量固定）；而整块气泡是一串会变的东西（三条审批、每条一排按钮、
+ * 还能展开成理由选择器），逐个往上挂 `stopMouse` 迟早漏一个 —— 漏掉的那个就
+ * 会「按下去顺手把灯折了」。
+ *
+ * **为什么必须在 `mousedown` 这一步就判**：`useDragOrClick` 是「按下记原点 →
+ * 松手判单击」，按下时不记，后面 mousemove / mouseup 自然都当没发生过。审批那枚
+ * 「危险命令的允许」要按住 0.8 秒，按住期间鼠标挪一两像素是常态；如果只在
+ * `click` 上拦，那 0.8 秒的按下早把拖拽原点记下了，一口气松手就是「拖完再点一下」。
+ */
+const ISLAND_SELECTOR = "[data-lamp-island]";
+
+/** 这次按下是不是落在交互岛里。 */
+function inIsland(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(ISLAND_SELECTOR) !== null;
+}
+
+/**
  * 左键：拖窗口，或者单击。**没有长按**。
  *
  * 不能用 `data-tauri-drag-region`：它让系统在 mousedown 时接管鼠标，之后的
@@ -209,6 +229,7 @@ function useDragOrClick(onClick: () => void) {
   return {
     onMouseDown: (event: React.MouseEvent) => {
       if (event.button !== 0) return; // 只认主键
+      if (inIsland(event.target)) return; // 气泡里：不拖、也不算点灯
       origin.current = { x: event.clientX, y: event.clientY };
       dragging.current = false;
     },
@@ -224,11 +245,14 @@ function useDragOrClick(onClick: () => void) {
         getCurrentWindow().startDragging().catch(console.error);
       }
     },
-    onMouseUp: () => {
+    onMouseUp: (event: React.MouseEvent) => {
       const wasClick = origin.current !== null && !dragging.current;
       origin.current = null;
       dragging.current = false;
-      if (!wasClick) return;
+      // 松手同样要让开气泡：正常情况下原点在 `mousedown` 那步就没记（见上），
+      // 但**按下在灯上、松手在气泡上**（或者上次松手落在窗口外，原点留成了旧值）
+      // 时，这一下不该被算作「点灯」。
+      if (!wasClick || inIsland(event.target)) return;
       onClick();
     },
   };

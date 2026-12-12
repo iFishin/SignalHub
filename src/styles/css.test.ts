@@ -1297,6 +1297,32 @@ describe("审批气泡", () => {
     expect(blockOf(".approval-btn")).toContain("padding: 0 8px");
   });
 
+  /**
+   * **气泡里的按下不归灯管**（用户报的「长按允许，结果把灯折了」）。
+   *
+   * 危险命令那枚「允许」要按住 0.8 秒。`useDragOrClick` 是「按下记原点 → 松手
+   * 判单击」，所以那 0.8 秒的按下早把原点记下了，一松手就同时折灯。按住期间
+   * 鼠标挪一两像素也是常态 —— 只在 `click` 上拦根本来不及。
+   *
+   * 两端都要钉：属性没了拦不住，判据没了属性就是个摆设；而且判据必须在
+   * `mousedown` 里、在记原点**之前**。
+   */
+  it("气泡是交互岛：按住它不拖窗口，也不算点灯", () => {
+    expect(approvalBubbleSource, "气泡根上没挂 data-lamp-island").toContain(
+      "data-lamp-island",
+    );
+    expect(lampSource, "找不到交互岛的选择器").toContain(
+      'ISLAND_SELECTOR = "[data-lamp-island]"',
+    );
+    const start = lampSource.indexOf("function useDragOrClick");
+    expect(start).toBeGreaterThan(-1);
+    const drag = lampSource.slice(start);
+    const down = drag.slice(drag.indexOf("onMouseDown"), drag.indexOf("onMouseMove"));
+    expect(down, "onMouseDown 里没判交互岛").toContain("inIsland(event.target)");
+    // 顺序：先判岛、再记原点。反过来的话原点已经记下了，后面拦不住。
+    expect(down.indexOf("inIsland")).toBeLessThan(down.indexOf("origin.current ="));
+  });
+
   it("等待时长右对齐，数字等宽", () => {
     const rule = blockOf(".approval-wait");
     expect(rule, "找不到 .approval-wait").not.toBe("");
