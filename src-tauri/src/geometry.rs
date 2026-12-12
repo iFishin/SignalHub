@@ -71,7 +71,7 @@ pub(super) fn center_grow(
         None => target,
     };
     if (x, y) != (position.x, position.y) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        crate::move_lamp(window, (x, y));
     }
 }
 
@@ -157,14 +157,19 @@ pub(super) fn screen_bounds(window: &tauri::WebviewWindow) -> Option<Bounds> {
 /// **窗口能居中就居中**（`c` 归零），只有在工作区装不下时才把它挤到一边，那时把
 /// 挤掉的量还给内容 —— 牌子在任何情况下都不动，动的只有那块透明的窗口。
 ///
-/// 纵向只做夹紧、不做补偿：气泡挂在窗口底部（`bottom: var(--lamp-inset)`），
-/// 内容若往下补就会盖住气泡。贴到屏幕上 / 下边缘时窗口整体上移，牌跟着上移一截 ——
-/// 那是「气泡必须完整可见」的代价，比反过来（按钮掉出屏幕）好接受。
+/// 纵向补偿不了（内容若往下补就会盖住挂在底部的气泡），只能夹紧 —— 但**夹紧不是
+/// 幂等的**：贴到屏幕下边缘时窗口被顶上去一截，收拢那一帧若拿「当前（已经被顶上去
+/// 的）位置」当基准，上去的那截就永久留下了，一条审批答完灯就往上爬一截。
+///
+/// 所以纵向也换成锚点：`anchor_top` 是**气泡撑开之前**窗口的顶边，调用方跨帧记着它
+/// （`SharedGeometry::bubble_top`）。撑开、加高、收拢全都从这一个数重算，于是
+/// 每一帧都是幂等的，收拢时精确回到原处；真装不下时它也只是被夹紧，不累积。
 pub(super) fn place_for_bubble(
     position: (i32, i32),
     previous: (i32, i32),
     size: (i32, i32),
     shift: i32,
+    anchor_top: Option<i32>,
     bounds: Bounds,
 ) -> ((i32, i32), i32) {
     let ((left, top), (right, bottom)) = bounds;
@@ -175,7 +180,9 @@ pub(super) fn place_for_bubble(
     // 窗口比工作区还宽时 `right - size.0` 会小于 `left`，`clamp` 遇 min > max 会
     // panic —— 和 `clamp_to_area` 同款兜底：至少让左上角可见。
     let x = preferred.clamp(left, (right - size.0).max(left));
-    let y = position.1.clamp(top, (bottom - size.1).max(top));
+    // 没有锚点（这条路上第一次撑开）才退回当前位置：调用方那一帧就是要把它记下来。
+    let base = anchor_top.unwrap_or(position.1);
+    let y = base.clamp(top, (bottom - size.1).max(top));
     ((x, y), center - x - size.0 / 2)
 }
 
@@ -246,7 +253,7 @@ pub(super) fn keep_on_screen(
     };
     let (x, y) = clamp_to_area(anchored, size, bounds);
     if (x, y) != (position.x, position.y) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        crate::move_lamp(window, (x, y));
     }
 }
 
@@ -484,7 +491,7 @@ mod tests {
     #[test]
     fn a_bubble_in_the_middle_grows_around_the_sign() {
         let ((x, _), shift) =
-            place_for_bubble((800, 400), (100, 60), (320, 192), 0, SCREEN);
+            place_for_bubble((800, 400), (100, 60), (320, 192), 0, None, SCREEN);
         // 窗口中心仍然是 850（原来 800 + 50）
         assert_eq!(x + 320 / 2, 850, "窗口中心要留在原处");
         assert_eq!(shift, 0, "能对称长时不该让内容挪");
@@ -497,7 +504,7 @@ mod tests {
     #[test]
     fn a_bubble_at_the_right_edge_pushes_the_content_back() {
         let ((x, _), shift) =
-            place_for_bubble((1820, 400), (100, 60), (320, 192), 0, SCREEN);
+            place_for_bubble((1820, 400), (100, 60), (320, 192), 0, None, SCREEN);
         assert_eq!(x + 320, 1920, "右边贴齐工作区");
         assert_eq!(shift, 110, "被挤开的 110px 要还给内容");
         // 牌（原来中心 1870）一步都没动
@@ -507,7 +514,7 @@ mod tests {
     /// 贴左边缘同理，只是方向反过来 —— 偏移可以是**负**的（内容往左补）。
     #[test]
     fn a_bubble_at_the_left_edge_shifts_the_content_left() {
-        let ((x, _), shift) = place_for_bubble((0, 400), (100, 60), (320, 192), 0, SCREEN);
+        let ((x, _), shift) = place_for_bubble((0, 400), (100, 60), (320, 192), 0, None, SCREEN);
         assert_eq!(x, 0);
         assert_eq!(shift, -110);
         assert_eq!(x + 320 / 2 + shift, 50, "牌仍停在原来的中心 50");
@@ -522,18 +529,79 @@ mod tests {
         let start = (1820, 400);
         let small = (100, 60);
         let big = (320, 192);
-        let (grown, shift) = place_for_bubble(start, small, big, 0, SCREEN);
+        let (grown, shift) = place_for_bubble(start, small, big, 0, None, SCREEN);
         assert_eq!(shift, 110);
-        let (back, back_shift) = place_for_bubble(grown, big, small, shift, SCREEN);
+        let (back, back_shift) = place_for_bubble(grown, big, small, shift, Some(400), SCREEN);
         assert_eq!(back, start, "缩回去必须回到原来那个位置");
         assert_eq!(back_shift, 0, "回到能对称的状态，偏移要归零");
+    }
+
+    /// **屏幕中间那一圈最难**：那里 `shift` 一直是 0（窗口能对称长），于是「收拢」
+    /// 那一帧从数值上看和「本来就没有气泡」长得一模一样 —— 0.6.16 的版本就靠这两个
+    /// 数判断要不要走补偿路径，判断掉了，窗口只缩不改原点，牌永久左移半个差值
+    /// （用户报的「点了允许灯就跑了」）。
+    ///
+    /// 这条盯的是「这一趟往返在任何起始位置都是恒等」：不带偏移、中段那一大片都要
+    /// 一分不差地回去，而不只是贴边的那几个点。
+    #[test]
+    fn a_bubble_visit_is_a_round_trip_anywhere_on_the_screen() {
+        let small = (100, 60);
+        let big = (320, 192);
+        for x in (0..=1820).step_by(7) {
+            for y in [0, 300, 1040 - 60, 1040 - 192] {
+                let start = (x, y);
+                let (grown, shift) = place_for_bubble(start, small, big, 0, None, SCREEN);
+                // 撑开时内容中心必须一点没动
+                assert_eq!(
+                    grown.0 + big.0 / 2 + shift,
+                    start.0 + small.0 / 2,
+                    "撑开就动了：{start:?}"
+                );
+                // 收拢那一帧带着撑开前记下的锚点回来
+                let (back, back_shift) = place_for_bubble(grown, big, small, shift, Some(y), SCREEN);
+                assert_eq!(back.0, start.0, "横向没回到原位：{start:?}");
+                assert_eq!(back.1, start.1, "纵向没回到原位：{start:?}");
+                assert_eq!(back_shift, 0, "偏移要归零：{start:?}");
+            }
+        }
+    }
+
+    /// 贴下边缘：窗口为气泡长高会被顶上去，**顶上去的那截只在那期间存在**。
+    ///
+    /// 只夹紧、不记锚点的版本在这里会「一条审批答完，灯就往上爬一截」（爬 132px，
+    /// 答三条就爬到屏幕中间了）。
+    #[test]
+    fn a_bubble_at_the_bottom_edge_comes_back_down() {
+        let start = (800, 1040 - 60);
+        let small = (100, 60);
+        let big = (320, 192);
+        let (grown, shift) = place_for_bubble(start, small, big, 0, Some(start.1), SCREEN);
+        assert_eq!(grown.1, 1040 - 192, "气泡得完整可见，窗口顶上去");
+        assert_eq!(shift, 0);
+        let (back, _) = place_for_bubble(grown, big, small, shift, Some(start.1), SCREEN);
+        assert_eq!(back, start, "答完要回到原来那个位置");
+    }
+
+    /// 同一帧反复算（状态推送一秒好几次）必须**幂等**：拿上一帧的结果当输入，
+    /// 位置和偏移都不许再变。不然「每推送一次就挪一点」，看着就是灯自己在走。
+    #[test]
+    fn placing_the_bubble_twice_is_the_same_as_placing_it_once() {
+        let small = (100, 60);
+        let big = (320, 192);
+        for start in [(800, 400), (1820, 400), (0, 400), (800, 1040 - 60)] {
+            let (first, shift) = place_for_bubble(start, small, big, 0, Some(start.1), SCREEN);
+            let (again, again_shift) = place_for_bubble(first, big, big, shift, Some(start.1), SCREEN);
+            assert_eq!(again, first, "{start:?}");
+            assert_eq!(again_shift, shift, "{start:?}");
+        }
     }
 
     /// 窗口比工作区还宽：`clamp` 在 min > max 时会 panic，这条盯的是「别 panic」，
     /// 结果贴左上角、剩下的差额全给内容（牌至少还能看见）。
     #[test]
     fn a_bubble_wider_than_the_area_does_not_panic() {
-        let ((x, y), shift) = place_for_bubble((500, 400), (100, 60), (4000, 300), 0, SCREEN);
+        let ((x, y), shift) =
+            place_for_bubble((500, 400), (100, 60), (4000, 300), 0, None, SCREEN);
         assert_eq!((x, y), (0, 400));
         assert_eq!(shift, 550 - 2000, "中心 550 减去半个新宽度");
     }

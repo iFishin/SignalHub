@@ -163,11 +163,38 @@ struct Geometry {
     /// 内容就要在窗口里反向补回多少，牌才不动。这个数必须跨帧记住：下一次
     /// （气泡消失、窗口缩回去）要靠它反算「牌现在到底在什么位置」。
     bubble_shift: i32,
+    /// 上一次设下去的尺寸**带不带气泡**。
+    ///
+    /// 「气泡消失」那一帧必须走补偿路径，但那时 `bubble_h` 和 `bubble_shift`
+    /// **都已经是 0 了** —— 只按这两个数判断会掉进 `keep_on_screen`（它只夹紧、
+    /// 不补偿），窗口从 320 缩回折叠宽时左边缘不动，牌就永久左移半个差值
+    /// （用户报的「点了允许，灯的位置就跑了」）。所以这一位必须跨帧记着。
+    bubble_on: bool,
+    /// 气泡撑开**之前**窗口的顶边（物理像素），纵向的锚点。
+    ///
+    /// 纵向补不了（内容往下补会盖住挂在底部的气泡），只能夹紧；而夹紧不幂等 ——
+    /// 贴屏幕下边缘时窗口被顶上去一截，收拢那一帧要是拿「已经顶上去的位置」当
+    /// 基准，上去的那截就永久留下了。记着撑开前的那一条边，每帧都从它重算。
+    bubble_top: Option<i32>,
+    /// 最后一次**由我们自己**设下去的窗口位置（物理像素）。
+    ///
+    /// 窗口的 `Moved` 事件分不出「程序挪的」和「用户拖的」：贴合气泡、菜单居中、
+    /// 夹回屏内都会发一条。而 `wire_snap` 靠它判断「用户拖完了，该吸边」——
+    /// 把程序挪的那几条也算进去，答完审批 220ms 后就会有一只手把灯吸到边上，
+    /// 看着就是「灯自己又挪了一下」。留一份记录，对得上就跳过。
+    own_move: Option<(i32, i32)>,
 }
 
 impl Default for Geometry {
     fn default() -> Self {
-        Self { scale: 1.0, size: None, bubble_shift: 0 }
+        Self {
+            scale: 1.0,
+            size: None,
+            bubble_shift: 0,
+            bubble_on: false,
+            bubble_top: None,
+            own_move: None,
+        }
     }
 }
 
@@ -3242,15 +3269,19 @@ fn apply_window_size(
     // 和上次设下去的尺寸一样就收工。**这是热路径**：拿缓存比，不问窗口。
     // `force` 只在用户主动改设置时为 true —— 那条路上「缓存说没变」不可信，
     // 前端已经重画了，必须再设一次（见 `sync_layout`）。
-    let (previous, scale, shift) = {
+    let (previous, scale, shift, bubble_on, bubble_top) = {
         let handle = app.state::<SharedGeometry>();
         let mut geometry = handle.lock().expect("geometry poisoned");
+        // 「这一帧有没有气泡」要在早退之前记下来：尺寸没变的那一帧什么都不做，
+        // 但状态位必须跟当前事实一致，否则下一帧会照着旧结论选错路径。
+        let was_bubble = geometry.bubble_on;
+        geometry.bubble_on = bubble_h > 0;
         if !force && geometry.size == Some((width, height)) {
             return;
         }
         let previous = geometry.size;
         geometry.size = Some((width, height));
-        (previous, geometry.scale, geometry.bubble_shift)
+        (previous, geometry.scale, geometry.bubble_shift, was_bubble, geometry.bubble_top)
     };
 
     let _ = window.set_size(LogicalSize::new(width, height));
@@ -3271,15 +3302,54 @@ fn apply_window_size(
         // 菜单形态不画气泡，内容偏移必须归零：否则下次退出菜单，那块内容会被
         // 上一次审批留下的偏移顶着、牌不在窗口正中。
         set_bubble_shift(app, &window, 0, scale);
-    } else if bubble_h > 0 || shift != 0 {
-        // 审批气泡这条：窗口可以为卡片加宽，但**牌在屏幕上不许动**。
-        // 判据带上 `shift != 0`，是为了让「气泡消失、窗口缩回去」这一帧也走
-        // 这条补偿路径 —— 只按 `bubble_h` 判的话，缩回会退回 `keep_on_screen`，
-        // 而那时牌正被偏移顶着，一夹就停在别处（用几次就漂走了）。
-        place_bubble(app, &window, (width, height), previous, shift, scale);
+    } else if needs_bubble_geometry(bubble_h, shift, bubble_on) {
+        // 审批气泡这条：窗口可以为卡片加宽，但**牌在屏幕上不许动**（判据见
+        // `needs_bubble_geometry`）。`bubble_top` 是撑开前记下的那条顶边，
+        // 收拢时靠它把纵向也还原。
+        place_bubble(
+            app,
+            &window,
+            BubbleFrame {
+                size: (width, height),
+                previous,
+                shift,
+                open: bubble_h > 0,
+                top: bubble_top,
+            },
+            scale,
+        );
     } else {
         keep_on_screen(&window, width, height, previous, scale);
     }
+}
+
+/// 一帧气泡几何的输入。凑成一个结构体只是为了让 `place_bubble` 的参数不至于
+/// 长到 clippy 也要说话（8 个），并不是「有状态的东西」。
+#[derive(Clone, Copy)]
+struct BubbleFrame {
+    /// 这一帧要设下去的逻辑尺寸。
+    size: (u16, u16),
+    /// 上一帧设下去的（用来反算牌现在在哪儿）。
+    previous: Option<(u16, u16)>,
+    /// 上一帧让出去的内容偏移（物理像素）。
+    shift: i32,
+    /// 这一帧还有没有气泡（纵向锚点留着还是作废）。
+    open: bool,
+    /// 撑开前窗口的顶边（物理像素）。
+    top: Option<i32>,
+}
+
+/// 这一帧要不要走「气泡」那条几何路径（`place_bubble`）而不是 `keep_on_screen`。
+///
+/// 判据是**三个「或」**，缺一个就有一类漏网：
+/// - `bubble_h > 0`：气泡刚出现 / 又多了一条，窗口要长；
+/// - `shift != 0`：上一次撑开时窗口被屏幕挤过，牌正被偏移顶着；
+/// - `was_bubble`：**气泡刚消失的那一帧**。这时 `bubble_h` 和 `shift` 都已经归零，
+///   前两条全不成立 —— 0.6.16 就漏在这里：它掉进 `keep_on_screen`，而那一条只夹紧
+///   不改原点，窗口从 320 缩回折叠宽时左边缘不动，牌就永久左移半个差值。
+///   （中段最明显，因为贴边时 `shift != 0` 恰好把那一路救了回来。）
+fn needs_bubble_geometry(bubble_h: u16, shift: i32, was_bubble: bool) -> bool {
+    bubble_h > 0 || shift != 0 || was_bubble
 }
 
 /// 气泡把窗口加宽 / 缩回时，**牌在屏幕上不动**。几何在
@@ -3297,12 +3367,10 @@ fn apply_window_size(
 fn place_bubble(
     app: &tauri::AppHandle,
     window: &tauri::WebviewWindow,
-    size: (u16, u16),
-    previous: Option<(u16, u16)>,
-    shift: i32,
+    frame: BubbleFrame,
     scale: f64,
 ) {
-    let (Some(previous), Ok(position)) = (previous, window.outer_position()) else {
+    let (Some(previous), Ok(position)) = (frame.previous, window.outer_position()) else {
         return;
     };
     let Some(bounds) = geometry::screen_bounds(window) else {
@@ -3314,18 +3382,42 @@ fn place_bubble(
             (h as f64 * scale).round() as i32,
         )
     };
+    // 纵向的锚点是**撑开前**那条边。第一次撑开时还没有，就拿当下的位置充当 ——
+    // 并且立刻记下来：后面每一帧（加高一条、收拢）都从这一个数重算，不层层传递。
+    let anchor = frame.top.unwrap_or(position.y);
     let ((x, y), next) = geometry::place_for_bubble(
         (position.x, position.y),
         to_physical(previous),
-        to_physical(size),
-        shift,
+        to_physical(frame.size),
+        frame.shift,
+        Some(anchor),
         bounds,
     );
     // 先补内容、再动窗口：见上面那段的第 1 步。
     set_bubble_shift(app, window, next, scale);
-    if (x, y) != (position.x, position.y) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    {
+        let handle = app.state::<SharedGeometry>();
+        let mut geometry = handle.lock().expect("geometry poisoned");
+        // 撑着的期间记锚点（`true`），收拢之后就作废（`false`）—— 下次撑开
+        // 重新取一次当下的位置，不会用到上一轮气泡留下的旧数。
+        geometry.bubble_top = if frame.open { Some(anchor) } else { None };
     }
+    if (x, y) != (position.x, position.y) {
+        move_lamp(window, (x, y));
+    }
+}
+
+/// 移动主灯窗，**并记下「这个位置是我们自己设的」**（见 `Geometry::own_move`）。
+///
+/// 所有程序性移动都走这里：贴合审批气泡、菜单居中、夹回屏内、贴边吸附。用户拖动
+/// 走的是系统原生拖动，不经过这儿 —— 那份记录正是两者的分界线。
+fn move_lamp(window: &tauri::WebviewWindow, position: (i32, i32)) {
+    window
+        .app_handle()
+        .state::<SharedGeometry>()
+        .lock_or_recover()
+        .own_move = Some(position);
+    let _ = window.set_position(tauri::PhysicalPosition::new(position.0, position.1));
 }
 
 /// 把「内容要在窗口里右移多少」写进 CSS 变量 `--bubble-shift`（见 `lamp.css`）。
@@ -3582,6 +3674,11 @@ fn wire_main_window(app: &tauri::App) {
 /// mouseup 会被拖动自己的事件循环吃掉、未必回得到 webview。改成听 `Moved` —— 拖动
 /// 过程中它一路都在发，那就**等它安静 `SNAP_SETTLE_MS`**：这期间没有新的 `Moved`
 /// 才动手（靠后台线程醒来后比一次「位置还是不是刚才那个」来判断）。
+///
+/// **同一条事件还兼管两件事**（都在吸边判断之前）：把「程序自己挪的」筛掉，
+/// 以及让气泡的纵向锚点跟着用户拖动走。前者是必须的：贴合气泡、菜单居中这些
+/// 移动也会发 `Moved`，被当成「用户拖完了」，220ms 后就会把灯吸到边上 —— 用户
+/// 看到的正是「点了允许，灯自己挪了一下」。
 fn wire_snap(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let app = app.clone();
     // 闭包里要用 `window`，但调用 `on_window_event` 本身又借着它 —— 所以先单独克隆
@@ -3591,12 +3688,27 @@ fn wire_snap(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
         let tauri::WindowEvent::Moved(moved) = event else {
             return;
         };
+        let moved = (moved.x, moved.y);
+        {
+            let state = app.state::<SharedGeometry>();
+            let mut geometry = state.lock_or_recover();
+            // 这个位置是我们自己刚设下去的：不是用户在拖，两件事都跳过。
+            if geometry.own_move == Some(moved) {
+                return;
+            }
+            // 用户在拖。气泡正撑着的时候，收拢时要回到的那条顶边得跟着走 ——
+            // 否则答完那条审批，灯会跳回拖动之前的高度。
+            if geometry.bubble_on {
+                geometry.bubble_top = Some(moved.1);
+            }
+            // 之前那一次程序移动的记录作废：用户已经把它挪到别处了。
+            geometry.own_move = None;
+        }
         if !current_settings(&app).snap_to_edge {
             return;
         }
         // 先记下候选位置、丢到后台线程去等：事件回调在事件循环上，在这儿 `sleep`
         // 会把整个界面卡住。
-        let moved = (moved.x, moved.y);
         let app = app.clone();
         let window = handle.clone();
         std::thread::spawn(move || {
@@ -3639,7 +3751,9 @@ fn snap_window(window: &tauri::WebviewWindow) {
     let size = (size.width as i32, size.height as i32);
     let snapped = snap_to_edges((position.x, position.y), size, bounds, SNAP_THRESHOLD_PX);
     if snapped != (position.x, position.y) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(snapped.0, snapped.1));
+        // 这一步也算「程序挪的」：否则它自己又会给自己排一次吸边（虽然结果是同一个
+        // 位置，但白等 220ms、还多一次 `Moved`）。
+        move_lamp(window, snapped);
     }
 }
 
@@ -4081,6 +4195,27 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use super::PoisonRecover;
+    use super::needs_bubble_geometry;
+
+    /// 审批气泡「收拢」那一帧必须走补偿路径 —— 而那一帧**两个数都是 0**。
+    ///
+    /// 这是「点了允许，灯的位置就跑了」的判据：少了 `was_bubble` 这一位，
+    /// 收拢会掉进 `keep_on_screen`（只夹紧、不改原点），窗口缩回折叠宽时左边缘
+    /// 不动，牌就停在半个差值以外。
+    #[test]
+    fn the_closing_frame_still_needs_the_bubble_path() {
+        // 撑开 / 加高：气泡高度还在
+        assert!(needs_bubble_geometry(132, 0, false), "刚撑开");
+        // 撑着、且窗口被屏幕挤过
+        assert!(needs_bubble_geometry(132, 96, true));
+        // 收拢：两个数都归零，只有「上一帧撑着」这一位能救回来
+        assert!(
+            needs_bubble_geometry(0, 0, true),
+            "收拢那一帧不能掉进 keep_on_screen"
+        );
+        // 真的没有气泡，就该走原来那条（夹紧 + 贴边长）
+        assert!(!needs_bubble_geometry(0, 0, false));
+    }
 
     /// 持锁 panic 毒化之后仍要能读出数据。UI 开关和设置快照都是「读多写少的快照」，
     /// 旧一点的数据远比整盏灯连锁崩好 —— issue #24 就是这么死的。
