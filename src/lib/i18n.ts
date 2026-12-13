@@ -996,6 +996,20 @@ export interface Messages {
    */
   hookPluginWritten: (path: string) => string;
   hookPluginRemoved: (path: string) => string;
+  /**
+   * 「写进去了，但它还没读到」：hook 是**智能体启动时**读一次的。
+   *
+   * 不并进 `hookResult`：那一行说的是「这次改了什么」（一次性的动作结果），
+   * 这一行说的是「什么时候才会生效」（配置的加载时机）。两件事都只有一句话，
+   * 但用户真正卡住的是后一句 —— 反馈里「点了接入不生效、重启一下就好了」
+   * 全是这一条。
+   */
+  hookRestartHint: (agent: string) => string;
+  /**
+   * 同一件事的**另一面**：卸载只改文件，还开着的那几个窗口里仍留着旧 hook，
+   * 会继续上报。不说这一句，用户会看到「未接入」的徽章和还在亮的灯。
+   */
+  hookUninstallHint: (agent: string) => string;
 
   // 转发页
   noHooks: string;
@@ -2325,7 +2339,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
 
     agentsTitle: "智能体接入",
     agentsHint:
-      "把 hook 写进智能体自己的配置文件，重启那个智能体就会开始上报状态。只动 hooks 这一个键，写之前先把整个文件备份一份，随时可以卸载。",
+      "把 hook 写进智能体自己的配置文件，只动 hooks 这一个键，写之前先把整个文件备份一份，随时可以卸载。要注意的是：**hook 是它在启动时读一次的**，已经开着的窗口读不到 —— 重开那个智能体（不是重开这台电脑）才会开始上报。",
     agentInstalled: "已接入",
     agentDetected: "检测到，未接入",
     agentMissing: "未检测到",
@@ -2377,7 +2391,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     agentReceiptAgo: (age, state) => `最近上报 ${age}前 · ${state}`,
     agentReceiptCount: (n) => `本次运行 ${n} 条`,
     agentReceiptNever:
-      "还没有收到过它的上报 —— 用它一次；要是灯还是不亮，看下面「最近的 hook 调用」有没有行。",
+      "还没有收到过它的上报 —— 在它那里发一句话试试；要是灯还是不亮，看下面「最近的 hook 调用」有没有行。",
     systemSourcesTitle: "系统信号源",
     systemSourcesHint:
       "上报时声明了 source: system 的信号源 —— 内置采集器（会议中、备份中……）会是这一组；你自己盯系统状态的脚本也放这儿。",
@@ -2424,7 +2438,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     approveSectionTitle: "从灯上审批",
     approveTools: "允许在灯上批准",
     approveToolsHint:
-      "开着的时候，智能体要问你批准某个工具调用，确认框就搬到灯上：灯上弹一条气泡，点「允许」或「拒绝」。这是唯一会改变智能体行为的开关 —— 它会**等你**（Claude Code 最多 45 秒），没人点就交回终端里的确认框。命令全文只出现在本机这个窗口里，状态上报仍然只有那个短词。",
+      "开着的时候，智能体要问你批准某个工具调用，确认框就搬到灯上：灯上弹一条气泡，点「允许」或「拒绝」。这是唯一会改变智能体行为的开关 —— 它会**等你**（Claude Code 最多 45 秒），没人点就交回终端里的确认框。命令全文只出现在本机这个窗口里，状态上报仍然只有那个短词。Claude Code 这条由我们代写进它的配置，而它只在启动时读一次 —— **已经开着的会话不会开始拦**，重开一次才生效。",
     approveSectionHint:
       "这一项不挑智能体：Claude Code 由 SignalHub 代装（开关打开时顺手写进它的配置），别家用下面那段提示词自己接 —— 接法各家不同，所以给的是提示词而不是一张「支持清单」。开关是**唯一的总闸**：关着的时候，不管谁问（Claude Code 的 hook、signalhub ask、你自己写的 wrapper）都拿不到决定，只能按各自的保守默认处理。",
     approvalPromptTitle: "让智能体自己接审批",
@@ -2486,6 +2500,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     },
     hookPluginWritten: (path) => `已写入插件：${path}`,
     hookPluginRemoved: (path) => `已删除插件：${path}`,
+    hookRestartHint: (agent) =>
+      `重开 ${agent} 后才会读到 —— hook 是它启动时读一次的，已经开着的窗口读不到这份新配置。`,
+    hookUninstallHint: (agent) =>
+      `配置里已经摘干净了，但还开着的那些窗口留着启动时的快照，会继续上报 —— 重开 ${agent} 才彻底停。`,
 
     noHooks: "还没有钩子。加一条，就能在状态变化时 POST 到某个地址或跑一条命令。",
     hookN: (n) => `钩子 ${n}`,
@@ -3747,7 +3765,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
 
     agentsTitle: "Connect an agent",
     agentsHint:
-      "SignalHub writes hooks into the agent's own config file. Restart the agent and it starts reporting. It only touches the hooks key, backs the file up first, and can be undone any time.",
+      "SignalHub writes hooks into the agent's own config file. It only touches the hooks key, backs the file up first, and can be undone any time. One thing to know: **the agent reads hooks once at startup**, so a window that is already open will not see them — restart that agent (not the whole machine) and it starts reporting.",
     agentInstalled: "Installed",
     agentDetected: "Detected, not installed",
     agentMissing: "Not detected",
@@ -3799,7 +3817,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     agentReceiptAgo: (age, state) => `Last report ${age} ago · ${state}`,
     agentReceiptCount: (n) => `${n} this run`,
     agentReceiptNever:
-      "No report received from it yet — use it once; if the lamp stays dark, check Recent hook calls below for a line.",
+      "No report received from it yet — send it a prompt; if the lamp stays dark, check Recent hook calls below for a line.",
     systemSourcesTitle: "System sources",
     systemSourcesHint:
       "Sources that declared source: system when reporting — the built-in collectors (in a meeting, backing up, …) will land here, and so can your own scripts that watch the machine.",
@@ -3845,7 +3863,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     approveSectionTitle: "Approve from the lamp",
     approveTools: "Allow approving on the lamp",
     approveToolsHint:
-      "While this is on, when an agent wants to ask you to approve a tool call the confirmation box moves onto the lamp: a bubble appears, and you click Allow or Deny. This is the only switch that changes how the agent behaves — it **waits for you** (Claude Code: up to 45 seconds); if nobody answers, the question goes back to the terminal. The full command appears only in this local window; what gets reported is still just the short phrase.",
+      "While this is on, when an agent wants to ask you to approve a tool call the confirmation box moves onto the lamp: a bubble appears, and you click Allow or Deny. This is the only switch that changes how the agent behaves — it **waits for you** (Claude Code: up to 45 seconds); if nobody answers, the question goes back to the terminal. The full command appears only in this local window; what gets reported is still just the short phrase. For Claude Code this is written into its config for you, and it only reads that at startup — **a session that is already open will not start asking**, so restart it once.",
     approveSectionHint:
       "This one is not tied to a single agent: SignalHub installs it for Claude Code (the switch writes that hook into its config), and other agents use the prompt below to wire themselves up — the mechanics differ per agent, so what you get is a prompt, not a support list. The switch is the **one gate**: while it is off, nobody gets a decision (Claude Code's hook, signalhub ask, a wrapper of your own) and every caller falls back to its own conservative default.",
     approvalPromptTitle: "Let the agent wire up approval",
@@ -3910,6 +3928,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     },
     hookPluginWritten: (path) => `Plugin written: ${path}`,
     hookPluginRemoved: (path) => `Plugin removed: ${path}`,
+    hookRestartHint: (agent) =>
+      `Only takes effect once you restart ${agent} — it reads hooks once at startup, so a window that is already open will not see this.`,
+    hookUninstallHint: (agent) =>
+      `The config is clean, but any window still open keeps the snapshot it read at startup and will keep reporting — restart ${agent} to stop it.`,
 
     noHooks: "No hooks yet. Add one to POST to a URL or run a command on state changes.",
     hookN: (n) => `Hook ${n}`,

@@ -70,6 +70,7 @@ import {
   useCustomAgents,
   useHookLog,
   useReceipts,
+  wroteSomething,
   type AgentStatus,
   type CustomAgentsInfo,
   type HookChange,
@@ -5255,6 +5256,26 @@ export function SettingsPanel({ snapshot }: Props) {
                                     already: change.already.length,
                                     removed: change.removed_handlers,
                                   })}
+                            </span>
+                          )}
+                          {/* **写进去了，但它还没读到。** 这是「点了接入不生效、
+                              重启一下就对了」的全部原因：我们只往配置文件里写，而智能体
+                              只在**启动时**读一次 hooks（进程里存的是启动那一刻的快照，
+                              外面改了它看不见）。而徽章读的是「文件里有没有我们的命令」，
+                              所以这一刻它已经在说「已接入」了 —— 不把加载时机讲出来，
+                              界面就是在撒谎。
+                              挂着 `agent.installed`：卸载之后不能再劝人重开。 */}
+                          {change && agent.installed && wroteSomething(change) && (
+                            <span className="agent-result muted-text">
+                              {m.hookRestartHint(agent.name)}
+                            </span>
+                          )}
+                          {/* **卸载的另一半**：我们只把命令从文件里摘掉了，还开着的
+                              窗口留着启动时的快照，会继续调用它、继续上报。不说这一句，
+                              用户会看到「未接入」的徽章和还在亮的灯，然后以为卸载没成功。 */}
+                          {change && !agent.installed && change.removed_handlers > 0 && (
+                            <span className="agent-result muted-text">
+                              {m.hookUninstallHint(agent.name)}
                             </span>
                           )}
                           {/* **「它到底有没有在报」—— 这一页此前唯一缺的东西。**

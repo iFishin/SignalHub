@@ -147,6 +147,17 @@ export interface HookChange {
 }
 
 /**
+ * 这一次接入到底改动了配置文件没有。
+ *
+ * 「已是最新、无需改动」（`already` 那一批）也算一次成功的接入，但那时**不该**
+ * 跟着劝人重开智能体：用户会以为刚才那一下没生效、或者以为每次都要重启。
+ * 判据只看**真的写了什么**：新增 / 原地更新的事件，或者插件文件。
+ */
+export function wroteSomething(change: HookChange): boolean {
+  return change.plugin !== null || change.added.length > 0 || change.updated.length > 0;
+}
+
+/**
  * 机器上有哪些智能体、我们接入了哪些。
  *
  * 只在挂载时取一次，接入 / 卸载后由调用方手动 `refresh()` —— 这份列表不像状态
