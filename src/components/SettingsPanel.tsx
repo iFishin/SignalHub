@@ -70,6 +70,7 @@ import {
   useCustomAgents,
   useHookLog,
   useReceipts,
+  predatingPid,
   wroteSomething,
   type AgentStatus,
   type CustomAgentsInfo,
@@ -2419,7 +2420,13 @@ export function SettingsPanel({ snapshot }: Props) {
   const [busyAgent, setBusyAgent] = useState<string | null>(null);
   // 每个智能体最近一次接入 / 卸载改了什么，就地显示一行结果 —— 这是用户唯一
   // 能看到「刚才那下到底做了什么」的地方。
-  const [agentChanges, setAgentChanges] = useState<Record<string, HookChange>>({});
+  //
+  // **连时刻一起记**：回执里带着上报方的 pid 和「第一次看到这个 pid」的时刻，
+  // 两者一比就能判出「它现在跑着的那个进程是在写入之前起的」（见 `predatingPid`）。
+  // 没有这个时刻，只能千篇一律地说「重开才生效」—— 而多数时候用户已经重开过了。
+  const [agentChanges, setAgentChanges] = useState<
+    Record<string, { change: HookChange; at: number }>
+  >({});
   // 「试一下」的结果，按 id 就地显示一行 —— 它回答的是「现在这条链路还通不通」，
   // 和上面的回执（「最近有没有在报」）是两个问题。
   const [probeResults, setProbeResults] = useState<Record<string, ProbeOutcome>>({});
@@ -2517,7 +2524,7 @@ export function SettingsPanel({ snapshot }: Props) {
    * 「未接入」）。
    */
   const finishAgentChange = (agent: AgentStatus) => (change: HookChange) => {
-    setAgentChanges((prev) => ({ ...prev, [agent.id]: change }));
+    setAgentChanges((prev) => ({ ...prev, [agent.id]: { change, at: Date.now() } }));
     refreshAgents();
     // 回执也要重取：装完之后那一行该立刻从「没有回执」变成真实状态，而
     // 「刚接入」这几秒里它多半还是「还没有收到过它的上报」——那正是实话。
@@ -2570,7 +2577,10 @@ export function SettingsPanel({ snapshot }: Props) {
       .then((change) => {
         if (!change) return;
         // 能替用户写配置的只有 Claude Code 一家，所以结果就记在它名下。
-        setAgentChanges((prev) => ({ ...prev, "claude-code": change }));
+        setAgentChanges((prev) => ({
+          ...prev,
+          "claude-code": { change, at: Date.now() },
+        }));
       })
       .finally(() => {
         // 无论改没改配置，列表和回执都要重取：`installed` / `http` / 回执那一行
@@ -5194,8 +5204,13 @@ export function SettingsPanel({ snapshot }: Props) {
                   <p className="hint">{m.agentsHint}</p>
                   {sortedAgents.map((agent) => {
                     const busy = busyAgent === agent.id;
-                    const change = agentChanges[agent.id];
+                    const written = agentChanges[agent.id];
+                    const change = written?.change;
                     const receipt = receiptFor(agent.id);
+                    // 有 pid 做证据时那句提示会更具体（「它现在跑着的那个进程」），
+                    // 没有就退回原理层的那一句。判据在 `predatingPid`（带单测）：
+                    // 只能证伪，判不出来就闭嘴。
+                    const stalePid = predatingPid(receipt, written?.at ?? 0, now);
                     const status = agent.installed
                       ? m.agentInstalled
                       : agent.detected
@@ -5267,7 +5282,9 @@ export function SettingsPanel({ snapshot }: Props) {
                               挂着 `agent.installed`：卸载之后不能再劝人重开。 */}
                           {change && agent.installed && wroteSomething(change) && (
                             <span className="agent-result muted-text">
-                              {m.hookRestartHint(agent.name)}
+                              {stalePid !== null
+                                ? m.hookRestartSeen(agent.name, stalePid)
+                                : m.hookRestartHint(agent.name)}
                             </span>
                           )}
                           {/* **卸载的另一半**：我们只把命令从文件里摘掉了，还开着的
@@ -5275,7 +5292,9 @@ export function SettingsPanel({ snapshot }: Props) {
                               用户会看到「未接入」的徽章和还在亮的灯，然后以为卸载没成功。 */}
                           {change && !agent.installed && change.removed_handlers > 0 && (
                             <span className="agent-result muted-text">
-                              {m.hookUninstallHint(agent.name)}
+                              {stalePid !== null
+                                ? m.hookUninstallSeen(agent.name, stalePid)
+                                : m.hookUninstallHint(agent.name)}
                             </span>
                           )}
                           {/* **「它到底有没有在报」—— 这一页此前唯一缺的东西。**

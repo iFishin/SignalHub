@@ -30,7 +30,15 @@ function agent(id: string, over: Partial<AgentStatus> = {}): AgentStatus {
 }
 
 function receipt(last_epoch_ms: number): Receipt {
-  return { agent: "claude-code", last_epoch_ms, state: "working", source: "agent", count: 3 };
+  return {
+    agent: "claude-code",
+    last_epoch_ms,
+    state: "working",
+    source: "agent",
+    count: 3,
+    pid: 0,
+    pid_since_ms: 0,
+  };
 }
 
 function base(over: Partial<HealthInput> = {}): HealthInput {

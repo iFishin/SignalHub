@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { MESSAGES, type Lang } from "./i18n";
-import { wroteSomething, type HookChange } from "./useAgents";
+import { predatingPid, wroteSomething, type HookChange, type Receipt } from "./useAgents";
 import panelSource from "../components/SettingsPanel.tsx?raw";
 
 const LANGS: Lang[] = ["zh", "en"];
@@ -33,6 +33,22 @@ function change(patch: Partial<HookChange> = {}): HookChange {
     config: "/tmp/x.json",
     backup: null,
     plugin: null,
+    ...patch,
+  };
+}
+
+const NOW = 1_700_000_000_000;
+
+/** 一条正常的回执（刚报过），各条用例只覆盖自己关心的字段。 */
+function receipt(patch: Partial<Receipt> = {}): Receipt {
+  return {
+    agent: "claude-code",
+    last_epoch_ms: NOW - 1_000,
+    state: "working",
+    source: "agent",
+    count: 5,
+    pid: 4242,
+    pid_since_ms: NOW - 60_000,
     ...patch,
   };
 }
@@ -60,7 +76,11 @@ describe("接入之后要不要重开智能体", () => {
       at,
     );
     expect(gate, "这句话没挂在「已接入」的判据里").toBeGreaterThan(-1);
-    expect(at - gate).toBeLessThan(200);
+    // 两种说法（有 pid 证据 / 只说原理）必须挂在同一个判据里：漏一个，用户就会在
+    // 同一种情形下看到两种强度的提示，还找不到规律。
+    const block = panelSource.slice(gate, gate + 400);
+    expect(block, "确凿版没挂进同一块").toContain("m.hookRestartSeen(");
+    expect(block, "原理版没挂进同一块").toContain("m.hookRestartHint(");
   });
 
   it("只有真的写了东西才劝人重开", () => {
@@ -85,7 +105,45 @@ describe("接入之后要不要重开智能体", () => {
     // 反向判据：这句只在**未接入**时出现，装好了还劝人重开就自相矛盾
     const gate = panelSource.lastIndexOf("change && !agent.installed", at);
     expect(gate, "这句话没挂在「已卸载」的判据里").toBeGreaterThan(-1);
-    expect(at - gate).toBeLessThan(200);
+    const block = panelSource.slice(gate, gate + 400);
+    expect(block, "确凿版没挂进同一块").toContain("m.hookUninstallSeen(");
+    expect(block, "原理版没挂进同一块").toContain("m.hookUninstallHint(");
+  });
+
+  /**
+   * **判据只能证伪，不能证实。**
+   *
+   * 回执里有 pid 和「第一次看到这个 pid」的时刻，两者一比就能判出「它现在跑着的
+   * 那个进程是不是在写入之前就起来了」。判不出来的所有分支都必须回 `null`
+   * （默默用原理版那句），因为「我说不清」不是「它读不到」。
+   */
+  it("先起的进程才认，判不出来就闭嘴", () => {
+    // 这个进程在写入前 60 秒就在报了 → 确实是旧的，指名道姓说出来
+    expect(predatingPid(receipt(), NOW - 30_000, NOW)).toBe(4242);
+
+    // 写入之后才第一次见到这个 pid：可能重开过，也可能只是老 CLI 第一次带 pid。
+    // 两种都不该劝人重开。
+    expect(predatingPid(receipt({ pid_since_ms: NOW - 10_000 }), NOW - 30_000, NOW)).toBeNull();
+    // 中间那条边界：正同一刻不算「之前」
+    expect(predatingPid(receipt({ pid_since_ms: NOW }), NOW, NOW)).toBeNull();
+
+    // 三个「不知道」：没回执、没 pid、起算时刻是 0（老文件 / 老 CLI）
+    expect(predatingPid(undefined, NOW - 30_000, NOW)).toBeNull();
+    expect(predatingPid(receipt({ pid: 0 }), NOW - 30_000, NOW)).toBeNull();
+    expect(predatingPid(receipt({ pid_since_ms: 0 }), NOW - 30_000, NOW)).toBeNull();
+
+    // 早就不报了：那个进程可能早就退了，pid 甚至可能已经被系统给了别人
+    const stale = receipt({ last_epoch_ms: NOW - 11 * 60 * 1000 });
+    expect(predatingPid(stale, NOW - 30_000, NOW)).toBeNull();
+  });
+
+  it("确凿版也要点名重开，并且把 pid 说出来", () => {
+    for (const lang of LANGS) {
+      const text = MESSAGES[lang].hookRestartSeen("Cursor", 4242);
+      expect(text, lang).toContain("4242");
+      expect(text, lang).toContain("Cursor");
+      expect(text, lang).toMatch(/restart|重开/i);
+    }
   });
 
   it("回执那行不再说「用它一次」—— 那种情形用它没用", () => {

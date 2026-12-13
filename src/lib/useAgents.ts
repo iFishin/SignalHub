@@ -94,6 +94,16 @@ export interface Receipt {
   source: string;
   /** 本次运行以来收到多少条 */
   count: number;
+  /**
+   * 最后一次上报带的**智能体进程号**。`0` = 没带（HTTP 上报、自定义脚本、老版本
+   * CLI 都这样）。
+   *
+   * 用途只有一个，见 `predatingPid`：判断「它现在跑着的那个进程，是不是在这一轮
+   * 接入之前就起来了」。是的话那个进程手里还是启动时读的旧 hooks。
+   */
+  pid: number;
+  /** **第一次看到这个 pid** 的时刻（Unix 毫秒）。`0` = 不知道。 */
+  pid_since_ms: number;
 }
 
 /**
@@ -155,6 +165,41 @@ export interface HookChange {
  */
 export function wroteSomething(change: HookChange): boolean {
   return change.plugin !== null || change.added.length > 0 || change.updated.length > 0;
+}
+
+/**
+ * 回执多久之内才算「它现在还在跑」。
+ *
+ * 超过这个时间没有任何上报，就不能再声称「它现在跑着的那个进程」是哪一个了 ——
+ * 进程可能早就退了，pid 甚至可能已经被系统给了别人。宁可不说，也不能指着尸体检
+ * 讨。十分钟是随手取的：比常见的「一轮工作」长得多，又远短于一次午休。
+ */
+const RECENT_MS = 10 * 60 * 1000;
+
+/**
+ * **它现在跑着的那个进程，是不是在这一轮写入之前就起来了？**
+ *
+ * 是的话返回那个 pid，否则 `null`（什么都不该说）。判据全部来自回执，没有一次
+ * 系统调用：
+ *
+ * - `pid` / `pid_since_ms` 由 Rust 侧记（上报里的 `SIGNALHUB_PID`，换进程就重置）；
+ * - `pid_since_ms < writtenAt` 说明这个进程在写入之前就已经在报 —— 确实早于写入；
+ * - 反过来（`>=`）有两种可能：它重开过（那就没什么可劝的），或者它是老版本 CLI
+ *   第一次带 pid 上报（起算时刻偏晚）。两种情况都该闭嘴，所以一律 `null`。
+ *
+ * 三个「不知道」也必须闭嘴：没回执、没 pid、pid 起算时刻是 0（老文件）。
+ *
+ * 这条判断**只能证伪、不能证实**：`null` 不等于「它已经读到了」，只等于「我拿不出
+ * 证据说它读不到」。
+ */
+export function predatingPid(
+  receipt: Receipt | undefined,
+  writtenAt: number,
+  now: number,
+): number | null {
+  if (!receipt || !receipt.pid || !receipt.pid_since_ms) return null;
+  if (now - receipt.last_epoch_ms > RECENT_MS) return null;
+  return receipt.pid_since_ms < writtenAt ? receipt.pid : null;
 }
 
 /**

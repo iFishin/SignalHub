@@ -1023,7 +1023,10 @@ fn ingest_core(
     // 因为某种原因没能改变状态，用户也该看到「它确实调过我们」，这正是接入页
     // 要回答的问题。
     if let Some(agent) = report.agent.as_deref() {
-        ctx.receipts.record(agent, report.source_id(), report.state.name());
+        // 连进程号一起记：接入页要靠它回答「它现在跑着的那个进程，是不是在
+        // 这一次写入之前就起来了」（见 `receipts::StoredEntry::pid_since_ms`）。
+        ctx.receipts
+            .record(agent, report.source_id(), report.state.name(), report.pid);
     }
     // 兜底分组。**放在这里，因为这是唯一的上报入口** —— `/v1/state` 和
     // `/v1/sessions/{id}/state` 都走它，所以下面那两个 handler 不可能漏掉一个。

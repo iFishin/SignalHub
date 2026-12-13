@@ -1010,6 +1010,14 @@ export interface Messages {
    * 会继续上报。不说这一句，用户会看到「未接入」的徽章和还在亮的灯。
    */
   hookUninstallHint: (agent: string) => string;
+  /**
+   * 上面两句的**确凿版**：有回执的 pid 做证据，能直接指着那个进程说话。
+   *
+   * 分开写而不是把「pid 有就插进去」做成一句模板：这两句的结论强度不一样 ——
+   * 一句是「原理上会这样」，一句是「你这个进程就是这样」，语气也该不一样。
+   */
+  hookRestartSeen: (agent: string, pid: number) => string;
+  hookUninstallSeen: (agent: string, pid: number) => string;
 
   // 转发页
   noHooks: string;
@@ -2504,6 +2512,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       `重开 ${agent} 后才会读到 —— hook 是它启动时读一次的，已经开着的窗口读不到这份新配置。`,
     hookUninstallHint: (agent) =>
       `配置里已经摘干净了，但还开着的那些窗口留着启动时的快照，会继续上报 —— 重开 ${agent} 才彻底停。`,
+    hookRestartSeen: (agent, pid) =>
+      `它现在跑着的那个进程（pid ${pid}）在这次写入之前就在上报了 —— 手里还是启动时的旧 hooks，读不到这份新配置。重开 ${agent} 才会换过来。`,
+    hookUninstallSeen: (agent, pid) =>
+      `那个进程（pid ${pid}）还开着，手里仍留着启动时的旧 hooks —— 它会继续上报，重开 ${agent} 才停。`,
 
     noHooks: "还没有钩子。加一条，就能在状态变化时 POST 到某个地址或跑一条命令。",
     hookN: (n) => `钩子 ${n}`,
@@ -3932,6 +3944,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       `Only takes effect once you restart ${agent} — it reads hooks once at startup, so a window that is already open will not see this.`,
     hookUninstallHint: (agent) =>
       `The config is clean, but any window still open keeps the snapshot it read at startup and will keep reporting — restart ${agent} to stop it.`,
+    hookRestartSeen: (agent, pid) =>
+      `The process it is running right now (pid ${pid}) was already reporting before this write — it still holds the hooks it read at startup and will not see the new ones. Restart ${agent} to pick them up.`,
+    hookUninstallSeen: (agent, pid) =>
+      `That process (pid ${pid}) is still running with the hooks it read at startup — it will keep reporting until you restart ${agent}.`,
 
     noHooks: "No hooks yet. Add one to POST to a URL or run a command on state changes.",
     hookN: (n) => `Hook ${n}`,

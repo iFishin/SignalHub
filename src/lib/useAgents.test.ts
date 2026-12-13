@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { groupReceipts, type Receipt } from "./useAgents";
 
 function receipt(agent: string, source: string): Receipt {
-  return { agent, source, last_epoch_ms: 1, state: "working", count: 1 };
+  return { agent, source, last_epoch_ms: 1, state: "working", count: 1, pid: 0, pid_since_ms: 0 };
 }
 
 const KNOWN = new Set(["claude-code", "opencode"]);

@@ -49,6 +49,19 @@ struct StoredEntry {
     /// 空串在界面上落到「自定义」，正是「没声明」该有的待遇。
     #[serde(default)]
     source: String,
+    /// 最后一次上报带的**智能体进程号**（`SIGNALHUB_PID`，或 CLI 在 Windows 上
+    /// 沿父进程链找到的那个）。`0` = 没带：HTTP 上报、老版本 CLI、自定义脚本都这样。
+    ///
+    /// 用途只有一个：回答「它**现在跑着的那个进程**，是不是在这一次接入之前就起来了」。
+    /// 是的话，那个进程手里还是启动时读的旧 hooks —— 不管我们写了什么，它都读不到。
+    #[serde(default)]
+    pid: u32,
+    /// **第一次看到这个 pid** 的时刻（Unix 毫秒）。`0` = 不知道（老文件）。
+    ///
+    /// 这是「进程在写入之前就存在」的唯一证据：pid 变了（智能体重开过）就重置成
+    /// 此刻，所以它只会**偏晚**、不会偏早 —— 宁可不说，也不冤枉一个刚重开过的进程。
+    #[serde(default)]
+    pid_since_ms: u64,
 }
 
 #[derive(Default, Clone)]
@@ -61,6 +74,10 @@ struct Entry {
     /// **本次运行以来**的次数。刻意不落盘：它回答的是「它现在还在报吗」，而这个
     /// 问题的时效就是这一次运行。跨重启的总量在 `stats.json` 那边（按时长算的）。
     count: u64,
+    /// 见 `StoredEntry::pid`。
+    pid: u32,
+    /// 见 `StoredEntry::pid_since_ms`。
+    pid_since_ms: u64,
 }
 
 /// 给前端的视图。相对时间由前端算（它有一个会走的钟，Rust 这边没有）。
@@ -78,6 +95,10 @@ pub struct ReceiptView {
     pub source: String,
     /// 本次运行以来的上报条数。
     pub count: u64,
+    /// 见 `StoredEntry::pid`。`0` = 不知道。
+    pub pid: u32,
+    /// 见 `StoredEntry::pid_since_ms`。`0` = 不知道。
+    pub pid_since_ms: u64,
 }
 
 /// 每个信号源的「最近一次上报」。挂在应用状态里，上报路径和界面共用同一份。
@@ -124,6 +145,8 @@ impl Receipts {
                                 source: entry.source,
                                 // 次数不跨重启：它是「这次运行里还在报吗」
                                 count: 0,
+                                pid: entry.pid,
+                                pid_since_ms: entry.pid_since_ms,
                             },
                         )
                     })
@@ -144,7 +167,10 @@ impl Receipts {
     /// 记一次上报。**这是上报路径上的函数，所以它绝不能失败、也绝不能慢。**
     ///
     /// `source` 是上报方声明的那一类（见 `state::Report::source_id`），只用于界面分组。
-    pub fn record(&self, agent: &str, source: &str, state: &str) {
+    /// `pid` 是这个信号源**自己的进程号**（`Report::pid`）；带不上就传 `None`，
+    /// **绝不能拿它去清掉之前记下的那个** —— 同一次运行里 HTTP 上报和 hook 上报会
+    /// 交替出现，清掉之后就再也判不出「那个进程是接入之前起的」了。
+    pub fn record(&self, agent: &str, source: &str, state: &str, pid: Option<u32>) {
         let agent = agent.trim();
         // 空名字丢掉（上报里 `agent` 是可选字段，没写就是没有信号源可记）。
         // 除此之外**不认识的名字也照收**：这一层不认识智能体清单，也不该认识 ——
@@ -155,10 +181,22 @@ impl Receipts {
 
         let mut inner = self.inner.lock().expect("receipts poisoned");
         let entry = inner.agents.entry(agent.to_string()).or_default();
-        entry.last_epoch_ms = epoch_ms();
+        let now = epoch_ms();
+        entry.last_epoch_ms = now;
         entry.state = state.to_string();
         entry.source = source.to_string();
         entry.count = entry.count.saturating_add(1);
+        // 0 在 `Report::pid` 里就是「没有」，和 `None` 同等对待（入库时已经过滤过
+        // 一次，见 `state::Report` 的注释，这里是第二道闸）。
+        if let Some(pid) = pid.filter(|pid| *pid != 0) {
+            if entry.pid != pid || entry.pid_since_ms == 0 {
+                // 换了进程 = 智能体重开过，或者老文件里根本没记过：两种情况都从
+                // 此刻重新起算。**只往后挪、不往前挪** —— 这个数偏晚只是让我们
+                // 少说一句，偏早就会冤枉一个刚重开过的进程。
+                entry.pid_since_ms = now;
+            }
+            entry.pid = pid;
+        }
 
         // 名字是上报方给的：一个每次运行换名字的脚本能把它撑成无界的一张表，
         // 而这张表每 5 秒会被整份重写一遍（issue #16）。满了丢最久没报的那个。
@@ -193,6 +231,8 @@ impl Receipts {
                 state: entry.state.clone(),
                 source: entry.source.clone(),
                 count: entry.count,
+                pid: entry.pid,
+                pid_since_ms: entry.pid_since_ms,
             })
             .collect()
     }
@@ -214,6 +254,8 @@ fn save(inner: &Inner, path: Option<&std::path::Path>) {
                         last_epoch_ms: entry.last_epoch_ms,
                         state: entry.state.clone(),
                         source: entry.source.clone(),
+                        pid: entry.pid,
+                        pid_since_ms: entry.pid_since_ms,
                     },
                 )
             })
@@ -242,7 +284,7 @@ mod tests {
     fn the_agent_table_is_capped() {
         let receipts = Receipts::in_memory();
         for index in 0..(MAX_RECEIPTS + 10) {
-            receipts.record(&format!("agent-{index}"), "custom", "working");
+            receipts.record(&format!("agent-{index}"), "custom", "working", None);
         }
         assert_eq!(receipts.view().len(), MAX_RECEIPTS);
     }
@@ -286,8 +328,8 @@ mod tests {
     #[test]
     fn a_report_sets_the_time_state_and_count() {
         let receipts = in_memory();
-        receipts.record("opencode", "agent", "working");
-        receipts.record("opencode", "agent", "done");
+        receipts.record("opencode", "agent", "working", None);
+        receipts.record("opencode", "agent", "done", None);
 
         let view = receipts.view();
         assert_eq!(view.len(), 1);
@@ -303,8 +345,8 @@ mod tests {
     #[test]
     fn the_source_is_the_last_one_declared() {
         let receipts = in_memory();
-        receipts.record("watch-build", "custom", "working");
-        receipts.record("watch-build", "system", "working");
+        receipts.record("watch-build", "custom", "working", None);
+        receipts.record("watch-build", "system", "working", None);
 
         assert_eq!(receipts.view()[0].source, "system");
     }
@@ -332,8 +374,8 @@ mod tests {
     #[test]
     fn nameless_reports_are_ignored() {
         let receipts = in_memory();
-        receipts.record("", "custom", "working");
-        receipts.record("   ", "custom", "working");
+        receipts.record("", "custom", "working", None);
+        receipts.record("   ", "custom", "working", None);
         assert!(receipts.view().is_empty());
     }
 
@@ -345,7 +387,7 @@ mod tests {
 
         {
             let receipts = Receipts::with_path(Some(path.clone()));
-            receipts.record("claude-code", "agent", "permission");
+            receipts.record("claude-code", "agent", "permission", None);
             // 落盘是节流的，第一次记就会写（`saved` 从构造时起算，已过 5 秒是不可能的，
             // 所以这里显式催一次）
             save(
@@ -384,10 +426,79 @@ mod tests {
 
         // 构造时 `saved` 就是此刻，所以第一条也会被节流掉 —— 这正是要的行为：
         // 刚启动时不需要立刻写盘。
-        receipts.record("one", "custom", "working");
+        receipts.record("one", "custom", "working", None);
         assert!(
             !path.exists(),
             "刚记下的第一条不该立刻落盘（节流从构造时刻起算）"
         );
+    }
+
+    /// 进程号连同「第一次看到它」的时刻都要跨重启留下来。
+    ///
+    /// 这是接入页那句「它现在跑着的那个进程是在写入之前起的」的唯一依据：应用重启
+    /// 之后仍要能判，否则用户一改设置、重启一下 app，那句话就永远不出现了。
+    #[test]
+    fn the_pid_and_its_first_sighting_survive_a_restart() {
+        let dir = TempDir::new();
+        let path = dir.file("receipts.json");
+
+        let first = {
+            let receipts = Receipts::with_path(Some(path.clone()));
+            receipts.record("claude-code", "agent", "working", Some(4242));
+            save(&receipts.inner.lock().unwrap(), Some(path.as_path()));
+            receipts.view()[0].pid_since_ms
+        };
+        assert!(first > 0, "第一次看到这个 pid 的时刻要填上");
+
+        let reloaded = Receipts::with_path(Some(path));
+        let view = reloaded.view();
+        assert_eq!(view[0].pid, 4242, "进程号要跨重启");
+        assert_eq!(view[0].pid_since_ms, first, "起算时刻也要跨重启");
+    }
+
+    /// **换了 pid 就是智能体重开过**：起算时刻要重置成此刻，而不是留着上一个进程的。
+    ///
+    /// 这条是那个判据不冤枉人的关键 —— 用户按提示重开之后，新进程的起算时刻必须晚于
+    /// 写入时刻，那句「读不到新配置」才会自己消失。
+    #[test]
+    fn a_new_pid_restarts_the_clock() {
+        let receipts = in_memory();
+        receipts.record("claude-code", "agent", "working", Some(1));
+        let before = receipts.view()[0].pid_since_ms;
+        std::thread::sleep(Duration::from_millis(3));
+        receipts.record("claude-code", "agent", "working", Some(2));
+
+        let view = receipts.view();
+        assert_eq!(view[0].pid, 2);
+        assert!(
+            view[0].pid_since_ms > before,
+            "新进程要重新起算，否则重开之后还在劝人重开"
+        );
+    }
+
+    /// 带不上 pid 的上报**不能清掉**已经记下的那个：同一次运行里 HTTP 上报和 hook
+    /// 上报会交替出现，一清就再也判不出「那个进程是接入之前起的」了。
+    #[test]
+    fn a_pidless_report_keeps_the_known_pid() {
+        let receipts = in_memory();
+        receipts.record("claude-code", "agent", "working", Some(777));
+        let since = receipts.view()[0].pid_since_ms;
+        receipts.record("claude-code", "custom", "done", None);
+
+        let view = receipts.view();
+        assert_eq!(view[0].pid, 777, "不带 pid 的那条不该把它抹掉");
+        assert_eq!(view[0].pid_since_ms, since, "起算时刻也不该被改写");
+    }
+
+    /// `0` 在 `Report::pid` 里等于「没有」：别把它当成一个真的 pid 记下来，否则
+    /// 界面上会出现「pid 0」这种一句话都不成立的提示。
+    #[test]
+    fn pid_zero_is_treated_as_unknown() {
+        let receipts = in_memory();
+        receipts.record("claude-code", "agent", "working", Some(0));
+
+        let view = receipts.view();
+        assert_eq!(view[0].pid, 0);
+        assert_eq!(view[0].pid_since_ms, 0);
     }
 }
