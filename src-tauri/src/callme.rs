@@ -105,6 +105,23 @@ pub struct CallMeState {
 
 pub type SharedCallMe = Arc<Mutex<CallMeState>>;
 
+/// 一拍的结果。
+///
+/// `changed` 与 `fresh` 是**两个问题**，必须分开：首拉、换服务器、从 dev 占位交还
+/// 控制权都会让 `changed` 为真，但那些是历史或假数据 —— 拿 `changed` 去弹通知，
+/// 表现是「刚打开应用就收到十条『新』留言」。
+#[derive(Default)]
+pub struct Poll {
+    /// 状态有没有变（变了才广播）。和以前 `poll_once` 的返回值同一个含义。
+    pub changed: bool,
+    /// 这一拍**真正新到**的条数。首拉 / 换服务器记 0：那些不是「刚有人说话」。
+    pub fresh: usize,
+    /// 上面那些里最新的一条（通知正文要用它的正文）。
+    pub latest: Option<MessageView>,
+    /// 最新那条的来源名。来源可能已被彻底删除 —— 那就没有名字可写。
+    pub latest_label: Option<String>,
+}
+
 /// 「测试连接」的结果。不写进共享状态：它是一次性的探测。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Probe {
@@ -134,7 +151,8 @@ pub fn spawn(app: tauri::AppHandle, settings: crate::SharedSettings, state: Shar
                 .callme
                 .clone();
             let poll = config.poll_ms.clamp(MIN_CALLME_POLL_MS, MAX_CALLME_POLL_MS);
-            if poll_once(&config, &state) {
+            let outcome = poll_once(&config, &state);
+            if outcome.changed {
                 let snapshot = state.lock().expect("callme state poisoned").clone();
                 let _ = app.emit(CALLME_EVENT, snapshot);
                 // 灯上那格「信」是按未读数算尺寸的（见 `lib.rs` 的
@@ -143,39 +161,46 @@ pub fn spawn(app: tauri::AppHandle, settings: crate::SharedSettings, state: Shar
                 // 但窗口还是旧高度，被裁掉」。上面已经放掉了留言锁再进这里。
                 crate::relayout_for_mail(&app);
             }
+            // 通知放在广播**之后**：横幅和灯要同时亮，而通知那一句要走系统 API，
+            // 反过来做会让灯晚几十毫秒才变 —— 用户先看见横幅、再看见格子，很怪。
+            if outcome.fresh > 0 {
+                announce(&app, &settings, &outcome);
+            }
             std::thread::sleep(Duration::from_millis(poll));
         }
     });
 }
 
-/// 跑一拍。返回「状态有变化」——只有变化才广播，别每 15 秒都推一份相同的快照。
-fn poll_once(config: &CallMeConfig, state: &SharedCallMe) -> bool {
+/// 跑一拍。返回这一拍的两件事（见 [`Poll`]）：状态变没变、新到了几条。
+fn poll_once(config: &CallMeConfig, state: &SharedCallMe) -> Poll {
     // 模拟留言占位期间不拉真服务器。用户填了真地址就立刻交还控制权：清掉假数据、
     // 让这一拍走正常逻辑，免得 dev 面板用完忘了清、把真留言永久挡在外面。
     {
         let mut current = state.lock().expect("callme state poisoned");
         if current.dev_hold {
             if !config.enabled() {
-                return false;
+                return Poll::default();
             }
             current.dev_hold = false;
             current.messages.clear();
             current.sources.clear();
-            return true;
+            // 交还控制权本身算一次变化（页面要重画），但**不是新留言** ——
+            // 清掉的那几条是假数据，拿它们弹通知就是替开发者通知自己。
+            return Poll { changed: true, ..Poll::default() };
         }
     }
 
     if !config.enabled() {
         let mut current = state.lock().expect("callme state poisoned");
         if !current.enabled && current.sources.is_empty() && current.messages.is_empty() {
-            return false;
+            return Poll::default();
         }
         current.enabled = false;
         current.ok = false;
         current.error = None;
         current.sources.clear();
         current.messages.clear();
-        return true;
+        return Poll { changed: true, ..Poll::default() };
     }
 
     // 地址换了就先把缓存清空 —— 见 `origin` 字段的注释。清完 `after` 自然是 0，
@@ -200,6 +225,11 @@ fn poll_once(config: &CallMeConfig, state: &SharedCallMe) -> bool {
     let mut current = state.lock().expect("callme state poisoned");
     match fetched {
         Ok((messages, sources)) => {
+            // **首拉不通知**：`after` 为空意味着缓存里本来就什么都没有（刚启动、
+            // 刚换服务器、刚重新启用），这一页里全是历史 —— 弹出来就是
+            // 「刚打开应用，收到 200 条新留言」。历史留言的归属是灯上那格未读数。
+            let first_load = after.is_none();
+            let latest = messages.iter().max_by_key(|message| message.seq).cloned();
             let before_len = current.messages.len();
             let was_ok = current.ok;
             merge_messages(&mut current.messages, &messages);
@@ -210,7 +240,23 @@ fn poll_once(config: &CallMeConfig, state: &SharedCallMe) -> bool {
             current.last_ok_ms = now_ms();
             current.latency_ms = latency_ms;
             current.error = None;
-            current.messages.len() != before_len || sources_changed || !was_ok || switched
+            let changed =
+                current.messages.len() != before_len || sources_changed || !was_ok || switched;
+            // 名字从**这一拍刚拿到**的 sources 里找：留言自己只带 `source_id`，
+            // 而来源可能已经被彻底删掉 —— 那时就没有名字可写，正文只留摘要。
+            let latest_label = latest.as_ref().and_then(|message| {
+                current
+                    .sources
+                    .iter()
+                    .find(|source| source.id == message.source_id)
+                    .map(|source| source.label.clone())
+            });
+            Poll {
+                changed,
+                fresh: if first_load { 0 } else { messages.len() },
+                latest,
+                latest_label,
+            }
         }
         Err(error) => {
             let changed =
@@ -219,9 +265,74 @@ fn poll_once(config: &CallMeConfig, state: &SharedCallMe) -> bool {
             current.ok = false;
             current.latency_ms = latency_ms;
             current.error = Some(error);
-            changed
+            Poll { changed, ..Poll::default() }
         }
     }
+}
+
+/// 新留言到了就弹一条系统通知。
+///
+/// 三道闸门（见 [`should_notify_notes`]）全部**现读设置**，不看这一圈开头读到的
+/// 那份：用户在 15 秒的间隔里改开关是常态，拿旧值等于替他做决定。
+fn announce(app: &tauri::AppHandle, settings: &crate::SharedSettings, outcome: &Poll) {
+    let live = settings.lock_or_recover().clone();
+    if !should_notify_notes(live.notify, live.notify_mail, crate::alerts::quiet_now(app), outcome.fresh)
+    {
+        return;
+    }
+    let lang = crate::current_lang(app);
+    // 最新那条的正文压成一行。取不到（理论上不会有：`fresh > 0` 就一定有 latest）
+    // 时留空 —— 只发标题也比不发强。
+    let text = outcome
+        .latest
+        .as_ref()
+        .map(|message| excerpt(&message.text))
+        .unwrap_or_default();
+    crate::alerts::send_note(
+        app,
+        &crate::lang::mail_title(lang, outcome.fresh),
+        &crate::lang::mail_body(lang, outcome.latest_label.as_deref(), &text),
+        live.sound,
+    );
+}
+
+/// 这一拍该不该弹通知。
+///
+/// 四个条件**全部**成立才弹，每一个都对应一类「不弹才对」的情形：
+///
+/// - `notify` 关着 —— 用户说了不要系统通知。留言这条**共用那个总开关**，而不是
+///   自成一套：让一个写着「需要时弹通知」的开关漏掉某条通路，比多一个开关更让人
+///   恼火（「我明明关了，它还在弹」）。
+/// - `notify_mail` 关着 —— 用户只要留言、不要打扰。灯上那格和留言页照旧工作，
+///   这条开关管的只是「要不要叫醒你」。
+/// - `quiet`（勿扰时段）—— 不弹，也**不补发**：早上睁眼面对一夜的横幅，正是勿扰
+///   想避免的（和 `alerts::decide_alert` 同一条理由）。
+/// - `fresh == 0` —— 这一拍没有新留言。
+///
+/// 抽成纯函数是为了能钉住这四条：`announce` 要 `AppHandle`，测试里造不出来。
+fn should_notify_notes(notify: bool, notify_mail: bool, quiet: bool, fresh: usize) -> bool {
+    notify && notify_mail && !quiet && fresh > 0
+}
+
+/// 通知正文里的摘要最多几个**字符**。
+const EXCERPT_CHARS: usize = 60;
+
+/// 把一条留言压成横幅上那一行。
+///
+/// 两件事，都是被通知的显示方式逼出来的：
+///
+/// - **压平空白**：横幅把换行当空格甚至直接丢掉，一条多行留言会在半句话中间断开
+///   再接上下一段的开头，读起来像乱码。所有连续空白压成一个空格。
+/// - **按字符截，不按字节**：中文一个字三个字节，按字节切会把最后一个字劈成半个
+///   （横幅上是一个方块）。按 `chars()` 取前 [`EXCERPT_CHARS`] 个，超了补省略号。
+fn excerpt(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= EXCERPT_CHARS {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(EXCERPT_CHARS).collect();
+    cut.push('…');
+    cut
 }
 
 /// 记下这一拍打的是哪台服务器；地址变了就把缓存清空并返回 `true`。
@@ -848,7 +959,7 @@ mod tests {
         let shared = state();
         inject_dev(&shared, vec![dev_message("fake", None)]);
         // 没配服务器时 poll_once 本来会清空整个缓存；dev 占位必须挡住它
-        assert!(!poll_once(&CallMeConfig::default(), &shared));
+        assert!(!poll_once(&CallMeConfig::default(), &shared).changed);
         assert_eq!(shared.lock().unwrap().messages.len(), 1);
     }
 
@@ -862,10 +973,42 @@ mod tests {
             poll_ms: 15_000,
         };
         // dev_hold 分支在发请求之前就返回，所以这里不会真的去连那个端口
-        assert!(poll_once(&config, &shared));
+        assert!(poll_once(&config, &shared).changed);
         let current = shared.lock().unwrap();
         assert!(!current.dev_hold);
         assert!(current.messages.is_empty(), "填上真地址后模拟留言要让位");
+    }
+
+    /// 通知正文的摘要：压平空白 + **按字符**截断。
+    ///
+    /// 按字节切是这里最容易犯的错 —— 中文一个字三个字节，切在中间横幅上是个方块，
+    /// 而 Rust 里只要用 `&text[..n]` 就会先 panic（边界不在字符上）。所以最后那条
+    /// 断言盯的是「60 个完整的字 + 一个省略号」。
+    #[test]
+    fn an_excerpt_is_flattened_and_cut_on_char_boundaries() {
+        assert_eq!(excerpt("  第一行\n\n第二行\t  "), "第一行 第二行");
+
+        let short = "字".repeat(EXCERPT_CHARS);
+        assert_eq!(excerpt(&short), short, "刚好够长不该被截");
+
+        let long = "字".repeat(EXCERPT_CHARS + 1);
+        let cut = excerpt(&long);
+        assert_eq!(cut.chars().count(), EXCERPT_CHARS + 1, "60 个字 + 省略号");
+        assert!(cut.ends_with('…'));
+        assert_eq!(cut.matches('字').count(), EXCERPT_CHARS, "截出来的都是完整的字");
+    }
+
+    /// 四个条件缺一不可 —— 每一条都对应一类「不弹才对」的情形，见函数的注释。
+    #[test]
+    fn a_note_notification_needs_all_four_conditions() {
+        assert!(should_notify_notes(true, true, false, 1), "该弹的情形");
+        assert!(
+            !should_notify_notes(false, true, false, 3),
+            "系统通知总开关关着，留言这条也一起停"
+        );
+        assert!(!should_notify_notes(true, false, false, 3), "留言自己的开关关着");
+        assert!(!should_notify_notes(true, true, true, 3), "勿扰时段不弹、也不补发");
+        assert!(!should_notify_notes(true, true, false, 0), "没有新留言");
     }
 
     fn message(seq: u64, text: &str) -> MessageView {

@@ -750,6 +750,9 @@ export interface Messages {
   notifyWhen: string;
   notifyWhenHint: string;
   soundWithNotify: string;
+  /** 「有新留言时也通知」—— Call Me 那条通路，和状态提醒共用一个总开关 */
+  notifyMail: string;
+  notifyMailHint: string;
   /** 重要告警常驻（Windows / Linux） */
   notifyPersistent: string;
   notifyPersistentHint: string;
@@ -2281,6 +2284,9 @@ export const MESSAGES: Record<Lang, Messages> = {
     notifyWhenHint:
       "只在整体状态变成这几个时弹。默认是「需要你处理」的三个加上「完成」—— 跑完了叫你一声；嫌吵就把「完成」取消掉。一个都不选就不弹，想彻底关掉用上面那个总开关。和「转发」的状态过滤是同一套判断，只是「转发」默认不筛。",
     soundWithNotify: "通知带提示音",
+    notifyMail: "有新留言时也通知",
+    notifyMailHint:
+      "Call Me 收到留言时弹一条系统通知：来源名 + 前 60 个字的摘录。它和上面的状态提醒共用一个总开关，也一起避开勿扰时段；一次来好几条只弹一条，标题里写条数。默认开 —— 有留言一定是有人特意写给你的。不想被打扰就关掉这里，灯上那格未读和留言页都照旧。",
     notifyPersistent: "重要告警常驻",
     notifyPersistentHint:
       "等授权、需要注意、出错这几条会一直挂在屏幕上，直到你手动关掉；「已进入穿透模式」这类通告仍会自动消失。默认关。没指定重要会话时所有告警都常驻；想只留几条，去「会话」页点会话行尾的铃铛。",
@@ -3712,6 +3718,9 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     notifyWhenHint:
       "Only notify when the overall state becomes one of these. On by default: the three that need you, plus Done — so you hear about a finished run; untick Done if it gets noisy. None selected means never; use the switch above to turn notifications off entirely. Same filter as in Forwarding, which just filters nothing by default.",
     soundWithNotify: "Sound with notification",
+    notifyMail: "Also notify me about new notes",
+    notifyMailHint:
+      "Pops a system notification when Call Me receives a note: source name plus the first 60 characters. It shares the master switch above and also skips quiet hours; several notes arriving together become one notification whose title carries the count. On by default — a note means someone read your article and wrote to you on purpose. Turn it off if you'd rather not be interrupted; the unread cell on the lamp and the notes page keep working.",
     notifyPersistent: "Keep important alerts on screen",
     notifyPersistentHint:
       "Approval, attention and error alerts stay on screen until you dismiss them; notices like “pass-through is on” still disappear on their own. Off by default. With no important sessions picked, every alert stays; to keep just a few, use the bell on a session row in the Sessions page.",

@@ -4979,6 +4979,23 @@ export function SettingsPanel({ snapshot }: Props) {
               <Switch on={settings.sound} onChange={(on) => patch({ sound: on })} />
             </Row>
 
+            {/* 留言（Call Me）：**从另一条通路来** —— 不来自任何会话，所以不在
+                上面「在哪些状态下提醒」那张表里，却有自己的一行。总开关共用：
+                用户把「弹通知」关掉，就是不想被任何东西弹，不该漏掉这一条。
+                所以它跟着总开关一起出现 / 消失：关掉时留一个点了不会弹的开关，
+                比不显示更让人困惑（判据见 `callme::should_notify_notes`）。 */}
+            {settings.notify && (
+              <>
+                <Row label={m.notifyMail} onReset={resetFor(settings, "notify_mail", patch)}>
+                  <Switch
+                    on={settings.notify_mail}
+                    onChange={(on) => patch({ notify_mail: on })}
+                  />
+                </Row>
+                <p className="hint">{m.notifyMailHint}</p>
+              </>
+            )}
+
             {/* 常驻只给「需要你处理」的状态告警。macOS 上系统不让 app 决定
                 通知停留方式，不摆一个点了没反应的假开关，只说清楚 + 给入口。 */}
             {os === "macos" ? (

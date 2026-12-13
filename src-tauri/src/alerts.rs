@@ -474,6 +474,18 @@ pub fn send_timer(app: &tauri::AppHandle, title: &str, body: &str, sound: bool) 
     show(app, title, body, sound, None, None, None);
 }
 
+/// Call Me：收到了新的留言。
+///
+/// 和告警（`send_alert`）的差别是**没有「谁」也没有动作按钮**：留言不来自某个会话，
+/// 也谈不上「知晓 / 静音」—— 那是给「有智能体卡住」用的动作。点横幅只会把应用唤到
+/// 前台（系统行为），要看内容去灯上那格「信」或者设置里的留言页。
+///
+/// 提示音跟着 `Settings::sound`：它和状态通知用的是同一个「要不要出声」的偏好，
+/// 再单独给留言配一个开关只是多一个要想的地方。
+pub fn send_note(app: &tauri::AppHandle, title: &str, body: &str, sound: bool) {
+    show(app, title, body, sound, None, None, None);
+}
+
 /// 该不该把这条通知发成常驻的。**只有状态告警有这个待遇**。
 ///
 /// 抽成纯函数是为了钉住两件事：

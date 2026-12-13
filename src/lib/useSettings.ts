@@ -476,6 +476,14 @@ export interface Settings {
    * `Settings::lamp_show_mail`）。关掉之后灯回到原样。
    */
   lamp_show_mail: boolean;
+  /**
+   * 收到 Call Me 留言时弹一条系统通知。默认开。
+   *
+   * 和 `notify`（状态告警）是两件事，但受它管辖：留言不来自任何会话，所以不在
+   * `notify_when` 那张状态表里（见 Rust `Settings::notify_mail`）。判据还有一道
+   * 勿扰时段，在 `callme.rs` 的 `should_notify_notes`。
+   */
+  notify_mail: boolean;
   /** 拖完之后离屏幕左右边缘 12px 以内就吸附贴齐。默认关。 */
   snap_to_edge: boolean;
   /** 安静模式：空闲 / 沉默 / 离线时圆点几乎透明，悬停恢复。 */
@@ -746,6 +754,8 @@ export const DEFAULTS: Settings = {
   always_on_top: true,
   // 与 Rust `Settings::default().lamp_show_mail` 同一处语义：默认显示。
   lamp_show_mail: true,
+  // 与 Rust 同一处语义：默认开 —— 有留言一定是有人特意写给你。
+  notify_mail: true,
   snap_to_edge: false,
   quiet: true,
   notify: true,

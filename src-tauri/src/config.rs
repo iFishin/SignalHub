@@ -2034,6 +2034,21 @@ pub struct Settings {
     /// 收件箱的「留言」页能看到。
     #[serde(default = "default_true")]
     pub lamp_show_mail: bool,
+    /// 收到 Call Me 留言时弹一条系统通知。**默认开**。
+    ///
+    /// 和 [`Settings::notify`]（状态告警）是**两回事**，但受它管辖：那是「智能体的
+    /// 状态要不要打扰我」，这是「别人给我的文章留了话要不要告诉我」。留言不是状态、
+    /// 不进 `Store`，所以它不在 `notify_when` 那张状态表里，需要自己一个开关。
+    ///
+    /// 默认开而不是关（和 `lamp_show_mail` 同一个理由，也和 `notify_persistent`
+    /// 的「默认关」不冲突）：Call Me 本身是 opt-in —— 不建链接就永远不会有留言，
+    /// 一旦有留言，那**一定是有人读了你的文章并特意写给你的**，这是这个功能存在的
+    /// 全部意义。默认压着不说，等于把信收进抽屉。
+    ///
+    /// 三道闸门依次是：`notify`（总开关）→ `notify_mail`（这一条）→ 勿扰时段。
+    /// 判据在 `callme::should_notify_notes`，那里是纯函数、有单测。
+    #[serde(default = "default_true")]
+    pub notify_mail: bool,
     /// 拖完之后若窗口离屏幕**左 / 右**边缘 12px 以内，就吸附过去贴齐。
     ///
     /// **默认关**（红线 3）：吸附会改变「拖到哪就是哪」的既有手感，得由用户明确
@@ -2743,6 +2758,9 @@ impl Default for Settings {
             // 留言未读默认**显示**：它是「别漏掉一封信」，藏起来等于没做这个功能。
             // 关掉的路在设置里，见字段的说明。
             lamp_show_mail: true,
+            // 留言通知默认**开**：有留言 = 有人特意写给你，压着不说等于没收。
+            // 闸门还有 notify 总开关和勿扰时段，见字段说明。
+            notify_mail: true,
             // 吸附会改变拖动的手感，默认关（红线 3）
             snap_to_edge: false,
             // 穿透默认无限期：给一个显式档位，但不改变既有的开/关语义。
@@ -3751,6 +3769,8 @@ mod tests {
             always_on_top: false,
             // 非默认（默认 true）：漏了这个字段的话往返测试看不出来
             lamp_show_mail: false,
+            // 非默认（默认 true）：同上
+            notify_mail: false,
             snap_to_edge: true,
             // 更新源三项同样设成非默认值：漏了字段的话往返测试看不出来
             update_endpoint: "https://mirror.example/latest.json".to_string(),

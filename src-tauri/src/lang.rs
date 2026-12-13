@@ -313,6 +313,40 @@ pub fn stuck_for(lang: Lang, minutes: u64) -> String {
     }
 }
 
+/// 留言通知的标题。一条就说「新留言」，多条带上条数 —— **数字本身是信息**：
+/// 「5 条新留言」和「新留言」对要不要现在去看，是不同的暗示。
+pub fn mail_title(lang: Lang, count: usize) -> String {
+    match (lang, count) {
+        (Lang::Zh, 1) => "新留言".to_string(),
+        (Lang::Zh, n) => format!("{n} 条新留言"),
+        (Lang::En, 1) => "New note".to_string(),
+        (Lang::En, n) => format!("{n} new notes"),
+    }
+}
+
+/// 留言通知的正文：「来源名：摘要」。
+///
+/// 来源名在前，是因为**「谁写的」比「写了什么」更能决定要不要现在看**（是自己的
+/// 读者群还是那台测试服务器）；摘要只是让人不用为一条无关紧要的留言点开应用。
+///
+/// 三种残缺情形都要有话说：来源被删了（只剩摘要）、正文为空（只剩名字）、两者都
+/// 没有（理论上不该发生，但通知不能空白 —— 空正文在部分平台上会被整个丢掉）。
+pub fn mail_body(lang: Lang, label: Option<&str>, text: &str) -> String {
+    let text = text.trim();
+    match (label, text.is_empty()) {
+        (Some(label), false) => match lang {
+            Lang::Zh => format!("{label}：{text}"),
+            Lang::En => format!("{label}: {text}"),
+        },
+        (Some(label), true) => label.to_string(),
+        (None, false) => text.to_string(),
+        (None, true) => match lang {
+            Lang::Zh => "打开收件箱看看".to_string(),
+            Lang::En => "Open the inbox to read it".to_string(),
+        },
+    }
+}
+
 static ZH: NativeText = NativeText {
     tray_inbox: "收件箱…",
     tray_show_hide: "显示 / 隐藏灯球",
@@ -465,6 +499,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 留言通知的文案：两种语言、四种残缺情形都要有话说。
+    ///
+    /// 尤其是最后一种（来源没了、正文也空）—— 空正文在部分平台上会被整条丢掉，
+    /// 那等于把人叫醒又不说话。
+    #[test]
+    fn mail_notification_texts_never_come_out_empty() {
+        for lang in [Lang::Zh, Lang::En] {
+            assert!(!mail_title(lang, 1).trim().is_empty());
+            assert!(!mail_title(lang, 7).trim().is_empty());
+            // 多条时条数必须真的出现在标题里 —— 它是「要不要现在去看」的判断依据
+            assert!(mail_title(lang, 7).contains('7'), "{lang:?}");
+            for (label, text) in [
+                (Some("Test"), "正文"),
+                (Some("Test"), ""),
+                (None, "正文"),
+                (None, ""),
+            ] {
+                let body = mail_body(lang, label, text);
+                assert!(!body.trim().is_empty(), "{lang:?} / {label:?} / {text:?}");
+            }
+        }
+        // 英文那一份不能混进中文（「：」也算）
+        let en = mail_body(Lang::En, Some("Test"), "hello");
+        assert_eq!(en, "Test: hello");
+        assert!(!en.contains('：'), "英文用半角冒号");
     }
 
     /// 英文那一份不能漏译 —— 漏了就是界面上混着中文，而这只有肉眼能发现
