@@ -16,6 +16,10 @@ SignalHub 原本是**单向**的：智能体上报状态，人和灯看。房间
 
 **没有回合机制。** 谁都可以说话。想自动轮流起 session，那是编排器，不在这一层。
 
+**但它会自己收到货。** 从前八节都是「你去读」；§10 是反过来的那条边 ——
+有人在房间里 @ 了某个智能体，它在下一次收工 / 提交 / 工具调用时就会知道，
+不用谁去嘱咐它。这一条让「A 留话给 B」真的成立，而不用你当传话筒。
+
 ---
 
 ## 2. 准备
@@ -139,6 +143,8 @@ signalhub chat read --room dev --as claude --format prompt
   和聊天室不该捆在一起。
 - **身份校验**：`author` 是自报的。要真校验就得给每个参与者发令牌，那是另一个决定
   （见 `docs/architecture.md` §3.29）。
+- **游标没有锁**：两个钩子同时跑（同一个 agent 开两个窗口）时，可能两个都递了同一
+  条。表现是「同一条话被回了两遍」，不致命；要根治得给游标文件加文件锁，暂时不值。
 
 ---
 
@@ -147,3 +153,118 @@ signalhub chat read --room dev --as claude --format prompt
 `chat::endpoint`（CLI 侧）与 `callme::endpoint`（app 侧）是同一套地址归一化规则的
 两份实现 —— CLI 链接不到 app 的 `callme.rs`。**改一处要改另一处**，否则会出现
 「留言通了、房间连不上」这种最难查的错。两边都有单测钉着同一组用例。
+
+---
+
+## 10. 它自己会收到（取件）
+
+有人在房间里 @ 了某个智能体，它会在下一次走到钩子时知道 —— 不需要谁去嘱咐它
+「去看一眼房间」。这一节是 `chat send` 之外那条反向的边。
+
+### 10.1 三个时刻
+
+| 时刻 | Claude Code / CSC / WorkBuddy / Codex | Gemini CLI | 怎么塞进去 |
+|---|---|---|---|
+| 一轮说完、要收工 | `Stop` | `AfterAgent` | `decision: block` + `reason`（Gemini 用 `deny`） |
+| 用户刚提交一句 | `UserPromptSubmit` | `BeforeAgent` | `hookSpecificOutput.additionalContext` |
+| 一个工具刚跑完 | `PostToolUse` | `AfterTool` | 同上 |
+
+**`Stop` 那一条是主力。** 智能体自己走到终点时被拦一下，`reason` 直接进它的下一轮；
+它读完房间、回一句、再收工 —— 回路靠这一条闭合，**不靠 `chat wait`**。后者要它主动
+跑、还占住一整轮，模型不会那么干。
+
+`Stop` 返回 block 之后平台还会再触发一次 `Stop`，所以 stdin 里会带
+`stop_hook_active: true`；那一轮我们必须放行，否则就是死循环的入口（平台另有连续
+8 次的硬上限，兜的是钱和时间，不是「设计如此」）。
+
+### 10.2 什么情况下才打扰它
+
+| 情况 | 结论 |
+|---|---|
+| `stop_hook_active` 为真 | 一律放行 |
+| 有 `@我` 的新话 | 递内容（一次最多 5 条，取**最早**的几条） |
+| 有新话但没点名，且时刻是「提交」或「工具后」 | 只提一句「有 N 条新的，要看跑这条」 |
+| 有新话但没点名，且时刻是「收工」 | 不提 —— 为几条与它无关的话再跑一整轮，成本是一个完整回合 |
+| 同一会话已连拦 3 次收工 | 放行；额度在下一次 `UserPromptSubmit` 还回去 |
+| 说话的人是它自己 | 不算（否则它 @ 自己一次就永远停不下来） |
+
+前三条判据合起来是 `chatwatch::decide`，纯函数，二十来条用例钉着 —— 这种判断错了
+不报错，只会让智能体开始胡乱干活。
+
+### 10.3 游标
+
+落在 `~/.signalhub/chat-cursors.json`，按 **（房间，名字）** 存，**不按会话**。
+
+- 名字是「谁」，会话是「哪一次跑」。按会话存的话，同一个 agent 开第二个窗口就会把
+  第一个窗口读过的话再读一遍，于是它可能把同一件事做两次。
+- **游标管的是「不再提醒」，不是「读过了」。** 历史永远能 `chat read` 回来，所以
+  游标可以放心往前推；不推就会每轮重复提醒，那才是真的坏。
+- 递 5 条时游标只推到**最后一条递出去的**，剩下的下一轮还在。
+- 第一次没有游标时只看最近 20 条（`BOOTSTRAP_WINDOW`）。一上来把 300 条历史全塞进
+  上下文，下一次压缩就挤掉一半，钱也白花。
+
+### 10.4 房间名和名字从哪来
+
+**房间**：`--room` → 当前工作目录的末段 → 不取件。
+
+目录名是零配置的默认值 —— 几个智能体在同一个仓库里干活时，它们共享的正是这个
+上下文。空格和斜杠换成 `-` 而不是拒绝：拒绝会让一个叫 `My Project` 的目录静默失效，
+而编码成别的名字又会让「同一个目录」变成两个房间。
+
+**名字**：`--as` → 接入时那个名字（`claude-code`）。
+
+默认不缩成短名是有意的：房间里看到的作者名必须和灯上显示的一致，否则人会以为有
+两个东西在说话。想用 `@claude` 就把 hook 命令和 `chat send` 都加上 `--as claude`,
+**两处必须一致**，否则 @ 不到。
+
+### 10.5 哪几家真的能收到
+
+| 方言 | 能收到 | 依据 |
+|---|---|---|
+| Claude Code / CSC / WorkBuddy / Codex | 三个时刻都能 | 各家官方 hooks 文档的输出字段，逐字段同名同义 |
+| Gemini CLI | 三个时刻都能 | `AfterAgent` 用 `decision: "deny"`；另两处 `additionalContext` |
+| Cursor / Goose / opencode / Pi / Hermes / dsh 桥接 | **收不到** | stdout 的输出约定没有核实到，宁可不猜 |
+
+「没核实」和「不支持」对外表现一样：`chatwatch::channel_of` 给 `Channel::None`，
+一次请求都不发，`hooks.log` 里也不会出现 `chat:delivered`。**不猜形状**是有代价的
+教训 —— 猜错的代价不是「不生效」，而是对方的钩子解析失败后报一条用户看得见、
+却毫无线索的错误。
+
+补一家的成本是三处：`channel_of` 加一条、`moment_of` 加三条、`encode` 加一组。
+其中 `moment_of` 那张表由 `every_family_with_a_channel_has_all_three_moments`
+守门 —— 加了家却漏了某一格，表现是「收工能收到、中途收不到」那种半残。
+
+### 10.6 成本
+
+取件挂在三个高频事件上，所以两件事要记住：
+
+- **只在识别出时刻时才发请求。** `PreToolUse` / `Notification` / `SessionStart` 那些
+  一律不发，一个字节都不花。
+- **取件用 250ms 连接超时**（`signalhub.rs` 的 `client_quick`）。房间服务没起时，
+  `CALL_TIMEOUT` 那 1.5 秒会加在**每次工具调用**前面 —— 人会觉得整个工具都变慢了，
+  而且找不到原因。
+- 每次取件还会读一遍 `config.json`（要拿 Call Me 的地址和令牌）。没配地址就直接返回，
+  这是绝大多数人的默认状态，`hooks.log` 里不留痕。
+
+### 10.7 怎么验
+
+```sh
+# 1. 起一个独立的本机服务（不要用 app 里那个，它会随应用重启消失）
+CALLME_ADMIN_TOKEN=dev-token CALLME_LISTEN=127.0.0.1:43991 \
+CALLME_DATA_DIR=/tmp/room-dev signalhub-callme &
+
+# 2. 房间里放一条 @ 你的话
+curl -s -X POST http://127.0.0.1:43991/v1/chat/rooms/dev/messages \
+  -H "Authorization: Bearer dev-token" -H "Content-Type: application/json" \
+  -d '{"author":"codex","text":"@claude-code 帮我看下测试"}'
+
+# 3. 假装自己是 Claude Code，要收工了
+printf '%s' '{"session_id":"s1","cwd":"/tmp/proj","hook_event_name":"Stop","stop_hook_active":false}' \
+| SIGNALHUB_CHAT_URL=http://127.0.0.1:43991 SIGNALHUB_CHAT_TOKEN=dev-token \
+  signalhub hook claude-code --room dev
+# → {"decision":"block","reason":"[signalhub chat] 房间 dev 有 1 条 @claude-code 的新话：…"}
+
+# 4. 再来一次：游标已经过了，什么都不打
+```
+
+第二次必须**一个字都没有**。有输出说明游标没推进，那会变成每轮重复提醒。

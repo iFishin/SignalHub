@@ -2,9 +2,12 @@
 //!
 //! 三条硬性约束，改这个文件前先读：
 //!
-//! 1. **`hook` 模式下 stdout 必须绝对为空。** 智能体的异步 hook 若在 stdout 输出
-//!    畸形 JSON 会导致会话崩溃（Claude Code v2.1.202 之前），且每次恢复会话都会
-//!    重现。所以 hook 路径上不许出现任何 `println!`，诊断一律走 stderr。
+//! 1. **`hook` 模式的 stdout 只在一种情况下非空：回注聊天室的消息。** 智能体的
+//!    异步 hook 若在 stdout 输出畸形 JSON 会导致会话崩溃（Claude Code v2.1.202
+//!    之前），且每次恢复会话都会重现。所以 hook 路径上的诊断一律走 stderr。
+//!    唯一的例外是「房间里有 @ 我的新话」—— 那一段必须走 stdout 才能进模型，
+//!    形状由 `chatwatch::encode` 按方言逐字生成（有单测钉着是合法 JSON）。
+//!    **不要在这个例外之外加任何 `println!`。**
 //! 2. **不能依赖智能体的 hook timeout。** 异步 hook 不受 timeout 约束，必须自己
 //!    限制连接与整体超时，否则一个卡住的请求会一直悬着。
 //! 3. **CLI 只做传输，不校验状态名。** 状态名与别名的权威定义在服务端
@@ -111,6 +114,11 @@ mod cli_text;
 // lib 共用，别在界面上另写一遍「一行一条」—— 两处真值迟早会不一样。
 #[path = "../chat.rs"]
 mod chat;
+
+// 聊天室的取件：游标、@ 识别、闸门、回注编码。**五家共用这一份**，分方言的只有
+// 最外面那一步（`chatwatch::encode`）。为什么单独一层见该文件顶部第 1 条。
+#[path = "../chatwatch.rs"]
+mod chatwatch;
 
 use cli_text::{fill, text as cli_text_for, CliText};
 use config::Lang;
@@ -529,6 +537,22 @@ fn run(args: &[String]) -> Result<(), Failure> {
 /// 连本机的明文请求，所以关掉 ureq 的默认 TLS 特性就够了。
 fn client() -> ureq::Agent {
     client_with(CALL_TIMEOUT)
+}
+
+/// 取件专用的客户端：**连接超时压到 250ms**。
+///
+/// 取件挂在 `Stop` / `UserPromptSubmit` / `PostToolUse` 上 —— 那是智能体每一次收工、
+/// 每一次提交、每一次工具调用都要走的路。服务在本机时 250ms 富余两个数量级；
+/// 而它没起的时候，`CALL_TIMEOUT` 那 1.5 秒 / `CONNECT_TIMEOUT` 那 800ms 会加在
+/// **每个工具调用**前面，人会觉得整个工具都变慢了，且找不到原因。
+fn client_quick() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        // 和 `client_with` 同一个理由：状态码自己判
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_millis(250)))
+        .timeout_per_call(Some(Duration::from_millis(600)))
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 /// 自定义超时的版本 —— `ask` 要等用户点，最长 45 秒，`CALL_TIMEOUT` 那 1.5 秒
@@ -1785,7 +1809,7 @@ fn verb_text(text: &CliText, verb: Verb) -> &'static str {
     }
 }
 
-/// hook 路径上**不允许**出现任何 `println!`。见文件头的约束 1。
+/// hook 路径上**只允许一处 `println!`**：见下面 `hook()` 的说明和文件头约束 1。
 fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
     // **自定义预设在这里合流。** 映射表按**家族**走（`my-agent` 是 Claude Code
     // 的同构克隆，就用 `claude-code` 那张表），而上报里的 `agent` 字段仍然是
@@ -1797,20 +1821,30 @@ fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
     let family = agents::family_of(agent);
     let map_key = family.map(hooks::cli_name).unwrap_or(agent);
 
-    // **约束 1 的唯一例外，而且是有理由的。** Gemini 明确要求 hook 的 stdout 是
-    // 纯 JSON（"must not print any plain text to stdout other than the final
-    // JSON"），而 exit 0 时它会把 stdout 当 JSON 解析；空 stdout 算不算合法 JSON
-    // 它没写清楚。打一个空对象在两种解读下都安全：合法的 JSON，且不含任何
-    // decision / continue 字段 —— 等于「没有意见」，不改变它的任何行为。
+    // 整个流程先算、最后**只打一次** stdout。
     //
-    // 放在最前面是为了覆盖所有出口（包括下面「stdin 不是合法 JSON」那条提前
-    // return 的路径）。stdout 是进程结束后才被读的，先打后打都一样。
-    //
-    // 其余几家都明确接受空 stdout，所以不加。
-    if map_key == "gemini" {
-        println!("{{}}");
+    // 为什么不像以前那样在最前面先给 Gemini 打一个 `{}`：现在 stdout 可能还要装
+    // 一段回注 JSON，先打空对象就会变成两个 JSON 拼在一起 —— Gemini 会解析失败，
+    // 而它解析失败的处理是「整段当成 systemMessage」，用户看到的就是一坨乱码。
+    // 收成一个出口之后，两条路各得其所：有话说就说话，没话说打 `{}`。
+    let outcome = hook_inner(agent, map_key, flags);
+    match (&outcome, map_key) {
+        (Ok(Some(json)), _) => println!("{json}"),
+        // Gemini 明确要求 stdout 是纯 JSON（"must not print any plain text to
+        // stdout other than the final JSON"），而 exit 0 时它会把 stdout 当 JSON
+        // 解析；空 stdout 算不算合法 JSON 它没写清楚。打一个空对象在两种解读下
+        // 都安全：合法 JSON，不含任何 decision / continue 字段 —— 等于「没有意见」。
+        // 其余几家都明确接受空 stdout，所以只在 Gemini 上补这一下。
+        (_, "gemini") => println!("{{}}"),
+        _ => {}
     }
+    outcome.map(|_| ())
+}
 
+/// `hook()` 的实体：跑到「算出一个要打出去的 JSON」为止。
+///
+/// 返回 `Ok(Some(json))` = 有话说（回注聊天室）；`Ok(None)` = 正常上报完，无话可说。
+fn hook_inner(agent: &str, map_key: &str, flags: &Flags) -> Result<Option<String>, Failure> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -1831,7 +1865,7 @@ fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
         // 明确忽略的事件：一次 HTTP 都不发，但日志里要留痕 ——
         // 「某个事件其实一直在触发、只是被我们忽略了」正是需要能看见的信息
         log_hook(agent, &event, &session, "ignored");
-        return Ok(());
+        return Ok(None);
     };
 
     let outcome = match &action {
@@ -1891,7 +1925,15 @@ fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
         }
         Err(err) => log_hook(agent, &event, &session, &fill(t().hook_failed, &[&err.message])),
     }
-    result
+
+    // 上报完再取件。**顺序不能反**：状态上报是钩子的本职，房间只是顺带 ——
+    // 一次取件失败（服务没起、令牌过期）绝不能把这次上报也算成失败。
+    let inject = take_from_room(agent, map_key, &event, &session, &payload, flags);
+
+    // 上报的错已经在上面记过日志 / 攒过盘了，这里**把取件结果照样交出去**：
+    // 状态服务和聊天室是两个服务，前者没起不等于后者不通 —— 这时候正该让房间
+    // 还能用。（`hook` 隐含 `--never-fail`，所以不把那个 `Err` 抛出去不改变退出码。）
+    Ok(inject)
 }
 
 /// 把这一条动作真的发出去。
@@ -2246,6 +2288,26 @@ fn chat_latest_seq(endpoint: &ChatEndpoint, room: &str) -> Result<u64, Failure> 
     Ok(page.next_after)
 }
 
+/// [`chat_latest_seq`] 的取件版本：短超时、失败不解释（`None`）。
+///
+/// 不复用同一个函数，因为那个会把失败翻译成人话给终端用户看；取件路径上一句话
+/// 都不该说，只能说「这次没话」。
+fn chat_latest_seq_quick(endpoint: &ChatEndpoint, room: &str) -> Option<u64> {
+    let url = format!("{}?limit=1", endpoint.messages_url(room));
+    let mut response = client_quick()
+        .get(&url)
+        .header("Authorization", &endpoint.auth())
+        .call()
+        .ok()?;
+    if !(200..300).contains(&response.status().as_u16()) {
+        return None;
+    }
+    let body = response.body_mut().read_to_string().ok()?;
+    serde_json::from_str::<chat::RoomPage>(&body)
+        .ok()
+        .map(|page| page.next_after)
+}
+
 /// 房间里的发言人名单。**失败就当作空**：它只是注入块里那一行「房里的人」，
 /// 为它把整次读取弄失败是本末倒置。
 fn chat_roster(endpoint: &ChatEndpoint, room: &str) -> Vec<String> {
@@ -2279,14 +2341,195 @@ fn chat_roster(endpoint: &ChatEndpoint, room: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// ---- 取件（hook 侧） -------------------------------------------------------
+
+/// 一次取件最多拉几条。
+///
+/// 50 是「一屏上下文」的量：真到了 50 条还没找到 @ 我的，说明这个房间正热闹，
+/// 那该由人去看，而不是把整段塞给一个正要收工的智能体。拉不完也不要紧 ——
+/// 游标只推到递出去的那一条，剩下的下次还在。
+const TAKE_PAGE: u64 = 50;
+
+/// 把房间里 @ 我的新话递回给这个智能体，返回要打到 stdout 的 JSON。
+///
+/// 这是「五家共用一份」的落点：判据全在 `chatwatch`（游标、@ 识别、闸门），
+/// 这里只负责取、存、编。
+///
+/// **任何失败都吞掉**（返回 `None`）。理由和 `send_action` 抽出来那条一样：
+/// 房间连不上、令牌过期、服务没启动，都不该让一次状态上报变成失败 ——
+/// 更不该让智能体看到一条它无法处理的错误。
+fn take_from_room(
+    agent: &str,
+    map_key: &str,
+    event: &str,
+    session: &str,
+    payload: &Value,
+    flags: &Flags,
+) -> Option<String> {
+    let moment = chatwatch::moment_of(map_key, event)?;
+    // 没有核实的回注通道：一次请求都不发。发了也进不到模型面前，
+    // 只是白等一次本机往返。
+    let channel = chatwatch::channel_of(map_key);
+    if channel == chatwatch::Channel::None {
+        return None;
+    }
+
+    let room = watch_room(flags, payload)?;
+    let me = watch_name(flags, agent);
+
+    // 地址没配就当没这个功能（`discover` 给的是 `chat_no_server`）——
+    // 这是绝大多数人的默认状态，不该在 hooks.log 里留下一行「报错」。
+    let endpoint = ChatEndpoint::discover(flags).ok()?;
+    let path = config::data_dir().ok()?.join(chatwatch::CURSOR_FILE);
+    let mut cursors = chatwatch::load(&path);
+
+    // 第一次没有游标：先问「现在最新是第几条」，再看它前面一屏。
+    // 直接 `after=0` 会把房间从第一条开始全拉下来 —— 那正是要避免的。
+    let after = match cursors.after(&room, &me) {
+        Some(seq) => seq,
+        None => chat_latest_seq_quick(&endpoint, &room)?
+            .saturating_sub(chatwatch::BOOTSTRAP_WINDOW),
+    };
+
+    let messages = fetch_room(&endpoint, &room, after)?;
+
+    // 新一轮人类输入：把「拦过几次收工」的额度还回去。判据是「用户说了一句话」，
+    // 不是「过了多少秒」—— 后一种会让一句刚说完的「停」在十分钟后失效。
+    if moment == chatwatch::Moment::Prompt {
+        cursors.clear_blocks(session);
+    }
+
+    let ask = chatwatch::Ask {
+        moment,
+        after,
+        blocks: cursors.blocks(session),
+        // 钩子 stdin 里的原值，**不在这里做任何推断**：为真就是平台在说「它已经
+        // 因为钩子续跑过一次」，那时唯一正确的答案是放行。
+        stop_hook_active: payload
+            .get("stop_hook_active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        me: &me,
+    };
+
+    match chatwatch::decide(&ask, &messages) {
+        chatwatch::Verdict::Nothing => None,
+        chatwatch::Verdict::Nudge { count, after } => {
+            // 游标照样往前推：不推就每轮重复提醒，而它已经被告知「有几条、从哪看」。
+            // 历史永远读得回来，所以「不再提醒」不等于「吃掉」。
+            if let Some(last) = messages.last() {
+                cursors.advance(&room, &me, last.seq);
+            }
+            let text = chatwatch::nudge_text(t(), &room, count, after);
+            let json = chatwatch::encode(channel, moment, &text);
+            let _ = chatwatch::save(&path, &cursors);
+            log_hook(agent, event, session, "chat:nudge");
+            json
+        }
+        chatwatch::Verdict::Deliver { messages: taken } => {
+            // 只推到**最后一条递出去的**：一次最多递 5 条，剩下的留在游标后面，
+            // 下一轮还会递 —— 推到「最新」就等于把没递的那些吃掉了。
+            let upto = taken.last().map(|m| m.seq).unwrap_or(after);
+            cursors.advance(&room, &me, upto);
+            // 只有「收工那一刻被拦住」才记额度：另外两个时刻本来就没打断它。
+            if moment == chatwatch::Moment::Finish {
+                cursors.bump_blocks(session);
+            }
+            let text = chatwatch::take_text(t(), &room, &me, &taken);
+            let json = chatwatch::encode(channel, moment, &text);
+            let _ = chatwatch::save(&path, &cursors);
+            log_hook(agent, event, session, "chat:delivered");
+            json
+        }
+    }
+}
+
+/// 这次该看哪个房间。
+///
+/// 优先级：`--room` → 当前工作目录的末段（`SignalHub`）→ 不取件。
+///
+/// 用目录名当默认房间是为了**零配置就能用**：几个智能体在同一个仓库里干活时，
+/// 它们共享的正是这个上下文，而房间名本来也得靠人约定。`--room` 留给人显式
+/// 指定（手改装出来的那条 hook 命令即可，见 `apply_flag_extras`）。
+fn watch_room(flags: &Flags, payload: &Value) -> Option<String> {
+    if let Some(room) = flags
+        .room
+        .as_deref()
+        .map(str::trim)
+        .filter(|room| !room.is_empty())
+    {
+        return Some(room.to_string());
+    }
+    let cwd = cwd_of(payload)?;
+    let base = std::path::Path::new(&cwd).file_name()?.to_str()?;
+    let room = sanitize_room(base);
+    if room.is_empty() { None } else { Some(room) }
+}
+
+/// 房间名里服务端会拒掉的那几个字符就地换掉：空白、斜杠、控制字符。
+///
+/// **换掉而不是拒绝**：拒绝的话，一个叫 `My Project` 的目录会让取件静默失效；
+/// 而编码成别的名字又会让「同一个目录」变成两个房间。换 `-` 是唯一既不失效、
+/// 也不分裂的选法。
+fn sanitize_room(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || c == '/' || c == '\\' || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        // 服务端上限 40 字，超了就是每次 400 —— 那比截断难查得多
+        .take(40)
+        .collect();
+    cleaned.trim_matches('-').to_string()
+}
+
+/// 房间里「我」叫什么。`--as` 优先，否则就是接入时那个名字。
+///
+/// 默认用上报名（`claude-code`）而不是短名（`claude`）：房间里看到的作者名和灯上
+/// 显示的名字必须是同一个，否则人会以为有两个东西在说话。想用短名就在 hook
+/// 命令后加 `--as claude`，并且 `chat send` 也用同一个 —— 两边不一致时 @ 不到。
+fn watch_name(flags: &Flags, agent: &str) -> String {
+    flags
+        .chat_as
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(agent)
+        .to_string()
+}
+
+/// 拉一页新话。失败返回 `None`（调用方一律当「这次没话」处理）。
+fn fetch_room(endpoint: &ChatEndpoint, room: &str, after: u64) -> Option<Vec<chat::ChatMessage>> {
+    let url = format!(
+        "{}?after={after}&limit={TAKE_PAGE}",
+        endpoint.messages_url(room)
+    );
+    let mut response = client_quick()
+        .get(&url)
+        .header("Authorization", &endpoint.auth())
+        .call()
+        .ok()?;
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string().ok()?;
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    serde_json::from_str::<chat::RoomPage>(&body)
+        .ok()
+        .map(|page| page.messages)
+}
+
 fn render_messages(
     flags: &Flags,
     endpoint: &ChatEndpoint,
     room: &str,
     format: ChatFormat,
     page: &chat::RoomPage,
-) -> Result<(), Failure> {
-    match format {
+) -> Result<(), Failure> {    match format {
         ChatFormat::Text => print!("{}", chat::render_text(t(), &page.messages)),
         ChatFormat::Json => {
             let body = json!({

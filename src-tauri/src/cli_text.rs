@@ -227,6 +227,13 @@ pub struct CliText {
     pub chat_prompt_reply: &'static str,
     /// `{}` 下次的游标
     pub chat_prompt_after: &'static str,
+    /// 取件时递进去那一段的开头：`{}` 房间、`{}` 几条、`{}` 我的名字
+    pub chat_take_head: &'static str,
+    /// `{}` 房间、`{}` 我的名字
+    pub chat_take_reply: &'static str,
+    pub chat_take_finish: &'static str,
+    /// 只是提一句那条：`{}` 房间、`{}` 几条、`{}` 房间、`{}` 游标
+    pub chat_take_nudge: &'static str,
 
     // ---- 帮助 ----
     /// 两个 `{}`：版本号、智能体名单
@@ -383,6 +390,10 @@ pub const ZH: CliText = CliText {
 要说话就用这条命令（把正文换成你要说的）：
   signalhub chat send --room {} --as {} \"…\"",
     chat_prompt_after: "下次读带上 --after {}，就只拿比你手上新的。",
+    chat_take_head: "[signalhub chat] 房间 {} 有 {} 条 @{} 的新话：",
+    chat_take_reply: "要回话：signalhub chat send --room {} --as {} \"…\"",
+    chat_take_finish: "处理完再收工；跟你无关就别动。",
+    chat_take_nudge: "[signalhub chat] 房间 {} 有 {} 条新话，没点你的名。要看：signalhub chat read --room {} --after {}",
 
     help: "\
 signalhub {} —— 桌面悬浮状态灯的上报客户端
@@ -670,6 +681,10 @@ Rules:
 To speak, use this command (replace the text with what you want to say):
   signalhub chat send --room {} --as {} \"…\"",
     chat_prompt_after: "Next time pass --after {} to get only what is newer than you already have.",
+    chat_take_head: "[signalhub chat] room {} has {} new message(s) addressed to @{}:",
+    chat_take_reply: "To reply: signalhub chat send --room {} --as {} \"…\"",
+    chat_take_finish: "Deal with that, then wrap up; ignore it if it is not yours.",
+    chat_take_nudge: "[signalhub chat] room {} has {} new message(s), none addressed to you. To read: signalhub chat read --room {} --after {}",
 
     help: "\
 signalhub {} — reporting client for the desktop status lamp
@@ -1086,6 +1101,10 @@ mod tests {
             ("chat_prompt_rules", t.chat_prompt_rules),
             ("chat_prompt_reply", t.chat_prompt_reply),
             ("chat_prompt_after", t.chat_prompt_after),
+            ("chat_take_head", t.chat_take_head),
+            ("chat_take_reply", t.chat_take_reply),
+            ("chat_take_finish", t.chat_take_finish),
+            ("chat_take_nudge", t.chat_take_nudge),
             ("help", t.help),
         ]
     }
