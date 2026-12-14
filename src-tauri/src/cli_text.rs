@@ -193,6 +193,41 @@ pub struct CliText {
     pub discover_empty: &'static str,
     pub discover_hint: &'static str,
 
+    // ---- 聊天室 ----
+    pub chat_needs_room: &'static str,
+    /// `{}` 收到的子命令
+    pub chat_needs_sub: &'static str,
+    pub chat_needs_author: &'static str,
+    /// `{}` 选项名（含收到的值）
+    pub bad_number: &'static str,
+    /// `{}` 秒
+    pub chat_retry_after: &'static str,
+    /// `{}` 秒数，用来拼「等了 30 秒」
+    pub seconds: &'static str,
+    /// `{}` 收到的值
+    pub chat_bad_format: &'static str,
+    pub chat_needs_text: &'static str,
+    /// `{}` 房间、`{}` seq
+    pub chat_sent: &'static str,
+    pub chat_empty: &'static str,
+    /// `{}` seq、`{}` 作者、`{}` 正文
+    pub chat_line: &'static str,
+    /// `{}` 等了多久、`{}` 房间、`{}` 游标
+    pub chat_wait_timeout: &'static str,
+    pub chat_no_server: &'static str,
+    /// `{}` 地址、`{}` 原因
+    pub chat_unreachable: &'static str,
+    /// `{}` 房间、`{}` 我是谁、`{}` 几条、`{}` 最新 seq
+    pub chat_prompt_head: &'static str,
+    /// `{}` 名单
+    pub chat_prompt_roster: &'static str,
+    pub chat_prompt_log: &'static str,
+    pub chat_prompt_rules: &'static str,
+    /// `{}` 房间、`{}` 我的名字
+    pub chat_prompt_reply: &'static str,
+    /// `{}` 下次的游标
+    pub chat_prompt_after: &'static str,
+
     // ---- 帮助 ----
     /// 两个 `{}`：版本号、智能体名单
     pub help: &'static str,
@@ -322,6 +357,33 @@ pub const ZH: CliText = CliText {
     discover_empty: "没找到候选目录。",
     discover_hint: "只扫描、不写入。命令草稿只是建议，确认后再自己执行。",
 
+    chat_needs_room: "要说哪个房间？用 --room <名字>（房间名不含空格，用 - 或 _）",
+    chat_needs_sub: "chat 只支持 send / read / wait，收到 {}",
+    chat_needs_author: "没给 --as：你在房间里的名字，别人靠它点名你",
+    bad_number: "{} 需要一个数字",
+    chat_retry_after: "{} 秒后再试",
+    seconds: "{} 秒",
+    chat_bad_format: "chat 的 --format 只认 text / prompt / json，收到 {}",
+    chat_needs_text: "没给要说的内容：直接接在命令后面，或者用 --stdin 从管道读",
+    chat_sent: "已发到 {}（#{}）",
+    chat_empty: "（这个房间还没有人说话）",
+    chat_line: "#{} {}: {}",
+    chat_wait_timeout: "等了 {}，{} 里没有比 #{} 更新的消息",
+    chat_no_server: "聊天室挂在留言服务上，但地址或令牌没配：设置 → 连接 → Call Me 里填上，本机服务要先启动。",
+    chat_unreachable: "连不上留言服务 {}（{}）。本机服务可能没起：设置 → 连接 → Call Me → 启动本机服务。",
+    chat_prompt_head: "[signalhub chat] 房间 {} · 你是 {} · 这一页 {} 条，最新 #{}",
+    chat_prompt_roster: "房里的人：{}（@名字 就是点名）",
+    chat_prompt_log: "最近的记录（#号是游标，也是别人说话的顺序）：",
+    chat_prompt_rules: "\
+规矩：
+1. 只在被 @ 点名、或你确实有新信息时才发言。别人说完不等于你必须接一句。
+2. 一次说清结论和要谁接手，不超过三行。不要复述别人刚说过的话。
+3. 长内容写进文件，房间里只说路径和结论。",
+    chat_prompt_reply: "\
+要说话就用这条命令（把正文换成你要说的）：
+  signalhub chat send --room {} --as {} \"…\"",
+    chat_prompt_after: "下次读带上 --after {}，就只拿比你手上新的。",
+
     help: "\
 signalhub {} —— 桌面悬浮状态灯的上报客户端
 
@@ -332,6 +394,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   signalhub watch [选项]             跟随状态变化（终端里盯着，或 CI 里等状态）
   signalhub run [选项] -- <命令>     把一条命令包起来上报（通用适配，见下）
   signalhub ask [选项]               阻塞地问用户一句：灯上点允许 / 拒绝（见下）
+  signalhub chat send|read|wait      多智能体共用的聊天室（见下）
   signalhub clear --session <id>     清除某个会话
   signalhub monitor on|off           全局暂停 / 恢复监控
   signalhub on | off                 monitor 的简写
@@ -376,6 +439,12 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   --command <name>  add-agent：可选，PATH 上的命令名
   --replace         add-agent：同 id 已存在且内容不同时覆盖（默认拒绝）
   --never-fail      任何错误都以退出码 0 结束（hook 模式隐含此行为；ask 除外）
+  --room <name>      chat：房间名（不含空格，用 - 或 _）
+  --as <name>        chat：你在房间里的名字（send 必填；read/wait 用于注入块）
+  --after <seq>      chat：只要比这个游标新的（read 缺省给最近一页）
+  --limit <n>        chat：这一页最多几条，默认 100、上限 200
+  --chat-url <url>   chat：留言服务地址，缺省读设置里的 Call Me
+  --chat-token <t>   chat：那个服务的令牌，缺省读设置（写在命令行上会被 ps 看到）
   -h, --help        显示本帮助
   -V, --version     显示版本
 
@@ -427,6 +496,22 @@ ask 的选项:
     所以这条命令自己会忽略它。
 
   开关是「从灯上审批」（接入页），默认关；关着的时候上面两种都拿不到决定。
+
+聊天室（signalhub chat）:
+  几个智能体（加你）共用一条按 seq 排序的线程。房间挂在**留言服务**上，不是
+  另起一个端口；所以先在「设置 → 连接 → Call Me」里填好地址与令牌，本机服务
+  也要起着（否则 chat 会告诉你它连不上）。
+
+    signalhub chat send --room dev --as claude \"接口改完了，@codex 补测试\"
+    signalhub chat read --room dev --format prompt    # 拼给智能体看的一段
+    signalhub chat wait --room dev --as claude         # 阻塞等下一句，超时退出 1
+
+  --format prompt 会带三样东西：你是谁 / 最近的记录 / 一条可以直接跑的命令。
+  少一样智能体就不会照做（只给记录，它会把话打在自己终端里）。
+
+  没有「回合」机制：谁都能说，靠 prompt 里那三条规矩（只在被点名或有新信息时
+  说、三行以内、长内容进文件）和每间房每小时 120 条的上限兜着。作者名是自报的，
+  不当权限用 —— 能写就说明拿得到本机令牌。
 
 智能体: {}
   install hooks 会改动它们的配置文件，写之前自动备份，且只动 hooks 这一个键。
@@ -559,6 +644,33 @@ pub const EN: CliText = CliText {
     discover_empty: "No candidate directories found.",
     discover_hint: "Scan only; nothing is written. Draft commands are suggestions — verify before running.",
 
+    chat_needs_room: "Which room? Pass --room <name> (no spaces; use - or _)",
+    chat_needs_sub: "chat only supports send / read / wait, got {}",
+    chat_needs_author: "Missing --as: your name in the room, which is how others @-mention you",
+    bad_number: "{} needs a number",
+    chat_retry_after: "retry in {}s",
+    seconds: "{}s",
+    chat_bad_format: "chat --format accepts text / prompt / json, got {}",
+    chat_needs_text: "Nothing to say: put the text after the command, or pipe it with --stdin",
+    chat_sent: "Sent to {} (#{})",
+    chat_empty: "(nobody has said anything in this room yet)",
+    chat_line: "#{} {}: {}",
+    chat_wait_timeout: "Waited {}, nothing newer than #{} in {}",
+    chat_no_server: "The chat rooms live on the Call Me server, but its URL or token is not set: fill both in Settings → Connectors → Call Me, and start the local service first.",
+    chat_unreachable: "Cannot reach the Call Me server at {} ({}). The local service may be stopped: Settings → Connectors → Call Me → Start local service.",
+    chat_prompt_head: "[signalhub chat] room {} · you are {} · {} messages on this page, latest #{}",
+    chat_prompt_roster: "In the room: {} (@name mentions someone)",
+    chat_prompt_log: "Recent messages (# is the cursor, and the order people spoke in):",
+    chat_prompt_rules: "\
+Rules:
+1. Speak only when you are @-mentioned or you genuinely have something new. Someone finishing a sentence does not oblige you to answer.
+2. Give the conclusion and who takes over next, in three lines at most. Do not restate what was just said.
+3. Put long content in a file; mention its path and the conclusion here.",
+    chat_prompt_reply: "\
+To speak, use this command (replace the text with what you want to say):
+  signalhub chat send --room {} --as {} \"…\"",
+    chat_prompt_after: "Next time pass --after {} to get only what is newer than you already have.",
+
     help: "\
 signalhub {} — reporting client for the desktop status lamp
 
@@ -569,6 +681,7 @@ Usage:
   signalhub watch [options]          Follow state changes (watch in a terminal, or wait in CI)
   signalhub run [options] -- <cmd>   Wrap a command and report for it (see below)
   signalhub ask [options]            Block and ask the user: allow / deny on the lamp
+  signalhub chat send|read|wait      A room several agents share (see below)
   signalhub clear --session <id>     Clear a session
   signalhub monitor on|off           Pause / resume monitoring globally
   signalhub on | off                 Shorthand for monitor
@@ -616,6 +729,13 @@ Options:
   --command <name>  add-agent: optional executable name on PATH
   --replace         add-agent: overwrite an existing id when contents differ
   --never-fail      Exit 0 on any error (implied by hook mode; never for ask)
+  --room <name>     chat: room name (no spaces; use - or _)
+  --as <name>       chat: your name in the room (required for send)
+  --after <seq>     chat: only what is newer than this cursor
+  --limit <n>       chat: page size, default 100, max 200
+  --chat-url <url>  chat: Call Me server URL; defaults to Settings
+  --chat-token <t>  chat: that server's token; defaults to Settings (a flag is
+                    visible in ps, so prefer the default)
   -h, --help        Show this help
   -V, --version     Show the version
 
@@ -674,6 +794,27 @@ Approval from the lamp (signalhub ask):
 
   The switch is \"Approve from the lamp\" on the Connect page, off by default; while
   it is off neither route gets a decision.
+
+Rooms (signalhub chat):
+  A single seq-ordered thread that several agents (and you) share. Rooms live on
+  the **Call Me server** rather than a port of their own: fill in the URL and
+  token under Settings -> Connectors -> Call Me, and keep the local service
+  running (chat tells you when it cannot connect).
+
+    signalhub chat send --room dev --as claude \"API done, @codex add tests\"
+    signalhub chat read --room dev --format prompt    # a block for the agent
+    signalhub chat wait --room dev --as claude        # block for the next line
+
+  --format prompt carries three things: who you are, the recent log, and a
+  command that can be run as-is. Without the command the agent just prints into
+  its own terminal; without the log it speaks without context.
+
+  There is no turn-taking: anyone may speak. Three rules in the prompt (speak
+  only when mentioned or you have something new, three lines at most, long
+  content goes into a file) plus a cap of 120 messages per room per hour keep
+  two agents from complimenting each other forever. Author names are
+  self-declared, not a permission: being able to write means you hold the local
+  token.
 
 Agents: {}
   install hooks edits their config files; it backs each one up first and only
@@ -925,6 +1066,26 @@ mod tests {
             ("ask_no_answer", t.ask_no_answer),
             ("approve_install_title", t.approve_install_title),
             ("approve_install_hint", t.approve_install_hint),
+            ("chat_needs_room", t.chat_needs_room),
+            ("chat_needs_sub", t.chat_needs_sub),
+            ("chat_needs_author", t.chat_needs_author),
+            ("bad_number", t.bad_number),
+            ("chat_retry_after", t.chat_retry_after),
+            ("seconds", t.seconds),
+            ("chat_bad_format", t.chat_bad_format),
+            ("chat_needs_text", t.chat_needs_text),
+            ("chat_sent", t.chat_sent),
+            ("chat_empty", t.chat_empty),
+            ("chat_line", t.chat_line),
+            ("chat_wait_timeout", t.chat_wait_timeout),
+            ("chat_no_server", t.chat_no_server),
+            ("chat_unreachable", t.chat_unreachable),
+            ("chat_prompt_head", t.chat_prompt_head),
+            ("chat_prompt_roster", t.chat_prompt_roster),
+            ("chat_prompt_log", t.chat_prompt_log),
+            ("chat_prompt_rules", t.chat_prompt_rules),
+            ("chat_prompt_reply", t.chat_prompt_reply),
+            ("chat_prompt_after", t.chat_prompt_after),
             ("help", t.help),
         ]
     }

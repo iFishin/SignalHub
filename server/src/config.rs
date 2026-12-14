@@ -68,6 +68,7 @@ impl Config {
                 source_daily: num(&map, "CALLME_SOURCE_DAILY", 50, 1, 100_000)? as u32,
                 max_text_chars: num(&map, "CALLME_MAX_TEXT", 4_000, 100, 100_000)? as usize,
                 retention_days: num(&map, "CALLME_RETENTION_DAYS", 90, 1, 3_650)?,
+                room_hourly: num(&map, "CALLME_ROOM_HOURLY", 120, 1, 100_000)? as u32,
             },
             trust_proxy: flag(&map, "CALLME_TRUST_PROXY"),
         })
@@ -126,6 +127,7 @@ mod tests {
         assert_eq!(config.limits.source_daily, 50);
         assert_eq!(config.limits.max_text_chars, 4_000);
         assert_eq!(config.limits.retention_days, 90);
+        assert_eq!(config.limits.room_hourly, 120);
         assert!(!config.trust_proxy);
     }
 
@@ -149,12 +151,14 @@ mod tests {
             ("CALLME_SOURCE_DAILY", "7"),
             ("CALLME_MAX_TEXT", "500"),
             ("CALLME_RETENTION_DAYS", "14"),
+            ("CALLME_ROOM_HOURLY", "9"),
         ])
         .unwrap();
         assert_eq!(config.limits.ip_hourly, 3);
         assert_eq!(config.limits.source_daily, 7);
         assert_eq!(config.limits.max_text_chars, 500);
         assert_eq!(config.limits.retention_days, 14);
+        assert_eq!(config.limits.room_hourly, 9);
 
         let err = Config::from_pairs(vec![
             ("CALLME_ADMIN_TOKEN", "0123456789abcdef01234567"),

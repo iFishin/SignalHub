@@ -80,7 +80,8 @@ CALLME_DATA_DIR=/var/lib/callme \
 | `CALLME_IP_HOURLY` | `10` | 同一 IP 每小时最多收几条 |
 | `CALLME_SOURCE_DAILY` | `50` | 同一条链接 24 小时内最多收几条 |
 | `CALLME_MAX_TEXT` | `4000` | 正文上限（字符数） |
-| `CALLME_RETENTION_DAYS` | `90` | 留言保留天数（启动时清理） |
+| `CALLME_RETENTION_DAYS` | `90` | 留言与房间发言的保留天数（启动时清理） |
+| `CALLME_ROOM_HOURLY` | `120` | 同一个房间每小时最多收几条发言（见 [`chat.md`](chat.md)） |
 | `CALLME_TRUST_PROXY` | `false` | 反代后面置 `true` 才信任 `X-Forwarded-For` |
 
 ---
@@ -180,7 +181,8 @@ curl -X POST <粘贴链接> -H 'Content-Type: application/json' \
 ```
 data/
 ├── sources.json     # 来源与令牌，权限 0600（里面有令牌，别提交、别公开）
-└── messages.jsonl   # 一行一条留言，append-only，可以直接 cat 看
+├── messages.jsonl   # 一行一条留言，append-only，可以直接 cat 看
+└── rooms.jsonl      # 一行一条聊天室发言，append-only（见 chat.md）
 ```
 
 - 备份：整个目录拷走即可（`docker cp callme:/data ./backup` 或直接拷卷）。

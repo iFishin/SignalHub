@@ -8,7 +8,9 @@
 //! 2. **公开端点只认路径里的令牌**，不带 Bearer —— 用户在文章里贴的是一条裸链接，
 //!    让智能体额外带 header 会显著降低被正确使用的概率。
 
-use crate::model::{ErrorBody, Incoming, MessagesPage, NewSource, RenameSource, SourceView};
+use crate::model::{
+    ErrorBody, Incoming, MessagesPage, NewSource, RenameSource, RoomIncoming, RoomPage, SourceView,
+};
 use crate::store::{now_ms, AcceptError, Store};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
@@ -53,6 +55,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/callme/sources/{id}/delete", post(delete_source))
         .route("/v1/callme/sources/{id}/restore", post(restore_source))
         .route("/v1/callme/messages", get(list_messages))
+        // 聊天室。挂在同一个服务上而不是新起一个端口：房间和留言共用一把锁、
+        // 一份数据目录、一套令牌 —— 分成两个进程等于把「本机服务有没有起」这件事
+        // 变成两道。路径里带 `chat` 前缀，是为了将来 M2 的界面能用同一套路由。
+        .route("/v1/chat/rooms", get(list_rooms))
+        .route(
+            "/v1/chat/rooms/{room}/messages",
+            get(list_room_messages).post(post_room),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // 所有响应（成功与错误）一律不可缓存。放在 layer 里而不是每个 handler
         // 手动加：这里返回的是私人留言，将来加端点时漏写就是一次泄露。
@@ -72,15 +82,20 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 // ---- handlers ----
 
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let (sources, messages) = {
+    let (sources, messages, rooms) = {
         let store = state.store.lock().expect("store poisoned");
-        (store.source_count(), store.message_count())
+        (
+            store.source_count(),
+            store.message_count(),
+            store.room_count(),
+        )
     };
     Json(serde_json::json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "sources": sources,
         "messages": messages,
+        "room_messages": rooms,
     }))
 }
 
@@ -353,6 +368,97 @@ async fn list_messages(
         next_after,
     })
     .into_response()
+}
+
+// ---- 聊天室 ----
+
+/// 房间发言的写入。**要 Bearer**（和留言的公开收信不同）：房间是本机协作面，
+/// 没有「贴进文章里的链接」这种用法，令牌由 CLI 从 `config.json` 读，智能体
+/// 不需要知道它。
+async fn post_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(room): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Result<Json<RoomIncoming>, JsonRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let Json(incoming) = match body {
+        Ok(body) => body,
+        Err(rejection) => return rejection_response(rejection),
+    };
+
+    let ip = client_ip(&headers, peer, state.trust_proxy);
+    let result = {
+        let mut store = state.store.lock().expect("store poisoned");
+        store.post_room(&room, ip, now_ms(), incoming)
+    };
+
+    match result {
+        Ok(message) => {
+            // 和留言一样只记元数据：房间里的话同样是私人的，日志可能被转发。
+            eprintln!(
+                "收到发言 #{}（房间 {}，作者 {}，{} 字）",
+                message.seq,
+                message.room,
+                message.author,
+                message.text.chars().count()
+            );
+            Json(serde_json::json!({ "ok": true, "seq": message.seq })).into_response()
+        }
+        Err(err) => accept_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RoomQuery {
+    after: Option<u64>,
+    limit: Option<usize>,
+}
+
+async fn list_room_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(room): Path<String>,
+    query: Result<Query<RoomQuery>, QueryRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(rejection) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                format!("查询参数不合法：{}", rejection.body_text()),
+                None,
+            );
+        }
+    };
+
+    let (messages, next_after) = {
+        let store = state.store.lock().expect("store poisoned");
+        store.room_messages(&room, query.after, query.limit.unwrap_or(DEFAULT_PAGE))
+    };
+    Json(RoomPage {
+        messages,
+        next_after,
+    })
+    .into_response()
+}
+
+async fn list_rooms(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let rooms = {
+        let store = state.store.lock().expect("store poisoned");
+        store.rooms_view()
+    };
+    Json(serde_json::json!({ "rooms": rooms })).into_response()
 }
 
 // ---- 鉴权与工具 ----

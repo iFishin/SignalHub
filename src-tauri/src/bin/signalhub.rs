@@ -104,6 +104,14 @@ use hookmap::{
 #[path = "../cli_text.rs"]
 mod cli_text;
 
+// 聊天室的渲染与注入块：只有纯文本逻辑，不碰网络也不读配置。
+//
+// 现在只有 CLI 用得到，所以**故意不挂进 `lib.rs`**（挂上去 app 侧会多一片
+// dead_code，而 CI 是 `-D warnings`）。M2 做界面时把 `render_text` 那一层搬进
+// lib 共用，别在界面上另写一遍「一行一条」—— 两处真值迟早会不一样。
+#[path = "../chat.rs"]
+mod chat;
+
 use cli_text::{fill, text as cli_text_for, CliText};
 use config::Lang;
 
@@ -118,6 +126,12 @@ fn t() -> &'static CliText {
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+/// `chat wait` 的缺省上限。**必须有默认值**：智能体在工具调用里阻塞，没上限
+/// 的话一个没人说话的房间里它会一直挂着，而它没有「取消」这个概念。
+const CHAT_WAIT_DEFAULT_MS: u64 = 600_000;
+/// `chat wait` 的缺省轮询间隔。1 秒对本机服务够用（一次 `GET` 不到 1ms），
+/// 而 `watch` 那 500ms 是为终端里肉眼看着舒服，这里不需要。
+const CHAT_WAIT_INTERVAL_MS: u64 = 1_000;
 
 const EXIT_OK: u8 = 0;
 const EXIT_ERROR: u8 = 1;
@@ -266,8 +280,24 @@ struct Flags {
     ask_target: Option<String>,
     /// `ask`：危险分类的键，只用来强调，不影响能不能放行。
     ask_danger: Option<String>,
-    /// `ask`：回答用哪种方言。`claude` / `json` / `text`（默认）。
-    ask_format: Option<String>,
+    /// `chat`：哪个房间。
+    room: Option<String>,
+    /// `chat`：我在房间里的名字（`--as`）。`send` 必填，`read/wait` 只用于
+    /// 注入块里那句「你是 X」。
+    chat_as: Option<String>,
+    /// `chat read/wait`：只要比这个游标新的。
+    after: Option<u64>,
+    /// `chat read`：这一页最多几条。
+    limit: Option<usize>,
+    /// `chat`：留言服务地址 / 令牌。缺省读设置里的 Call Me —— 房间就挂在那个
+    /// 服务上，不另起端口。给了是为了在服务器上或测试里指向别处。
+    chat_url: Option<String>,
+    chat_token: Option<String>,
+    /// `ask` / `chat` 共用的方言开关：`ask` 认 `claude` / `json` / `text`，
+    /// `chat` 认 `text` / `prompt` / `json` —— 取值各自由子命令校验。
+    /// 合成一个字段是因为 `--format` 只有一种写法，两个字段会让「用户给的值
+    /// 进了哪个」变得要靠猜。
+    format: Option<String>,
 }
 
 fn take_value(args: &[String], index: &mut usize, name: &str) -> Result<String, Failure> {
@@ -339,7 +369,27 @@ impl Flags {
                 "--detail" => flags.ask_detail = Some(take_value(args, &mut index, "--detail")?),
                 "--target" => flags.ask_target = Some(take_value(args, &mut index, "--target")?),
                 "--danger" => flags.ask_danger = Some(take_value(args, &mut index, "--danger")?),
-                "--format" => flags.ask_format = Some(take_value(args, &mut index, "--format")?),
+                "--format" => flags.format = Some(take_value(args, &mut index, "--format")?),
+                "--room" => flags.room = Some(take_value(args, &mut index, "--room")?),
+                "--as" => flags.chat_as = Some(take_value(args, &mut index, "--as")?),
+                "--after" => {
+                    let raw = take_value(args, &mut index, "--after")?;
+                    flags.after = Some(raw.trim().parse().map_err(|_| {
+                        Failure::other(fill(t().bad_number, &[&format!("--after {raw:?}")]))
+                    })?);
+                }
+                "--limit" => {
+                    let raw = take_value(args, &mut index, "--limit")?;
+                    flags.limit = Some(raw.trim().parse().map_err(|_| {
+                        Failure::other(fill(t().bad_number, &[&format!("--limit {raw:?}")]))
+                    })?);
+                }
+                "--chat-url" => {
+                    flags.chat_url = Some(take_value(args, &mut index, "--chat-url")?)
+                }
+                "--chat-token" => {
+                    flags.chat_token = Some(take_value(args, &mut index, "--chat-token")?)
+                }
                 "--never-fail" => {} // main 已经从原始参数里处理过了
                 // `--` 之后**原样收下、不再解析** —— `run` 用它把命令和我们的选项
                 // 分开。**这条必须在下面那个兜底分支之前**：`--` 自己也以 `--` 开头，
@@ -423,6 +473,15 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "watch" => watch(&flags),
         "run" => run_command(&flags),
         "ask" => ask(&flags),
+        "chat" => match rest.first().map(String::as_str) {
+            Some("send") => chat_send(&rest[1..], &flags),
+            Some("read") => chat_read(&flags),
+            Some("wait") => chat_wait(&flags),
+            other => Err(Failure::other(fill(
+                t().chat_needs_sub,
+                &[other.unwrap_or(t().nothing)],
+            ))),
+        },
         "clear" => clear(&flags),
         "monitor" => match rest.first().map(String::as_str) {
             Some("on") => monitor(true, &flags),
@@ -754,7 +813,7 @@ impl AskFormat {
 /// - `--detail "…"`：直接说「我要做这件事，你点一下」，退出码就是答案。
 ///   任何能跑 shell 的都能用，但它靠对方自觉 —— **不是闸门**，文档与提示词都写明了。
 fn ask(flags: &Flags) -> Result<(), Failure> {
-    let format = AskFormat::parse(flags.ask_format.as_deref())?;
+    let format = AskFormat::parse(flags.format.as_deref())?;
     let agent = flags.agent.clone().unwrap_or_else(|| "ask".to_string());
 
     let body = match ask_body(flags, &agent) {
@@ -1883,6 +1942,371 @@ fn log_hook(agent: &str, event: &str, session: &str, outcome: &str) {
     ));
 }
 
+// ---- 聊天室 ----------------------------------------------------------------
+
+/// 房间挂在**留言服务**上，不是 app 的状态服务。所以这里不复用
+/// `Endpoint::discover`：那一个读的是 `port`（41320）与 app 的 token，两回事。
+/// 这套地址 / 令牌来自设置里的 Call Me，`--chat-url` / `--chat-token` 与环境变量
+/// 可覆盖 —— 服务器上或测试里要指向别处。
+struct ChatEndpoint {
+    base: String,
+    token: String,
+}
+
+impl ChatEndpoint {
+    fn discover(flags: &Flags) -> Result<Self, Failure> {
+        let settings = config::load_settings();
+        let raw_url = flags
+            .chat_url
+            .clone()
+            .or_else(|| std::env::var("SIGNALHUB_CHAT_URL").ok())
+            .unwrap_or(settings.callme.url);
+        let raw_token = flags
+            .chat_token
+            .clone()
+            .or_else(|| std::env::var("SIGNALHUB_CHAT_TOKEN").ok())
+            .unwrap_or(settings.callme.token);
+
+        let base = chat::endpoint(&raw_url);
+        let token = raw_token.trim().to_string();
+        // 两个都要有才算配好：只配一半照样连不上，而那时给的 401 会让人去查令牌，
+        // 掩盖真正的原因（地址压根没填）。
+        if base.is_empty() || token.is_empty() {
+            return Err(Failure::other(t().chat_no_server));
+        }
+        Ok(Self { base, token })
+    }
+
+    fn messages_url(&self, room: &str) -> String {
+        format!(
+            "{}/v1/chat/rooms/{}/messages",
+            self.base,
+            encode_path_segment(room)
+        )
+    }
+
+    fn rooms_url(&self) -> String {
+        format!("{}/v1/chat/rooms", self.base)
+    }
+
+    fn auth(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+}
+
+/// `chat` 的三种读法。和 `ask` 共用 `--format`，取值各自校验。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ChatFormat {
+    /// 人读：一行一条。
+    Text,
+    /// 脚本读：原样转发服务端的形状。
+    Json,
+    /// 智能体读：带身份、记录、规矩和那条可以直接跑的命令。
+    Prompt,
+}
+
+impl ChatFormat {
+    fn parse(raw: Option<&str>) -> Result<Self, Failure> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("text") {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            "prompt" => Ok(Self::Prompt),
+            other => Err(Failure::other(fill(
+                t().chat_bad_format,
+                &[&format!("{other:?}")],
+            ))),
+        }
+    }
+}
+
+/// 连不上时给「本机服务没起」那条提示，而不是笼统的「请求失败」：房间里的人
+/// 十次有九次是忘了点「启动本机服务」。
+fn chat_unreachable(base: &str, err: ureq::Error) -> Failure {
+    match err {
+        ureq::Error::Io(ref io)
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Failure::other(fill(t().chat_unreachable, &[base, &io.to_string()]))
+        }
+        ureq::Error::ConnectionFailed => {
+            Failure::other(fill(t().chat_unreachable, &[base, t().request_failed]))
+        }
+        other => Failure::other(fill(t().request_failed, &[&other.to_string()])),
+    }
+}
+
+/// 和 `read_response!` 一样，只是把「连不上」翻译成房间那条提示。
+macro_rules! chat_response {
+    ($result:expr, $base:expr) => {{
+        let mut response = $result.map_err(|err| chat_unreachable($base, err))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+        (status, text)
+    }};
+}
+
+/// 服务端非 2xx 时优先说它的 `message`（人话），而不是 `error` 那个稳定码；
+/// 限速还要把「多少秒后」带上，否则调用方只能盲目重试。
+fn expect_chat_success(status: u16, body: &str) -> Result<Value, Failure> {
+    let parsed = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(parsed);
+    }
+    let detail = parsed["message"]
+        .as_str()
+        .or_else(|| parsed["error"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| body.trim().to_string());
+    let wait = parsed["retry_after_secs"]
+        .as_u64()
+        .map(|secs| fill(t().chat_retry_after, &[&secs.to_string()]))
+        .map(|text| format!("（{text}）"))
+        .unwrap_or_default();
+    let detail = format!("{detail}{wait}");
+    let message = fill(t().server_error, &[&status.to_string(), &detail]);
+    Err(match status {
+        401 | 403 => Failure::rejected(message),
+        _ => Failure::other(message),
+    })
+}
+
+fn chat_room(flags: &Flags) -> Result<String, Failure> {
+    flags
+        .room
+        .as_deref()
+        .map(str::trim)
+        .filter(|room| !room.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Failure::other(t().chat_needs_room))
+}
+
+fn chat_author(flags: &Flags) -> Result<String, Failure> {
+    flags
+        .chat_as
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Failure::other(t().chat_needs_author))
+}
+
+fn read_stdin_text() -> Result<String, Failure> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
+    if input.trim().is_empty() {
+        return Err(Failure::other(t().chat_needs_text));
+    }
+    Ok(input)
+}
+
+/// 要说的那句话。优先级：位置参数 → `--message` → `--stdin`。
+/// 位置参数排在最前是因为提示词里教给智能体的写法就是接在命令后面。
+fn chat_text(rest: &[String], flags: &Flags) -> Result<String, Failure> {
+    let joined = rest.join(" ");
+    if !joined.trim().is_empty() {
+        return Ok(joined);
+    }
+    if let Some(message) = flags
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        return Ok(message.to_string());
+    }
+    if flags.stdin {
+        return read_stdin_text();
+    }
+    Err(Failure::other(t().chat_needs_text))
+}
+
+/// `signalhub chat send --room dev --as claude "…"`
+fn chat_send(rest: &[String], flags: &Flags) -> Result<(), Failure> {
+    let endpoint = ChatEndpoint::discover(flags)?;
+    let room = chat_room(flags)?;
+    let author = chat_author(flags)?;
+    let text = chat_text(rest, flags)?;
+
+    let body = json!({ "author": author, "text": text });
+    let (status, raw) = chat_response!(
+        client()
+            .post(&endpoint.messages_url(&room))
+            .header("Authorization", &endpoint.auth())
+            .header("Content-Type", "application/json")
+            .send(body.to_string()),
+        &endpoint.base
+    );
+    let parsed = expect_chat_success(status, &raw)?;
+
+    if flags.json {
+        println!("{}", raw.trim());
+        return Ok(());
+    }
+    let seq = parsed["seq"].as_u64().unwrap_or(0).to_string();
+    println!("{}", fill(t().chat_sent, &[&room, &seq]));
+    Ok(())
+}
+
+/// `signalhub chat read --room dev [--after N] [--format text|prompt|json]`
+fn chat_read(flags: &Flags) -> Result<(), Failure> {
+    let endpoint = ChatEndpoint::discover(flags)?;
+    let room = chat_room(flags)?;
+    let format = ChatFormat::parse(flags.format.as_deref())?;
+    let limit = flags.limit.unwrap_or(100).clamp(1, 200);
+
+    let mut url = endpoint.messages_url(&room);
+    url.push_str(&format!("?limit={limit}"));
+    if let Some(after) = flags.after {
+        url.push_str(&format!("&after={after}"));
+    }
+
+    let (status, raw) = chat_response!(
+        client().get(&url).header("Authorization", &endpoint.auth()).call(),
+        &endpoint.base
+    );
+    expect_chat_success(status, &raw)?;
+    let page: chat::RoomPage = serde_json::from_str(&raw)
+        .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+
+    render_messages(flags, &endpoint, &room, format, &page)
+}
+
+/// `signalhub chat wait --room dev --as claude [--after N] [--timeout 5m]`
+///
+/// 没有服务端长轮询：本机一次 `GET` 不到 1ms，1 秒一拍比在 axum 里挂一个
+/// `Notify` 简单得多（那个要处理广播、断连、以及「等的那一刻正好有人说话」）。
+/// 真正的实时推送留给 M2 的界面 —— 它和 CLI 的用法不同，那时再引入。
+fn chat_wait(flags: &Flags) -> Result<(), Failure> {
+    let endpoint = ChatEndpoint::discover(flags)?;
+    let room = chat_room(flags)?;
+    let format = ChatFormat::parse(flags.format.as_deref())?;
+    let interval = Duration::from_millis(
+        flags
+            .interval_ms
+            .unwrap_or(CHAT_WAIT_INTERVAL_MS)
+            .max(200),
+    );
+    let timeout_ms = flags.timeout_ms.unwrap_or(CHAT_WAIT_DEFAULT_MS);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+
+    // 起始游标：没给就取「现在最新那条」，只等之后的新消息 —— 否则第一次
+    // `wait` 会立刻把历史全部打出来然后退出，看起来像「它没等」。
+    let start = match flags.after {
+        Some(after) => after,
+        None => chat_latest_seq(&endpoint, &room)?,
+    };
+
+    loop {
+        let url = format!("{}?after={start}&limit=100", endpoint.messages_url(&room));
+        let (status, raw) = chat_response!(
+            client().get(&url).header("Authorization", &endpoint.auth()).call(),
+            &endpoint.base
+        );
+        expect_chat_success(status, &raw)?;
+        let page: chat::RoomPage = serde_json::from_str(&raw)
+            .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+
+        if !page.messages.is_empty() {
+            return render_messages(flags, &endpoint, &room, format, &page);
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            let secs = (timeout_ms / 1000).max(1).to_string();
+            let waited = fill(t().seconds, &[&secs]);
+            return Err(Failure::other(fill(
+                t().chat_wait_timeout,
+                &[&waited, &room, &start.to_string()],
+            )));
+        }
+        std::thread::sleep(interval.min(deadline - now));
+    }
+}
+
+/// 房间当前最新一条的 seq。空房间返回 0（后续 `after=0` 能拿到全部）。
+fn chat_latest_seq(endpoint: &ChatEndpoint, room: &str) -> Result<u64, Failure> {
+    let url = format!("{}?limit=1", endpoint.messages_url(room));
+    let (status, raw) = chat_response!(
+        client().get(&url).header("Authorization", &endpoint.auth()).call(),
+        &endpoint.base
+    );
+    expect_chat_success(status, &raw)?;
+    let page: chat::RoomPage = serde_json::from_str(&raw)
+        .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+    Ok(page.next_after)
+}
+
+/// 房间里的发言人名单。**失败就当作空**：它只是注入块里那一行「房里的人」，
+/// 为它把整次读取弄失败是本末倒置。
+fn chat_roster(endpoint: &ChatEndpoint, room: &str) -> Vec<String> {
+    let Ok((status, raw)) = (|| {
+        let mut response = client()
+            .get(&endpoint.rooms_url())
+            .header("Authorization", &endpoint.auth())
+            .call()
+            .map_err(|err| chat_unreachable(&endpoint.base, err))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|err| Failure::other(err.to_string()))?;
+        Ok::<_, Failure>((status, text))
+    })() else {
+        return Vec::new();
+    };
+    if !(200..300).contains(&status) {
+        return Vec::new();
+    }
+    serde_json::from_str::<chat::Rooms>(&raw)
+        .ok()
+        .and_then(|rooms| {
+            rooms
+                .rooms
+                .into_iter()
+                .find(|entry| entry.room == room)
+                .map(|entry| entry.authors)
+        })
+        .unwrap_or_default()
+}
+
+fn render_messages(
+    flags: &Flags,
+    endpoint: &ChatEndpoint,
+    room: &str,
+    format: ChatFormat,
+    page: &chat::RoomPage,
+) -> Result<(), Failure> {
+    match format {
+        ChatFormat::Text => print!("{}", chat::render_text(t(), &page.messages)),
+        ChatFormat::Json => {
+            let body = json!({
+                "room": room,
+                "messages": page.messages,
+                "next_after": page.next_after,
+            });
+            println!("{}", body);
+        }
+        ChatFormat::Prompt => {
+            let me = chat_author(flags)?;
+            let roster = chat_roster(endpoint, room);
+            print!(
+                "{}",
+                chat::prompt_block(t(), room, &me, &page.messages, &roster)
+            );
+        }
+    }
+    Ok(())
+}
 
 fn help() -> String {
     // 正文在 `cli_text.rs`（中英各一份），这里只把版本号和智能体名单填进去。
@@ -2824,6 +3248,72 @@ mod tests {
         assert_eq!(flags.until.as_deref(), Some("done"));
         assert_eq!(flags.timeout_ms, Some(300_000));
         assert_eq!(flags.interval_ms, Some(250));
+    }
+
+    /// 聊天室那几个选项**必须**在子命令之后也能解析：提示词里教给智能体的写法是
+    /// `chat send --room dev --as claude "…"`，选项和子命令混在一起，没有一个
+    /// 「全局选项」的位置。
+    #[test]
+    fn chat_flags_are_parsed() {
+        let (flags, positional) = parse(&[
+            "chat",
+            "read",
+            "--room",
+            "dev",
+            "--as",
+            "claude",
+            "--after",
+            "12",
+            "--limit",
+            "5",
+            "--format",
+            "prompt",
+        ])
+        .unwrap();
+        assert_eq!(positional, vec!["chat".to_string(), "read".to_string()]);
+        assert_eq!(flags.room.as_deref(), Some("dev"));
+        assert_eq!(flags.chat_as.as_deref(), Some("claude"));
+        assert_eq!(flags.after, Some(12));
+        assert_eq!(flags.limit, Some(5));
+        assert_eq!(flags.format.as_deref(), Some("prompt"));
+    }
+
+    /// 取值写错要报错，而不是悄悄退回 `text` —— 后者会让「我要 prompt，它却印了
+    /// 一段人读的列表」这种事故变成静默的。
+    #[test]
+    fn chat_format_rejects_unknown_values() {
+        assert!(matches!(ChatFormat::parse(None), Ok(ChatFormat::Text)));
+        assert!(matches!(ChatFormat::parse(Some("prompt")), Ok(ChatFormat::Prompt)));
+        assert!(matches!(ChatFormat::parse(Some("json")), Ok(ChatFormat::Json)));
+        let err = ChatFormat::parse(Some("promt")).unwrap_err();
+        assert!(err.message.contains("promt"), "{}", err.message);
+        assert!(err.message.contains("prompt"), "要列出可选值：{}", err.message);
+    }
+
+    /// 房间名和作者名都**不读配置**，所以这两条不需要有 app 在跑。
+    #[test]
+    fn chat_refuses_missing_room_and_author() {
+        let (flags, _) = parse(&["chat", "send", "hi"]).unwrap();
+        assert!(chat_room(&flags).is_err(), "没给 --room 要报错");
+        assert!(chat_author(&flags).is_err(), "没给 --as 要报错");
+
+        let (flags, _) = parse(&["chat", "send", "--room", "  ", "--as", "claude"]).unwrap();
+        assert!(chat_room(&flags).is_err(), "只有空白的房间名等于没给");
+    }
+
+    /// 位置参数优先：提示词教的写法是接在命令后面。`--message` 与 `--stdin` 是给
+    /// 脚本和管道的后路，不能因为有了它们就把位置参数忽略掉。
+    #[test]
+    fn chat_text_prefers_the_positional_sentence() {
+        let rest = vec!["接口改完了，".to_string(), "@codex 补测试".to_string()];
+        let (flags, _) = parse(&["chat", "send"]).unwrap();
+        assert_eq!(chat_text(&rest, &flags).unwrap(), "接口改完了， @codex 补测试");
+
+        let (flags, _) = parse(&["chat", "send", "--message", "来自 --message"]).unwrap();
+        assert_eq!(chat_text(&[], &flags).unwrap(), "来自 --message");
+
+        let (flags, _) = parse(&["chat", "send"]).unwrap();
+        assert!(chat_text(&[], &flags).is_err(), "什么都没有时要报错");
     }
 
     /// 写错一个字母就会永远等下去，所以这里必须报错而不是静默等待。

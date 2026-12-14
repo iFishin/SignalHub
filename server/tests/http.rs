@@ -685,3 +685,164 @@ async fn revoked_link_can_be_restored() {
         .await;
     assert_eq!(status, StatusCode::OK, "恢复后又该能收信");
 }
+
+// ---- 聊天室 ----
+
+/// 房间是本机协作面，**没有**「贴进文章里的裸链接」那种用法，所以写和读都要
+/// Bearer。这条钉住的是「不会有人以为它像 `/c/{token}` 一样公开」。
+#[tokio::test]
+async fn chat_requires_the_admin_token() {
+    let harness = Harness::new("chat-auth", Limits::default());
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/messages",
+            Some(json!({ "author": "claude", "text": "hi" })),
+            false,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "unauthorized");
+
+    let (status, _) = harness
+        .call(harness.request("GET", "/v1/chat/rooms/dev/messages", None, false, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = harness
+        .call(harness.request("GET", "/v1/chat/rooms", None, false, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn chat_messages_round_trip() {
+    let harness = Harness::new("chat-round", Limits::default());
+    let post = |author: &str, text: &str, room: &str| {
+        harness.request(
+            "POST",
+            &format!("/v1/chat/rooms/{room}/messages"),
+            Some(json!({ "author": author, "text": text })),
+            true,
+            "10.0.0.1",
+        )
+    };
+
+    let (status, body) = harness.call(post("claude", "接口改完了", "dev")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["seq"].as_u64().unwrap();
+    let (status, _) = harness.call(post("codex", "补测试", "dev")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = harness.call(post("human", "别动设计稿", "design")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            "/v1/chat/rooms/dev/messages?after=0",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "只拿这个房间的");
+    assert_eq!(messages[0]["author"], "claude");
+    assert_eq!(messages[0]["seq"], first);
+    assert_eq!(messages[1]["author"], "codex");
+
+    // 游标之后只有一条
+    let (_, body) = harness
+        .call(harness.request(
+            "GET",
+            &format!("/v1/chat/rooms/dev/messages?after={first}"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["next_after"], body["messages"][0]["seq"]);
+}
+
+#[tokio::test]
+async fn chat_input_errors_are_json() {
+    let harness = Harness::new("chat-bad", Limits::default());
+    let post = |body: Value| {
+        harness.request("POST", "/v1/chat/rooms/dev/messages", Some(body), true, "10.0.0.1")
+    };
+
+    // 缺作者：多人对话里「谁说的」和内容一样重要
+    let (status, body) = harness.call(post(json!({ "text": "hi" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+    assert!(body["message"].as_str().unwrap().contains("author"));
+
+    let (status, body) = harness.call(post(json!({ "author": "claude", "text": "  " }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+
+    // 正文字符上限和留言共用同一档
+    let long = "字".repeat(4_001);
+    let (status, body) = harness
+        .call(post(json!({ "author": "claude", "text": long })))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["error"], "too_long");
+}
+
+#[tokio::test]
+async fn chat_rooms_list_shows_activity() {
+    let harness = Harness::new("chat-rooms", Limits::default());
+    for (room, author, text) in [("a", "claude", "一"), ("b", "codex", "二"), ("b", "human", "三")] {
+        let (status, _) = harness
+            .call(harness.request(
+                "POST",
+                &format!("/v1/chat/rooms/{room}/messages"),
+                Some(json!({ "author": author, "text": text })),
+                true,
+                "10.0.0.1",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = harness
+        .call(harness.request("GET", "/v1/chat/rooms", None, true, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rooms = body["rooms"].as_array().unwrap();
+    assert_eq!(rooms.len(), 2);
+    assert_eq!(rooms[0]["room"], "b", "最近有人说话的排前面");
+    assert_eq!(rooms[0]["total"], 2);
+    assert_eq!(rooms[0]["authors"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn chat_is_rate_limited_per_room() {
+    let harness = Harness::new(
+        "chat-rate",
+        Limits {
+            room_hourly: 1,
+            ..Limits::default()
+        },
+    );
+    let post = |room: &str| {
+        harness.request(
+            "POST",
+            &format!("/v1/chat/rooms/{room}/messages"),
+            Some(json!({ "author": "claude", "text": "hi" })),
+            true,
+            "10.0.0.1",
+        )
+    };
+    let (status, _) = harness.call(post("dev")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = harness.call(post("dev")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "rate_limited");
+    assert!(body["retry_after_secs"].as_u64().unwrap() > 0);
+    // 另一间不受影响：限速按房间算
+    let (status, _) = harness.call(post("design")).await;
+    assert_eq!(status, StatusCode::OK);
+}

@@ -30,6 +30,18 @@ pub const MAX_SOURCES: usize = 50;
 /// 又把丢掉的读回来，内存和磁盘就各说各话了。
 pub const MAX_STORED: usize = 20_000;
 
+/// 一个房间最多留多少条发言。房间是**对话**不是归档：留着上个月的寒暄既没人看，
+/// 又会让 `chat read` 的上下文越来越长（注入给智能体的块是有上限的）。
+/// 超过就丢最旧的 —— 只在这个房间上丢，别的房间不受影响。
+pub const MAX_PER_ROOM: usize = 300;
+
+/// 所有房间加起来的上限。房间数没有上界（智能体可以自己起新房间），所以需要
+/// 一个全局的天花板防止 `rooms.jsonl` 无限长。
+pub const MAX_ROOM_STORED: usize = 4_000;
+
+pub const MAX_ROOM_NAME_CHARS: usize = 40;
+pub const MAX_AUTHOR_CHARS: usize = 40;
+
 pub const MAX_LABEL_CHARS: usize = 60;
 pub const MAX_NOTE_CHARS: usize = 200;
 pub const MAX_TITLE_CHARS: usize = 120;
@@ -47,6 +59,12 @@ pub struct Limits {
     pub max_text_chars: usize,
     /// 留言保留多少天。
     pub retention_days: u64,
+    /// 同一个房间每小时最多收几条**发言**。
+    ///
+    /// 这条和留言的两个限速不是一回事：留言的威胁是**外部**滥用（谁都能拿到链接），
+    /// 房间的威胁是**内部**跑飞 —— 两个智能体互相客套能在一分钟里灌满一个房间，
+    /// 而它们都持有本地令牌，IP 限速对它们形同虚设。所以按房间计数。
+    pub room_hourly: u32,
 }
 
 impl Default for Limits {
@@ -56,6 +74,7 @@ impl Default for Limits {
             source_daily: 50,
             max_text_chars: 4_000,
             retention_days: 90,
+            room_hourly: 120,
         }
     }
 }
@@ -80,6 +99,11 @@ pub struct Store {
     sources: Vec<Source>,
     messages: Vec<crate::model::Message>,
     next_seq: u64,
+    /// 聊天室发言。和 `messages` 一样是 append-only，但**另一个文件、另一个计数器**
+    /// —— 两条流量的生命周期完全不同（留言按保留期存 90 天，房间按条数封顶），
+    /// 混在一个游标里会让「拉留言」和「拉发言」互相推进对方的 `after`。
+    rooms: Vec<crate::model::RoomMessage>,
+    next_room_seq: u64,
     /// IP → (窗口起点, 计数)。**不落盘**：重启清零可以接受（这是限速不是账本），
     /// 换来的是不用管文件格式和并发写。
     ip_windows: HashMap<IpAddr, (u64, u32)>,
@@ -97,12 +121,18 @@ impl Store {
         messages.sort_by_key(|m| m.seq);
         let next_seq = messages.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
 
+        let mut rooms = load_rooms(&dir)?;
+        rooms.sort_by_key(|m| m.seq);
+        let next_room_seq = rooms.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
+
         let mut store = Store {
             dir,
             limits,
             sources,
             messages,
             next_seq,
+            rooms,
+            next_room_seq,
             ip_windows: HashMap::new(),
         };
         store.prune(now_ms())?;
@@ -119,6 +149,205 @@ impl Store {
 
     pub fn message_count(&self) -> usize {
         self.messages.len()
+    }
+
+    pub fn room_count(&self) -> usize {
+        self.rooms.len()
+    }
+
+    // ---- 聊天室 ----
+
+    /// 往房间里说一句。校验顺序和 `accept` 一样按「便宜的先做」：
+    /// 房间名 / 作者 / 正文长度 → 限速 → 落盘。
+    ///
+    /// **作者不校验真伪**：本地服务里调用方都持有 `CALLME_ADMIN_TOKEN`，能写就
+    /// 已经过了唯一那道门；名字是自报的，用来看「谁在说」，不当权限用。这一点
+    /// 写进 `docs/chat.md`，免得以后有人拿它当身份认证。
+    pub fn post_room(
+        &mut self,
+        room: &str,
+        ip: IpAddr,
+        now: u64,
+        incoming: crate::model::RoomIncoming,
+    ) -> Result<crate::model::RoomMessage, AcceptError> {
+        let room = room.trim();
+        if room.is_empty() {
+            return Err(AcceptError::BadRequest("房间名不能为空".to_string()));
+        }
+        if room.chars().count() > MAX_ROOM_NAME_CHARS {
+            return Err(AcceptError::BadRequest(format!(
+                "房间名最多 {MAX_ROOM_NAME_CHARS} 个字"
+            )));
+        }
+        // 房间名会变成 URL 的一段路径，也会出现在 `chat read` 的输出里。
+        // 空白和 `/` 会让「一个房间」看起来像两个（和 `clear` 那条 session 编码
+        // 教训同源，见 issue #17），所以直接拒绝，而不是悄悄编码成别的房间。
+        if room.chars().any(|c| c.is_whitespace() || c == '/' || c.is_control()) {
+            return Err(AcceptError::BadRequest(
+                "房间名里不能有空格、斜杠或控制字符（用 - 或 _ 代替）".to_string(),
+            ));
+        }
+
+        let author = incoming.author.trim();
+        if author.is_empty() {
+            return Err(AcceptError::BadRequest(
+                "author 不能为空：多个人说话时「谁说的」和内容一样重要".to_string(),
+            ));
+        }
+        if author.chars().count() > MAX_AUTHOR_CHARS {
+            return Err(AcceptError::BadRequest(format!(
+                "作者名最多 {MAX_AUTHOR_CHARS} 个字"
+            )));
+        }
+
+        let text = incoming.text.trim();
+        if text.is_empty() {
+            return Err(AcceptError::BadRequest("text 不能为空".to_string()));
+        }
+        if text.chars().count() > self.limits.max_text_chars {
+            return Err(AcceptError::TooLong);
+        }
+
+        if let Some(retry_after_secs) = self.room_wait(room, now) {
+            return Err(AcceptError::RateLimited { retry_after_secs });
+        }
+
+        let message = crate::model::RoomMessage {
+            seq: self.next_room_seq,
+            room: room.to_string(),
+            author: author.to_string(),
+            text: text.to_string(),
+            at_ms: now,
+            ip: ip.to_string(),
+        };
+        self.next_room_seq += 1;
+        self.append_room(&message)
+            .map_err(AcceptError::Storage)?;
+        self.rooms.push(message.clone());
+        self.trim_rooms()
+            .map_err(|err| AcceptError::Storage(err.to_string()))?;
+        Ok(message)
+    }
+
+    /// 按游标拉某个房间的发言。`after` 缺省 = 最近 `limit` 条（智能体刚进房间时
+    /// 有上下文可读）；给了就是「比它新」的那一页。
+    pub fn room_messages(
+        &self,
+        room: &str,
+        after: Option<u64>,
+        limit: usize,
+    ) -> (Vec<crate::model::RoomMessage>, u64) {
+        let limit = limit.clamp(1, 200);
+        let filtered: Vec<&crate::model::RoomMessage> = self
+            .rooms
+            .iter()
+            .filter(|m| m.room == room)
+            .filter(|m| after.is_none_or(|a| m.seq > a))
+            .collect();
+
+        let page: Vec<crate::model::RoomMessage> = if after.is_none() {
+            filtered
+                .iter()
+                .rev()
+                .take(limit)
+                .rev()
+                .map(|m| (*m).clone())
+                .collect()
+        } else {
+            filtered.into_iter().take(limit).cloned().collect()
+        };
+
+        let next_after = page
+            .last()
+            .map(|m| m.seq)
+            .unwrap_or_else(|| after.unwrap_or(0));
+        (page, next_after)
+    }
+
+    /// 房间列表。按「最近有人说话」倒序 —— 界面上第一个就是活跃的那间。
+    pub fn rooms_view(&self) -> Vec<crate::model::RoomView> {
+        let mut views: Vec<crate::model::RoomView> = Vec::new();
+        for message in &self.rooms {
+            match views.iter_mut().find(|v| v.room == message.room) {
+                Some(view) => {
+                    view.total += 1;
+                    if message.seq > view.last_seq {
+                        view.last_seq = message.seq;
+                        view.last_at_ms = message.at_ms;
+                    }
+                    if !view.authors.iter().any(|a| a == &message.author) {
+                        view.authors.push(message.author.clone());
+                    }
+                }
+                None => views.push(crate::model::RoomView {
+                    room: message.room.clone(),
+                    total: 1,
+                    last_seq: message.seq,
+                    last_at_ms: message.at_ms,
+                    authors: vec![message.author.clone()],
+                }),
+            }
+        }
+        // 倒序：最近有人说话的排前面
+        views.sort_by_key(|view| std::cmp::Reverse(view.last_seq));
+        views
+    }
+
+    /// 这个房间还要等多少秒才能再发言。返回 `None` = 现在可以。
+    fn room_wait(&self, room: &str, now: u64) -> Option<u64> {
+        let mut count = 0u32;
+        let mut oldest = 0u64;
+        for message in &self.rooms {
+            if message.room != room || message.at_ms + HOUR_MS <= now {
+                continue;
+            }
+            count += 1;
+            if oldest == 0 || message.at_ms < oldest {
+                oldest = message.at_ms;
+            }
+        }
+        if count >= self.limits.room_hourly {
+            Some(secs_until(oldest + HOUR_MS, now))
+        } else {
+            None
+        }
+    }
+
+    /// 裁剪：每个房间留最后 `MAX_PER_ROOM` 条，总共留 `MAX_ROOM_STORED` 条。
+    /// 只有真的丢了东西才重写文件（否则每次发言都要把整个文件抄一遍）。
+    fn trim_rooms(&mut self) -> io::Result<()> {
+        let before = self.rooms.len();
+        let mut changed = false;
+
+        // 先按房间裁。用「从后往前数」而不是分组统计：房间数很少，一层循环够。
+        let mut keep = vec![false; self.rooms.len()];
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (index, message) in self.rooms.iter().enumerate().rev() {
+            let count = seen.entry(message.room.as_str()).or_insert(0);
+            *count += 1;
+            keep[index] = *count <= MAX_PER_ROOM;
+        }
+        if keep.iter().any(|k| !k) {
+            let mut index = 0;
+            self.rooms.retain(|_| {
+                let alive = keep[index];
+                index += 1;
+                alive
+            });
+            changed = true;
+        }
+
+        if self.rooms.len() > MAX_ROOM_STORED {
+            let drop = self.rooms.len() - MAX_ROOM_STORED;
+            self.rooms.drain(..drop);
+            changed = true;
+        }
+
+        if changed {
+            debug_assert!(self.rooms.len() <= before);
+            self.rewrite_rooms()?;
+        }
+        Ok(())
     }
 
     // ---- 来源管理 ----
@@ -438,6 +667,10 @@ impl Store {
     // ---- 维护 ----
 
     /// 剪掉过期留言 + 超过内存上限的旧消息。变了就重写文件，保证重启后一致。
+    ///
+    /// 房间发言同样剪：保留期是用户能理解的唯一口径（「留 90 天」），条数上限
+    /// 那两条在 `trim_rooms` 里，只在写入时算 —— 打开文件时也过一遍，免得
+    /// 一个长期没写的房间靠「没人再说话」逃过条数上限。
     pub fn prune(&mut self, now: u64) -> io::Result<()> {
         let cutoff = now.saturating_sub(self.limits.retention_days.saturating_mul(DAY_MS));
         let before = self.messages.len();
@@ -449,6 +682,13 @@ impl Store {
         if self.messages.len() != before {
             self.rewrite_messages()?;
         }
+
+        let rooms_before = self.rooms.len();
+        self.rooms.retain(|m| m.at_ms >= cutoff);
+        if self.rooms.len() != rooms_before {
+            self.rewrite_rooms()?;
+        }
+        self.trim_rooms()?;
         Ok(())
     }
 
@@ -460,6 +700,10 @@ impl Store {
 
     fn messages_path(&self) -> PathBuf {
         self.dir.join("messages.jsonl")
+    }
+
+    fn rooms_path(&self) -> PathBuf {
+        self.dir.join("rooms.jsonl")
     }
 
     fn save_sources(&self) -> io::Result<()> {
@@ -492,6 +736,29 @@ impl Store {
             body.push(b'\n');
         }
         write_atomic(&self.messages_path(), &body)
+    }
+
+    fn append_room(&self, message: &crate::model::RoomMessage) -> Result<(), String> {
+        let line = serde_json::to_string(message).map_err(|err| err.to_string())?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.rooms_path())
+            .map_err(|err| format!("打开 rooms.jsonl 失败：{err}"))?;
+        file.write_all(line.as_bytes())
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.flush())
+            .map_err(|err| format!("写 rooms.jsonl 失败：{err}"))
+    }
+
+    fn rewrite_rooms(&self) -> io::Result<()> {
+        let mut body = Vec::new();
+        for message in &self.rooms {
+            serde_json::to_writer(&mut body, message)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            body.push(b'\n');
+        }
+        write_atomic(&self.rooms_path(), &body)
     }
 }
 
@@ -576,6 +843,27 @@ fn load_messages(dir: &Path) -> io::Result<Vec<crate::model::Message>> {
                 "跳过 messages.jsonl 第 {} 行的坏记录：{err}",
                 index + 1
             ),
+        }
+    }
+    Ok(out)
+}
+
+/// 逐行解析房间发言；坏行同样跳过。房间是对话，一条坏记录不该让整间屋子打不开。
+fn load_rooms(dir: &Path) -> io::Result<Vec<crate::model::RoomMessage>> {
+    let path = dir.join("rooms.jsonl");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<crate::model::RoomMessage>(line) {
+            Ok(message) => out.push(message),
+            Err(err) => eprintln!("跳过 rooms.jsonl 第 {} 行的坏记录：{err}", index + 1),
         }
     }
     Ok(out)
@@ -998,5 +1286,185 @@ mod tests {
         assert!(!store.sources_view(1_000)[0].revoked);
         // 恢复幂等
         store.restore(&target.id).unwrap();
+    }
+
+    // ---- 聊天室 ----
+
+    fn store_with(tag: &str, limits: Limits) -> (TempDir, Store) {
+        let dir = TempDir::new(tag);
+        let store = Store::open(dir.0.clone(), limits).expect("打开 store");
+        (dir, store)
+    }
+
+    fn said(author: &str, text: &str) -> crate::model::RoomIncoming {
+        crate::model::RoomIncoming {
+            author: author.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn room_messages_are_sequenced_and_scoped() {
+        let (_dir, mut store) = store("room-seq");
+        let now = now_ms();
+        store.post_room("dev", ip(1), now, said("claude", "接口改完了")).unwrap();
+        store.post_room("design", ip(1), now, said("human", "这边先别动")).unwrap();
+        let third = store.post_room("dev", ip(2), now, said("codex", "补测试")).unwrap();
+
+        let (dev, _) = store.room_messages("dev", Some(0), 100);
+        assert_eq!(dev.len(), 2, "别的房间的话不该混进来");
+        assert_eq!(dev[0].author, "claude");
+        assert_eq!(dev[1].author, "codex");
+        // 跨房间共用一个计数器：同房间的 seq 有空洞是正常的
+        assert_eq!(dev[1].seq, third.seq);
+        assert!(dev[1].seq > dev[0].seq);
+
+        let (design, _) = store.room_messages("design", Some(0), 100);
+        assert_eq!(design.len(), 1);
+
+        // 游标：只拿比它新的
+        let (tail, next) = store.room_messages("dev", Some(dev[0].seq), 100);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(next, third.seq);
+    }
+
+    #[test]
+    fn a_room_without_after_returns_the_newest_page() {
+        let (_dir, mut store) = store("room-page");
+        let now = now_ms();
+        for i in 0..5 {
+            store
+                .post_room("dev", ip(1), now, said("human", &format!("第 {i} 句")))
+                .unwrap();
+        }
+        let (page, next) = store.room_messages("dev", None, 2);
+        assert_eq!(page.len(), 2, "没给游标时给最近这一页");
+        assert_eq!(page[0].text, "第 3 句");
+        assert_eq!(page[1].text, "第 4 句");
+        assert_eq!(next, page[1].seq, "游标要指向这一页的最后一条");
+    }
+
+    /// 房间是对话不是归档：超过 `MAX_PER_ROOM` 就丢最旧的，**而且只丢这个房间的**。
+    #[test]
+    fn a_room_keeps_only_its_newest_messages() {
+        let (_dir, mut store) = store_with(
+            "room-trim",
+            Limits {
+                // 默认每小时 120 条会把这条测试卡在限速上（它要发 300+ 条）
+                room_hourly: 10_000,
+                ..Limits::default()
+            },
+        );
+        let now = now_ms();
+        store.post_room("quiet", ip(1), now, said("human", "别丢我")).unwrap();
+        for i in 0..MAX_PER_ROOM + 5 {
+            store
+                .post_room("dev", ip(1), now, said("human", &format!("#{i}")))
+                .unwrap();
+        }
+
+        // 一页最多 200（`room_messages` 夹紧），所以数两页
+        let (first, cursor) = store.room_messages("dev", Some(0), 200);
+        let (second, _) = store.room_messages("dev", Some(cursor), 200);
+        assert_eq!(first.len() + second.len(), MAX_PER_ROOM, "每个房间留 {MAX_PER_ROOM} 条");
+        assert_eq!(first[0].text, "#5", "丢的是最旧的");
+        assert_eq!(second.last().unwrap().text, "#304");
+        let (quiet, _) = store.room_messages("quiet", Some(0), 10);
+        assert_eq!(quiet.len(), 1, "裁剪只动这个房间");
+    }
+
+    #[test]
+    fn rooms_survive_a_restart() {
+        let dir = TempDir::new("room-restart");
+        {
+            let mut store = Store::open(dir.0.clone(), Limits::default()).unwrap();
+            store
+                .post_room("dev", ip(1), now_ms(), said("claude", "先说一句"))
+                .unwrap();
+        }
+        let mut store = Store::open(dir.0.clone(), Limits::default()).unwrap();
+        let (messages, _) = store.room_messages("dev", None, 10);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].author, "claude");
+        // 重启后游标继续往后走，不会和盘上已有的撞号
+        let next = store
+            .post_room("dev", ip(1), now_ms(), said("codex", "再来一句"))
+            .unwrap();
+        assert!(next.seq > messages[0].seq);
+    }
+
+    #[test]
+    fn room_input_is_validated() {
+        let (_dir, mut store) = store("room-validate");
+        let now = now_ms();
+        assert!(matches!(
+            store.post_room("", ip(1), now, said("claude", "hi")),
+            Err(AcceptError::BadRequest(_))
+        ));
+        assert!(
+            matches!(
+                store.post_room("dev", ip(1), now, said("", "hi")),
+                Err(AcceptError::BadRequest(_))
+            ),
+            "作者必填：多人对话里「谁说的」和内容一样重要"
+        );
+        assert!(matches!(
+            store.post_room("dev", ip(1), now, said("claude", "   ")),
+            Err(AcceptError::BadRequest(_))
+        ));
+        // 空白与斜杠会让一个房间看起来像两个，直接拒绝而不是悄悄编码
+        assert!(matches!(
+            store.post_room("de v", ip(1), now, said("claude", "hi")),
+            Err(AcceptError::BadRequest(_))
+        ));
+        assert!(matches!(
+            store.post_room("dev/api", ip(1), now, said("claude", "hi")),
+            Err(AcceptError::BadRequest(_))
+        ));
+        let long = "房".repeat(MAX_ROOM_NAME_CHARS + 1);
+        assert!(matches!(
+            store.post_room(&long, ip(1), now, said("claude", "hi")),
+            Err(AcceptError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn a_room_is_rate_limited_on_its_own() {
+        let (_dir, mut store) = store_with(
+            "room-rate",
+            Limits {
+                room_hourly: 2,
+                ..Limits::default()
+            },
+        );
+        let now = now_ms();
+        store.post_room("dev", ip(1), now, said("claude", "一")).unwrap();
+        store.post_room("dev", ip(1), now, said("codex", "二")).unwrap();
+        match store.post_room("dev", ip(1), now, said("claude", "三")) {
+            Err(AcceptError::RateLimited { retry_after_secs }) => {
+                assert!(retry_after_secs > 0, "要告诉调用方等多久");
+            }
+            other => panic!("第三条应当被限速，实际 {other:?}"),
+        }
+        // 限速按房间算：另一间不受影响
+        store
+            .post_room("design", ip(1), now, said("claude", "这边还可以说"))
+            .unwrap();
+    }
+
+    #[test]
+    fn rooms_view_lists_authors_and_recency() {
+        let (_dir, mut store) = store("room-view");
+        let now = now_ms();
+        store.post_room("old", ip(1), now, said("claude", "早")).unwrap();
+        store.post_room("dev", ip(1), now, said("claude", "一")).unwrap();
+        store.post_room("dev", ip(1), now, said("codex", "二")).unwrap();
+        store.post_room("dev", ip(1), now, said("claude", "三")).unwrap();
+
+        let views = store.rooms_view();
+        assert_eq!(views[0].room, "dev", "最近有人说话的排前面");
+        assert_eq!(views[0].total, 3);
+        assert_eq!(views[0].authors, vec!["claude".to_string(), "codex".to_string()]);
+        assert_eq!(views[1].room, "old");
     }
 }

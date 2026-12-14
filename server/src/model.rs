@@ -100,6 +100,56 @@ pub struct SourceView {
     pub last_received_ms: u64,
 }
 
+/// 聊天室里的一条发言。append-only —— 和留言一样，写进来就不再改。
+///
+/// 和 [`Message`] 的区别只有三处，刻意**不合并**成一张表：
+///
+/// - 没有 `source_id` / `title` / `context`：房间里的对话不需要「从哪篇文章来」；
+/// - 多一个 `room`：房间是 URL 里的路径段，也是过滤条件；
+/// - `author` 是**必填**：多人对话里「谁说的」和内容一样重要。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomMessage {
+    /// 全局单调递增（跨房间共用一个计数器）。客户端按它做游标，
+    /// 同一房间的 seq 会有空洞 —— 那不是丢消息，是别的房间占了号。
+    pub seq: u64,
+    pub room: String,
+    pub author: String,
+    pub text: String,
+    pub at_ms: u64,
+    /// 来源 IP。排障用，不展示。
+    #[serde(default)]
+    pub ip: String,
+}
+
+/// 发言请求体。字段全部可选、进入后统一校验 —— 和 [`Incoming`] 同一个理由：
+/// 缺失字段的错误由我们自己给 JSON，而不是 axum 的纯文本 422。
+#[derive(Debug, Default, Deserialize)]
+pub struct RoomIncoming {
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// 拉取房间发言的响应。
+#[derive(Debug, Serialize)]
+pub struct RoomPage {
+    pub messages: Vec<RoomMessage>,
+    pub next_after: u64,
+}
+
+/// 房间概览。M1 只有 CLI 用（`chat read` 拿它凑发言人名单），M2 的界面会用它
+/// 画房间列表 —— 所以现在就定成「列表够用」的字段，不再加第二个形状。
+#[derive(Debug, Serialize)]
+pub struct RoomView {
+    pub room: String,
+    pub total: usize,
+    pub last_seq: u64,
+    pub last_at_ms: u64,
+    /// 发过言的人（去重、按首次出现排序）。
+    pub authors: Vec<String>,
+}
+
 /// 拉取留言的响应。
 #[derive(Debug, Serialize)]
 pub struct MessagesPage {
