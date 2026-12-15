@@ -1420,6 +1420,12 @@ export interface Messages {
     unread: (n: number) => string;
     /** 房间的总条数（列表里的次级信息）。 */
     messageCount: (n: number) => string;
+    /** 房间里的参与者数量。 */
+    members: (n: number) => string;
+    /** 线程里的日期分隔：今天 / 昨天 / 更早的月日。 */
+    today: string;
+    yesterday: string;
+    dayLabel: (month: number, day: number) => string;
     /** 打开房间时正在补拉线程。 */
     loading: string;
     emptyNoServer: string;
@@ -1431,8 +1437,6 @@ export interface Messages {
     checkServer: string;
     /** 一条消息里点中「你」时旁边的标记。 */
     youTag: string;
-    /** 页面说明：打开即已读、灯上只对 @you 计未读。 */
-    threadHint: string;
     reload: string;
     copyText: string;
     copiedText: string;
@@ -2948,6 +2952,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     rooms: {
       unread: (n) => `${n} 条 @你`,
       messageCount: (n) => `${n} 条`,
+      members: (n) => `${n} 人`,
+      today: "今天",
+      yesterday: "昨天",
+      dayLabel: (month, day) => `${month} 月 ${day} 日`,
       loading: "读取中…",
       emptyNoServer:
         "还没配置 Call Me 服务器 —— 聊天室和留言挂在同一个服务上，填好地址与令牌才有房间可看。",
@@ -2959,8 +2967,6 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       goConfigure: "去配置 Call Me",
       checkServer: "检查服务器",
       youTag: "@你",
-      threadHint:
-        "打开房间即把里面的新话标为已读；灯上只对 @you 计未读，其余静默。",
       reload: "刷新",
       copyText: "复制",
       copiedText: "已复制",
@@ -4416,6 +4422,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     rooms: {
       unread: (n) => `${n} mentioning you`,
       messageCount: (n) => (n === 1 ? "1 message" : `${n} messages`),
+      members: (n) => (n === 1 ? "1 member" : `${n} members`),
+      today: "Today",
+      yesterday: "Yesterday",
+      dayLabel: (month, day) => `${month}/${day}`,
       loading: "Loading…",
       emptyNoServer:
         "No Call Me server yet — chat rooms live on the same server as notes; fill in the address and token to see them.",
@@ -4428,8 +4438,6 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       goConfigure: "Set up Call Me",
       checkServer: "Check the server",
       youTag: "@you",
-      threadHint:
-        "Opening a room marks its new messages read; the lamp only counts unread @you mentions, everything else stays quiet.",
       reload: "Refresh",
       copyText: "Copy",
       copiedText: "Copied",

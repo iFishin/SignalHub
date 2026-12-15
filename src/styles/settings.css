@@ -2193,6 +2193,10 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
+  /* 多行 flex 的 `align-content` 默认是 stretch：内容比页高矮时（比如只有两间房
+     的「聊天室」），剩余高度会被摊到各行之间，页头 / 说明 / 正文之间冒出上百
+     像素的空带。密排要的是各行从顶上依次排，不是把几行撑开。 */
+  align-content: flex-start;
   column-gap: 28px;
 }
 
@@ -2536,21 +2540,80 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   border-top: 1px solid var(--line);
 }
 
-/* 留言：未读 = 500 字重 + 一枚小点，已读 = 常规字重浅色。和 `.chip` 的选中态
-   同一套语言，不用背景色块 —— 一屏十几条留言全铺底色会变成斑马纹。 */
-.callme-msg {
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line);
+/* 身份色六档（具体色值在 theme.css）：同一发言人 / 来源固定一档，头像、预览里
+   的作者名和筛选圆点互相对得上。只作身份标识，不表达状态。 */
+.settings .who-0 { --who-fg: var(--who-0-fg); --who-bg: var(--who-0-bg); }
+.settings .who-1 { --who-fg: var(--who-1-fg); --who-bg: var(--who-1-bg); }
+.settings .who-2 { --who-fg: var(--who-2-fg); --who-bg: var(--who-2-bg); }
+.settings .who-3 { --who-fg: var(--who-3-fg); --who-bg: var(--who-3-bg); }
+.settings .who-4 { --who-fg: var(--who-4-fg); --who-bg: var(--who-4-bg); }
+.settings .who-5 { --who-fg: var(--who-5-fg); --who-bg: var(--who-5-bg); }
+
+/* 来源筛选上的小圆点：把筛选项和卡片头像的颜色对上。 */
+.chip-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
-.callme-msg:last-child {
-  border-bottom: 0;
+.chip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--who-fg);
+}
+
+/* 留言：每条是一张**扁平卡片** —— 底面 `--card`、1px 边线 `--line`、8px 圆角。
+   左侧头像给来源一个可认的锚点（同一来源固定色 + 首字母），右侧才是内容；
+   未读只多一枚叠在头像角上的强调色小点 + 来源名加粗，不另铺整块高亮。 */
+.callme-msg {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 8px;
+  padding: 12px 13px 12px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.callme-msg-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: start;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.callme-msg-unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.callme-msg-main {
+  min-width: 0;
 }
 
 .callme-msg-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   width: 100%;
   padding: 0;
   border: 0;
@@ -2562,62 +2625,73 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   cursor: pointer;
 }
 
-.callme-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: transparent;
-  flex: none;
-}
-
-.callme-msg[data-unread="true"] .callme-dot {
-  background: var(--accent);
-}
-
 /* 来源名可能很长（用户自己起的，最多 60 字），一行截断而不是把「多久以前」
    挤出可视区；智能体名同理。时间戳自己不被压缩。 */
 .callme-msg-source {
   min-width: 0;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.callme-msg-head > .muted-text {
-  min-width: 0;
-  overflow: hidden;
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .callme-msg[data-unread="true"] .callme-msg-source {
-  color: var(--fg);
-  font-weight: 500;
+  font-weight: 600;
+}
+
+/* 智能体名是一枚轻标签：和来源名区分开，但不抢未读的注意力。 */
+.callme-agent {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .callme-msg-age {
   flex: none;
   margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
   white-space: nowrap;
 }
 
+.callme-msg-toggle {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+
+.callme-msg-head[aria-expanded="true"] .callme-msg-toggle {
+  transform: rotate(90deg);
+}
+
 .callme-msg-title {
-  margin-top: 3px;
+  margin-top: 5px;
   color: var(--fg);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 /* 收起时两行截断；展开时完整显示（`data-open="true"` 去掉 clamp）。
    `pre-wrap` 保留智能体写的换行，`anywhere` 防止一长串 URL 撑破。 */
 .callme-msg-body {
   display: -webkit-box;
-  margin-top: 2px;
+  margin-top: 4px;
   overflow: hidden;
   color: var(--fg);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -2630,7 +2704,9 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 
 .callme-msg-actions {
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
 }
 
 /* 标题旁的未读数：比标题轻，不抢视线。 */
@@ -2699,33 +2775,34 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 
 /* ---- 聊天室（M2） --------------------------------------------------------- */
 
-/* 两栏：左边房间目录、右边线程。沿用设置面板的扁平语言：不用卡片、不用阴影，
-   分隔全靠 1px 细线；选中态和 `.rail-item` / `.chip` 同一套（浅灰底 + 正文字色
-   + 500 字重），不另起色块。 */
+/* 两栏：左边房间目录、右边线程。两栏共用同一套扁平卡片语言（`--card` 底、
+   1px `--line` 边、8px 圆角、无阴影无渐变），用身份色把「谁 / 哪间房」认出来：
+   房间是带 # 的色块，发言人是首字母圆头像，房间预览里作者名同色。 */
 .settings .chat-rooms {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   align-items: start;
-  margin-top: 4px;
+  margin-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 
 .settings .chat-room-list {
   display: flex;
   flex-direction: column;
-  padding: 6px 8px 6px 0;
+  gap: 6px;
+  padding: 0 10px 4px 0;
   border-right: 1px solid var(--line);
 }
 
 .settings .chat-room-item {
-  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 9px;
   width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
+  padding: 9px 9px 10px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
   font: inherit;
@@ -2733,103 +2810,269 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   cursor: pointer;
 }
 
-.settings .chat-room-item:last-child {
-  border-bottom: 0;
-}
-
 .settings .chat-room-item:hover {
-  background: var(--hover);
+  border-color: var(--line);
+  background: var(--card);
   color: var(--fg);
 }
 
 .settings .chat-room-item[data-active="true"] {
-  background: var(--hover);
+  border-color: var(--line);
+  background: var(--card);
   color: var(--fg);
+}
+
+/* 房间徽标：方形圆角 + `#`，和发言人的圆头像区分开（房 ≠ 人）。 */
+.settings .chat-room-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.settings .chat-room-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .settings .chat-room-head {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .settings .chat-room-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--fg);
   font-size: 13px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .settings .chat-room-item[data-active="true"] .chat-room-name {
-  font-weight: 500;
-}
-
-/* 只显示 @you 的未读数（和灯上、左栏同一个判据）。只是个数字和一点强调色，
-   不做圆角色块 —— 那里是「有几条点名」，不是按钮。 */
-.settings .chat-room-count {
-  flex: none;
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings .chat-room-meta {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.settings .chat-room-authors {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
 }
 
 .settings .chat-room-time {
   flex: none;
-  margin-left: auto;
   color: var(--muted);
   font-size: 10.5px;
 }
 
+/* 最后一句预览：作者用身份色、正文压成一行；房间列表因此不只是目录，也能看出
+   「这间房在聊什么」。 */
+.settings .chat-room-preview {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .chat-room-preview-author {
+  margin-right: 4px;
+  color: var(--who-fg);
+  font-weight: 600;
+}
+
+.settings .chat-room-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 18px;
+}
+
+.settings .chat-room-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 只显示 @you 的未读数（和灯上、左栏同一个判据）：浅强调底的小胶囊 + 圆点，
+   不做实心色块 —— 它是「有几条点名」，不是按钮。 */
+.settings .chat-room-mention {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings .chat-room-mention-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .settings .chat-thread {
   min-width: 0;
-  padding: 8px 0 8px 14px;
+  padding: 0 0 4px 16px;
 }
 
 .settings .chat-thread-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding-bottom: 7px;
+  align-items: center;
+  gap: 10px;
+  padding: 1px 2px 12px;
   border-bottom: 1px solid var(--line);
 }
 
+.settings .chat-thread-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.settings .chat-thread-title {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
 .settings .chat-thread-room {
+  overflow: hidden;
   color: var(--fg);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .chat-thread-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 房间成员：叠在一起的小头像。边缘用页面底色描一圈，重叠处才分得清。 */
+.settings .chat-members {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.settings .chat-member {
+  display: inline-flex;
+  box-sizing: border-box;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-left: -7px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.settings .chat-member:first-child {
+  margin-left: 0;
+}
+
+.settings .chat-member-more {
+  background: var(--hover);
+  color: var(--muted);
 }
 
 .settings .chat-msgs {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* 日期分隔：两条 1px 细线夹住日期，给长线程一个停顿。 */
+.settings .chat-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.settings .chat-day::before,
+.settings .chat-day::after {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--line);
+  content: "";
 }
 
 .settings .chat-msg {
-  padding: 9px 0;
-  border-bottom: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  padding: 11px 13px 12px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
 }
 
-.settings .chat-msg:last-child {
-  border-bottom: 0;
+/* 首字母头像：给发言人一个锚点，滚过一串消息时不用每次重读名字；颜色按人固定。 */
+.settings .chat-msg-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  align-self: start;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.settings .chat-msg-main {
+  min-width: 0;
 }
 
 .settings .chat-msg-head {
@@ -2840,52 +3083,99 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 }
 
 .settings .chat-msg-author {
+  min-width: 0;
+  overflow: hidden;
   color: var(--fg);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* 被 @you 点名的那句话：作者名和标记都用强调色，但不上底色、不加竖线 ——
-   和外面那套「选中不是高亮块」的规则一致。 */
+/* 被 @you 点名的那句话：头像换成强调色浅底、作者名用强调色，再加一枚小标签 ——
+   卡片整体仍是同一张 `--card`，不靠整块高亮。 */
+.settings .chat-msg[data-mentions] .chat-msg-avatar {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .settings .chat-msg[data-mentions] .chat-msg-author {
   color: var(--accent);
 }
 
 .settings .chat-you {
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 500;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .settings .chat-msg-age {
+  flex: none;
+  margin-left: auto;
   color: var(--muted);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .settings .chat-msg-copy {
-  margin-left: auto;
+  flex: none;
   opacity: 0;
 }
 
 .settings .chat-msg:hover .chat-msg-copy,
+.settings .chat-msg:focus-within .chat-msg-copy,
 .settings .chat-msg-copy:focus-visible {
   opacity: 1;
 }
 
-/* 正文是用户／智能体真写的话：保留换行、允许长串换行，也允许选中带走。 */
+/* 正文是用户／智能体真写的话：比旧版大一档（13px / 1.65），保留换行、允许长串
+   换行，也允许选中带走。 */
 .settings .chat-msg-body {
-  margin-top: 4px;
+  margin-top: 6px;
   color: var(--fg);
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;
 }
 
-.settings .chat-thread > .empty {
-  padding: 12px 0;
+/* 没选房间 / 空房间：居中的 # 占位，比一行灰字更明确「这里先选一间」。 */
+.settings .chat-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 42px 0 38px;
+}
+
+.settings .chat-placeholder-inline {
+  padding: 26px 0;
+}
+
+.settings .chat-placeholder-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.settings .chat-placeholder .empty {
+  margin: 0;
 }
 
 @media (max-width: 520px) {
@@ -2894,12 +3184,18 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   }
 
   .settings .chat-room-list {
-    padding-right: 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 0 0 10px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
 
+  .settings .chat-room-item {
+    flex: 1 1 160px;
+  }
+
   .settings .chat-thread {
-    padding-left: 0;
+    padding: 12px 0 0;
   }
 }

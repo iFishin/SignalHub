@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatAge } from "../lib/age";
 import {
@@ -10,6 +10,7 @@ import {
 } from "../lib/chat";
 import { inTauri } from "../lib/env";
 import type { Messages } from "../lib/i18n";
+import { initialOf, toneClass } from "../lib/identity";
 import { PageHeader } from "./settings/SettingsPage";
 
 /**
@@ -46,6 +47,29 @@ function mergeThread(
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+/** 同一天归到同一个 key，用来决定消息之间要不要插日期分隔。 */
+function dayKey(atMs: number): string {
+  const date = new Date(atMs);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** 线程里的日期分隔：今天 / 昨天 / 同年月日 / 跨年写全。 */
+function dayLabelOf(atMs: number, now: number, r: Messages["rooms"]): string {
+  const date = new Date(atMs);
+  const current = new Date(now);
+  const startOf = (value: Date) =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((startOf(current) - startOf(date)) / 86400000);
+  if (days === 0) return r.today;
+  if (days === 1) return r.yesterday;
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  if (date.getFullYear() !== current.getFullYear()) {
+    return `${date.getFullYear()}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  return r.dayLabel(month, day);
+}
+
 export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
   const r = m.rooms;
   const [selected, setSelected] = useState<string | null>(null);
@@ -66,6 +90,16 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
     () => (selected ? mergeThread(messages, fetched, selected) : []),
     [messages, fetched, selected],
   );
+
+  // 房间列表里每间房的最后一句，做预览用。缓存按全局 seq 排序，倒着找也稳。
+  const latestByRoom = useMemo(() => {
+    const latest = new Map<string, ChatRoomMessage>();
+    for (const message of messages) {
+      const previous = latest.get(message.room);
+      if (!previous || message.seq > previous.seq) latest.set(message.room, message);
+    }
+    return latest;
+  }, [messages]);
 
   const markRead = useCallback(
     (room: string, seq: number) => {
@@ -208,15 +242,19 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
     ? rooms.find((room) => room.room === selected)
     : undefined;
   const selectedTotal = selectedSummary?.total ?? thread.length;
+  const memberAuthors = selected
+    ? [...new Set([...(selectedSummary?.authors ?? []), ...thread.map((message) => message.author)])]
+    : [];
 
   return (
     <>
       {header}
-      <p className="hint">{r.threadHint}</p>
       <div className="section section-flush chat-rooms">
         <div className="chat-room-list" aria-label={m.tabRooms}>
           {rooms.map((room) => {
             const mentions = mentionsInRoom(messages, read, room.room);
+            const latest = latestByRoom.get(room.room);
+            const preview = latest ? latest.text.replace(/\s+/g, " ").trim() : "";
             const active = room.room === selected;
             return (
               <button
@@ -232,24 +270,45 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                 }
                 onClick={() => openRoom(room.room)}
               >
-                <span className="chat-room-head">
-                  <span className="chat-room-name">{room.room}</span>
-                  {mentions > 0 && (
-                    <span className="chat-room-count" title={r.unread(mentions)}>
-                      {mentions}
-                    </span>
-                  )}
-                  <span className="chat-room-time mono">
-                    {formatAge(room.last_at_ms, now)}
-                  </span>
+                <span
+                  className={`chat-room-badge ${toneClass(room.room)}`}
+                  aria-hidden="true"
+                >
+                  #
                 </span>
-                <span className="chat-room-meta">
-                  <span>{r.messageCount(room.total)}</span>
-                  {room.authors.length > 0 && (
-                    <span className="chat-room-authors">
-                      {room.authors.join(", ")}
+                <span className="chat-room-main">
+                  <span className="chat-room-head">
+                    <span className="chat-room-name">{room.room}</span>
+                    <span className="chat-room-time mono">
+                      {formatAge(room.last_at_ms, now)}
+                    </span>
+                  </span>
+                  {latest && (
+                    <span className="chat-room-preview">
+                      <span
+                        className={`chat-room-preview-author ${toneClass(latest.author)}`}
+                      >
+                        {latest.author}
+                      </span>
+                      <span className="chat-room-preview-text">{preview}</span>
                     </span>
                   )}
+                  <span className="chat-room-foot">
+                    <span className="chat-room-meta">
+                      {r.messageCount(room.total)}
+                      {room.authors.length > 0 &&
+                        ` · ${r.members(room.authors.length)}`}
+                    </span>
+                    {mentions > 0 && (
+                      <span className="chat-room-mention">
+                        <span
+                          className="chat-room-mention-dot"
+                          aria-hidden="true"
+                        />
+                        {r.unread(mentions)}
+                      </span>
+                    )}
+                  </span>
                 </span>
               </button>
             );
@@ -258,53 +317,114 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
 
         <div className="chat-thread">
           {!selected ? (
-            <p className="empty">{r.pickRoom}</p>
+            <div className="chat-placeholder">
+              <span className="chat-placeholder-glyph" aria-hidden="true">
+                #
+              </span>
+              <p className="empty">{r.pickRoom}</p>
+            </div>
           ) : (
             <>
               <div className="chat-thread-head">
-                <span className="chat-thread-room">{selected}</span>
-                <span className="muted-text">
-                  {r.messageCount(selectedTotal)}
+                <span
+                  className={`chat-thread-badge ${toneClass(selected)}`}
+                  aria-hidden="true"
+                >
+                  #
                 </span>
+                <span className="chat-thread-title">
+                  <span className="chat-thread-room">{selected}</span>
+                  <span className="chat-thread-meta">
+                    {r.messageCount(selectedTotal)}
+                    {memberAuthors.length > 0 &&
+                      ` · ${r.members(memberAuthors.length)}`}
+                  </span>
+                </span>
+                {memberAuthors.length > 0 && (
+                  <span
+                    className="chat-members"
+                    aria-label={r.members(memberAuthors.length)}
+                  >
+                    {memberAuthors.slice(0, 4).map((author) => (
+                      <span
+                        key={author}
+                        className={`chat-member ${toneClass(author)}`}
+                        title={author}
+                      >
+                        {initialOf(author)}
+                      </span>
+                    ))}
+                    {memberAuthors.length > 4 && (
+                      <span className="chat-member chat-member-more">
+                        +{memberAuthors.length - 4}
+                      </span>
+                    )}
+                  </span>
+                )}
               </div>
               {loading && thread.length === 0 ? (
                 <p className="empty">{r.loading}</p>
               ) : thread.length === 0 ? (
-                <p className="empty">{r.emptyRoom}</p>
+                <div className="chat-placeholder chat-placeholder-inline">
+                  <span className="chat-placeholder-glyph" aria-hidden="true">
+                    #
+                  </span>
+                  <p className="empty">{r.emptyRoom}</p>
+                </div>
               ) : (
                 <div className="chat-msgs">
-                  {thread.map((message) => {
+                  {thread.map((message, index) => {
                     const unread =
                       message.seq > roomReadOf(read, message.room);
+                    const previous = index > 0 ? thread[index - 1] : null;
+                    const newDay =
+                      !previous ||
+                      dayKey(previous.at_ms) !== dayKey(message.at_ms);
                     return (
-                      <article
-                        className="chat-msg"
-                        key={message.seq}
-                        data-unread={unread || undefined}
-                        data-mentions={message.mentions_me || undefined}
-                      >
-                        <div className="chat-msg-head">
-                          <span className="chat-msg-author">
-                            {message.author}
-                          </span>
-                          {message.mentions_me && (
-                            <span className="chat-you">{r.youTag}</span>
-                          )}
-                          <span className="chat-msg-age mono">
-                            {formatAge(message.at_ms, now)}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-tiny chat-msg-copy"
-                            onClick={() => copy(message)}
+                      <Fragment key={message.seq}>
+                        {newDay && (
+                          <div className="chat-day">
+                            <span>
+                              {dayLabelOf(message.at_ms, now, r)}
+                            </span>
+                          </div>
+                        )}
+                        <article
+                          className="chat-msg"
+                          data-unread={unread || undefined}
+                          data-mentions={message.mentions_me || undefined}
+                        >
+                          <span
+                            className={`chat-msg-avatar ${toneClass(message.author)}`}
+                            aria-hidden="true"
                           >
-                            {copied === message.seq
-                              ? r.copiedText
-                              : r.copyText}
-                          </button>
-                        </div>
-                        <div className="chat-msg-body">{message.text}</div>
-                      </article>
+                            {initialOf(message.author)}
+                          </span>
+                          <div className="chat-msg-main">
+                            <div className="chat-msg-head">
+                              <span className="chat-msg-author">
+                                {message.author}
+                              </span>
+                              {message.mentions_me && (
+                                <span className="chat-you">{r.youTag}</span>
+                              )}
+                              <span className="chat-msg-age mono">
+                                {formatAge(message.at_ms, now)}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-tiny chat-msg-copy"
+                                onClick={() => copy(message)}
+                              >
+                                {copied === message.seq
+                                  ? r.copiedText
+                                  : r.copyText}
+                              </button>
+                            </div>
+                            <div className="chat-msg-body">{message.text}</div>
+                          </div>
+                        </article>
+                      </Fragment>
                     );
                   })}
                 </div>

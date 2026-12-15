@@ -13,6 +13,8 @@ import {
   type CallMeState,
 } from "../lib/callme";
 import type { Messages } from "../lib/i18n";
+import { initialOf, toneClass } from "../lib/identity";
+import { Icon } from "./Icon";
 import { PageHeader } from "./settings/SettingsPage";
 
 /**
@@ -160,11 +162,15 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
           {sources.map((source) => (
             <button
               type="button"
-              className="chip"
+              className="chip chip-source"
               key={source.id}
               data-active={filter === source.id}
               onClick={() => setFilter(source.id)}
             >
+              <span
+                className={`chip-dot ${toneClass(source.label)}`}
+                aria-hidden="true"
+              />
               {source.label}
               {(unread[source.id] ?? 0) > 0 && ` ${unread[source.id]}`}
             </button>
@@ -178,48 +184,64 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
             const isUnread = message.seq > readOf(read, message.source_id);
             const isOpen = !!expanded[message.seq];
             const from = openableUrl(message.context);
+            const label = labelOf(message.source_id);
             return (
               <article className="callme-msg" data-unread={isUnread} key={message.id}>
-                <button
-                  type="button"
-                  className="callme-msg-head"
-                  aria-expanded={isOpen}
-                  onClick={() => toggle(message)}
+                <span
+                  className={`callme-msg-avatar ${toneClass(label)}`}
+                  aria-hidden="true"
                 >
-                  <span className="callme-dot" aria-hidden="true" />
-                  <span className="callme-msg-source">{labelOf(message.source_id)}</span>
-                  {message.agent && <span className="muted-text">{message.agent}</span>}
-                  <span className="callme-msg-age mono">
-                    {formatAge(message.received_ms, now)}
-                  </span>
-                </button>
-                {message.title && <div className="callme-msg-title">{message.title}</div>}
-                <div className="callme-msg-body" data-open={isOpen}>
-                  {message.text}
-                </div>
-                {isOpen && (
-                  <div className="row-start callme-msg-actions">
-                    {from && (
+                  {initialOf(label)}
+                  {isUnread && <span className="callme-msg-unread-dot" />}
+                </span>
+                <div className="callme-msg-main">
+                  <button
+                    type="button"
+                    className="callme-msg-head"
+                    aria-expanded={isOpen}
+                    onClick={() => toggle(message)}
+                  >
+                    <span className="callme-msg-source">{label}</span>
+                    {message.agent && (
+                      <span className="callme-agent">{message.agent}</span>
+                    )}
+                    <span className="callme-msg-age mono">
+                      {formatAge(message.received_ms, now)}
+                    </span>
+                    <span className="callme-msg-toggle" aria-hidden="true">
+                      <Icon name="chevron" size={12} />
+                    </span>
+                  </button>
+                  {message.title && (
+                    <div className="callme-msg-title">{message.title}</div>
+                  )}
+                  <div className="callme-msg-body" data-open={isOpen}>
+                    {message.text}
+                  </div>
+                  {isOpen && (
+                    <div className="row-start callme-msg-actions">
+                      {from && (
+                        <button
+                          type="button"
+                          className="btn btn-tiny"
+                          onClick={() => invoke("open_url", { url: from }).catch(reported)}
+                        >
+                          {c.openSource}
+                        </button>
+                      )}
+                      {message.context && !from && (
+                        <span className="muted-text">{message.context}</span>
+                      )}
                       <button
                         type="button"
                         className="btn btn-tiny"
-                        onClick={() => invoke("open_url", { url: from }).catch(reported)}
+                        onClick={() => copy(`text-${message.seq}`, message.text)}
                       >
-                        {c.openSource}
+                        {copied === `text-${message.seq}` ? c.copiedText : c.copyText}
                       </button>
-                    )}
-                    {message.context && !from && (
-                      <span className="muted-text">{message.context}</span>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-tiny"
-                      onClick={() => copy(`text-${message.seq}`, message.text)}
-                    >
-                      {copied === `text-${message.seq}` ? c.copiedText : c.copyText}
-                    </button>
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </article>
             );
           })

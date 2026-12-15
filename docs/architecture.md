@@ -1694,6 +1694,10 @@ OPEN —— CI 的 windows-latest 只证明这段代码编得过，不证明 Toa
 
 **原本就有一套。** `theme.css` 定义 8 个变量（bg / fg / muted / line / hover /
 accent / danger / danger-line），靠 `@media (prefers-color-scheme: dark)` 整套换值；
+2026-12-15 为留言 / 聊天室的卡片底色加了 `--card`（亮 `#f7f8fa`、深
+`#252528`，都比 `--hover` 浅半档，`--muted` 在上面仍有 4.5:1 以上对比度），
+又为「谁说的」加了六档 `--who-*-fg/bg` 身份色（同一发言人 / 来源固定一档，
+亮暗两套都过 AA）和一枚 `--accent-soft`（只给 @你 小标签，不做按钮底）；
 `settings.css` 2273 行里 177 处 `var(--…)`，只剩 5 个硬编码颜色（开关旋钮的白、
 两个状态色兜底、警告黄的深浅两值）。所以这次不是「补一套深色」，而是把一个
 **只能跟随系统**的机制改成「跟随系统 / 强制亮 / 强制深」三选一。

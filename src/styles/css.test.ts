@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import lampCss from "./lamp.css?raw";
 import settingsCss from "./settings.css?raw";
+import themeCss from "./theme.css?raw";
 import stateCss from "./state.css?raw";
 import inboxCss from "./inbox.css?raw";
 import demoCss from "./demo.css?raw";
@@ -13,6 +14,8 @@ import demoPanelSource from "../components/DemoPanel.tsx?raw";
 import inboxMessagesSource from "../components/InboxMessages.tsx?raw";
 import lampMenuSource from "../components/LampMenu.tsx?raw";
 import appSource from "../App.tsx?raw";
+import chatRoomsSource from "../components/ChatRooms.tsx?raw";
+import callMeMessagesSource from "../components/CallMeMessages.tsx?raw";
 import approvalBubbleSource from "../components/ApprovalBubble.tsx?raw";
 import settingsSource from "../lib/useSettings.ts?raw";
 
@@ -1180,6 +1183,94 @@ describe("房间 @you 未读那一格", () => {
     expect(settingsPanelSource).toContain('case "rooms"');
     expect(settingsPanelSource).toContain("mentionUnread(");
     expect(settingsPanelSource).toContain("<ChatRooms");
+  });
+
+  it("内容比窗矮时 `.dense` 不把剩余高度摊到各行之间", () => {
+    const rule = /\.settings \.dense\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
+    expect(rule, "找不到 .settings .dense").not.toBe("");
+    // 多行 flex 默认 align-content: stretch；聊天室只有两间房时，页头 / 正文
+    // 之间会被撑出上百像素空带。
+    expect(rule).toContain("align-content: flex-start");
+  });
+});
+
+/**
+ * 留言页与聊天室的卡片（2026-12-15 用户反馈「可读性很差，换成卡片设计」）。
+ *
+ * 钉住的不是某一组像素，而是三条不能漂的纪律：**用 `--card` 而不是 `--hover`**
+ * （`--muted` 在 `--card` 上过 AA，在 `--hover` 上亮色只有 4.43:1）、**1px 边线
+ * + 8px 圆角 + 无阴影无渐变**、以及聊天消息有首字母头像这个锚点。
+ */
+describe("留言与聊天室的卡片", () => {
+  const ruleOf = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`${escaped}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? "";
+  };
+
+  it("两类条目都是扁平卡片：--card 底 + 1px 边 + 8px 圆角", () => {
+    for (const selector of [".callme-msg", ".settings .chat-msg"]) {
+      const card = ruleOf(settingsCss, selector);
+      expect(card, `找不到 ${selector}`).not.toBe("");
+      expect(card).toContain("background: var(--card)");
+      expect(card).toContain("border: 1px solid var(--line)");
+      expect(card).toContain("border-radius: 8px");
+      expect(card).not.toContain("box-shadow");
+      expect(card).not.toContain("gradient");
+    }
+  });
+
+  it("聊天消息的首字母头像在样式和组件里都有", () => {
+    const avatar = ruleOf(settingsCss, ".settings .chat-msg-avatar");
+    expect(avatar).not.toBe("");
+    expect(avatar).toContain("border-radius: 50%");
+    expect(chatRoomsSource).toContain("chat-msg-avatar");
+    expect(chatRoomsSource).toContain("initialOf(message.author)");
+    expect(chatRoomsSource).toContain("toneClass(message.author)");
+  });
+
+  it("房间项的 @you 未读是有文字的小行，不再是一个裸数字", () => {
+    expect(chatRoomsSource).toContain("chat-room-mention");
+    expect(chatRoomsSource).toContain("{r.unread(mentions)}");
+    expect(settingsCss).toContain(".settings .chat-room-mention");
+    expect(chatRoomsSource).not.toContain("chat-room-count");
+  });
+
+  it("身份色只在 CSS 里定义，组件只挂 who-N / 用 var(--who-*)", () => {
+    for (const tone of [0, 1, 2, 3, 4, 5]) {
+      expect(settingsCss).toContain(`.settings .who-${tone} {`);
+      expect(settingsCss).toContain(`--who-fg: var(--who-${tone}-fg)`);
+      expect(settingsCss).toContain(`--who-bg: var(--who-${tone}-bg)`);
+    }
+    expect(themeCss).toContain("--who-0-fg");
+    expect(themeCss).toContain("--accent-soft");
+    // 头像底色不硬编码色值
+    const avatar = ruleOf(settingsCss, ".settings .chat-msg-avatar") ?? "";
+    expect(avatar).toContain("background: var(--who-bg)");
+    expect(avatar).toContain("color: var(--who-fg)");
+    expect(avatar).not.toMatch(/#[0-9a-f]{3,6}/i);
+  });
+
+  it("房间列表有最新一句预览和 # 徽标，线程有日期分隔、成员头像", () => {
+    expect(chatRoomsSource).toContain("chat-room-preview");
+    expect(chatRoomsSource).toContain("latestByRoom");
+    expect(chatRoomsSource).toContain("chat-room-badge");
+    expect(chatRoomsSource).toContain("chat-thread-badge");
+    expect(chatRoomsSource).toContain("chat-members");
+    expect(chatRoomsSource).toContain("chat-day");
+    expect(settingsCss).toContain(".settings .chat-room-preview");
+    expect(settingsCss).toContain(".settings .chat-member");
+  });
+
+  it("留言卡片用来源头像、叠角未读点、展开箭头，筛选 chip 带同色圆点", () => {
+    const source = callMeMessagesSource;
+    expect(source).toContain("callme-msg-avatar");
+    expect(source).toContain("callme-msg-unread-dot");
+    expect(source).toContain("callme-msg-toggle");
+    expect(source).toContain('name="chevron"');
+    expect(source).toContain("chip-dot");
+    expect(settingsCss).toContain(".callme-msg-unread-dot");
+    expect(settingsCss).toContain(".callme-msg-toggle");
+    expect(settingsCss).toContain(".chip-source");
   });
 });
 

@@ -20,7 +20,25 @@
   --muted: #6b7280;
   --line: #e5e7eb;
   --hover: #f4f5f7;
+  /* 内容卡片底面（留言 / 聊天室消息 / 房间项）：比 `--hover` 浅半档，正文和
+     `--muted` 在上面都够 WCAG AA（#6b7280 on #f7f8fa = 4.55:1）。 */
+  --card: #f7f8fa;
   --accent: #1f6feb;
+  /* 强调色的浅底：只给「@你」这类小标签用，不做按钮 / 选中底。 */
+  --accent-soft: #e8f0fe;
+  /* 身份色六档（亮）：fg 在 bg 与 --card 上都 >= 5:1，见 lib/identity.ts。 */
+  --who-0-fg: #1f5fbf;
+  --who-0-bg: #e8f0fc;
+  --who-1-fg: #1c6b4a;
+  --who-1-bg: #e6f4ec;
+  --who-2-fg: #8a5a00;
+  --who-2-bg: #fcf1dc;
+  --who-3-fg: #6b46b8;
+  --who-3-bg: #efe9fb;
+  --who-4-fg: #0f6a70;
+  --who-4-bg: #e2f3f4;
+  --who-5-fg: #a63a5a;
+  --who-5-bg: #fbe9ef;
   --danger: #c0392b;
   --danger-line: #e8c4c0;
   /* 全局兜底仍是亮色：灯球是透明窗口、收件箱自己声明 dark，两边都没有需要
@@ -35,7 +53,21 @@
   --muted: #9aa0a6;
   --line: #333336;
   --hover: #2a2a2d;
+  --card: #252528;
   --accent: #4c8dff;
+  --accent-soft: #1c2b45;
+  --who-0-fg: #8ab4ff;
+  --who-0-bg: #1e2a3d;
+  --who-1-fg: #7fd0a5;
+  --who-1-bg: #1b2c24;
+  --who-2-fg: #e5b567;
+  --who-2-bg: #33291a;
+  --who-3-fg: #b79cf2;
+  --who-3-bg: #2a2338;
+  --who-4-fg: #70c9cf;
+  --who-4-bg: #1a2c2e;
+  --who-5-fg: #ec93ae;
+  --who-5-bg: #33202a;
   --danger: #ff7b72;
   --danger-line: #5a2f2c;
 }
