@@ -13,6 +13,7 @@ export type IconName =
   | "pulse"
   | "clock"
   | "mail"
+  | "chat"
   | "list"
   | "eye"
   | "sliders"
@@ -46,6 +47,8 @@ export const ICONS: Record<IconName, string[]> = {
     "M8 4.7V8l2.4 1.6",
   ],
   mail: ["M2 4h12v8H2z", "M2.4 4.4 8 8.7l5.6-4.3"],
+  // 聊天室：一个带尾巴的气泡（和信封明确不同，一眼能看出是「对话」）
+  chat: ["M2.4 3.6h11.2v7.4H7.2L4 13.4v-2.4H2.4z"],
   // 会话：左边一道竖线 + 三条横线，一眼是「一行一个会话」的清单
   list: ["M2.6 3.2v9.6", "M5.4 4.8h8", "M5.4 8h8", "M5.4 11.2h8"],
 

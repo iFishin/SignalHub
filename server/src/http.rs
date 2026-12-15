@@ -59,6 +59,9 @@ pub fn router(state: AppState) -> Router {
         // 一份数据目录、一套令牌 —— 分成两个进程等于把「本机服务有没有起」这件事
         // 变成两道。路径里带 `chat` 前缀，是为了将来 M2 的界面能用同一套路由。
         .route("/v1/chat/rooms", get(list_rooms))
+        // 所有房间合在一起按全局 seq 拉。给 app 轮询「有没有人 @you」用 ——
+        // 房间可以很多，逐个 `GET /rooms/{room}/messages` 会把一次轮询变成几十个请求。
+        .route("/v1/chat/messages", get(list_chat_messages))
         .route(
             "/v1/chat/rooms/{room}/messages",
             get(list_room_messages).post(post_room),
@@ -442,6 +445,37 @@ async fn list_room_messages(
     let (messages, next_after) = {
         let store = state.store.lock().expect("store poisoned");
         store.room_messages(&room, query.after, query.limit.unwrap_or(DEFAULT_PAGE))
+    };
+    Json(RoomPage {
+        messages,
+        next_after,
+    })
+    .into_response()
+}
+
+async fn list_chat_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<RoomQuery>, QueryRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(rejection) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                format!("查询参数不合法：{}", rejection.body_text()),
+                None,
+            );
+        }
+    };
+
+    let (messages, next_after) = {
+        let store = state.store.lock().expect("store poisoned");
+        store.chat_messages(query.after, query.limit.unwrap_or(DEFAULT_PAGE))
     };
     Json(RoomPage {
         messages,

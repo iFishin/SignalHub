@@ -2696,3 +2696,210 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   font-size: 11.5px;
   line-height: 1.55;
 }
+
+/* ---- 聊天室（M2） --------------------------------------------------------- */
+
+/* 两栏：左边房间目录、右边线程。沿用设置面板的扁平语言：不用卡片、不用阴影，
+   分隔全靠 1px 细线；选中态和 `.rail-item` / `.chip` 同一套（浅灰底 + 正文字色
+   + 500 字重），不另起色块。 */
+.settings .chat-rooms {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  align-items: start;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.settings .chat-room-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px 6px 0;
+  border-right: 1px solid var(--line);
+}
+
+.settings .chat-room-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings .chat-room-item:last-child {
+  border-bottom: 0;
+}
+
+.settings .chat-room-item:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.settings .chat-room-item[data-active="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.settings .chat-room-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings .chat-room-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .chat-room-item[data-active="true"] .chat-room-name {
+  font-weight: 500;
+}
+
+/* 只显示 @you 的未读数（和灯上、左栏同一个判据）。只是个数字和一点强调色，
+   不做圆角色块 —— 那里是「有几条点名」，不是按钮。 */
+.settings .chat-room-count {
+  flex: none;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .chat-room-meta {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.settings .chat-room-authors {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .chat-room-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.settings .chat-thread {
+  min-width: 0;
+  padding: 8px 0 8px 14px;
+}
+
+.settings .chat-thread-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings .chat-thread-room {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings .chat-msgs {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings .chat-msg {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings .chat-msg:last-child {
+  border-bottom: 0;
+}
+
+.settings .chat-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings .chat-msg-author {
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 被 @you 点名的那句话：作者名和标记都用强调色，但不上底色、不加竖线 ——
+   和外面那套「选中不是高亮块」的规则一致。 */
+.settings .chat-msg[data-mentions] .chat-msg-author {
+  color: var(--accent);
+}
+
+.settings .chat-you {
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.settings .chat-msg-age {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.settings .chat-msg-copy {
+  margin-left: auto;
+  opacity: 0;
+}
+
+.settings .chat-msg:hover .chat-msg-copy,
+.settings .chat-msg-copy:focus-visible {
+  opacity: 1;
+}
+
+/* 正文是用户／智能体真写的话：保留换行、允许长串换行，也允许选中带走。 */
+.settings .chat-msg-body {
+  margin-top: 4px;
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.settings .chat-thread > .empty {
+  padding: 12px 0;
+}
+
+@media (max-width: 520px) {
+  .settings .chat-rooms {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings .chat-room-list {
+    padding-right: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings .chat-thread {
+    padding-left: 0;
+  }
+}

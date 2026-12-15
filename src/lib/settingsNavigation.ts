@@ -7,6 +7,7 @@ export type Tab =
   | "sessions"
   | "history"
   | "messages"
+  | "rooms"
   | "look"
   | "behavior"
   | "groups"
@@ -46,6 +47,7 @@ export const TAB_GROUP: Record<Tab, GroupId | null> = {
   sessions: "watch",
   history: "watch",
   messages: "watch",
+  rooms: "watch",
   look: "lamp",
   behavior: "lamp",
   groups: "lamp",
@@ -89,6 +91,7 @@ export const TAB_ALIASES: Record<Tab, string[]> = {
   ],
   history: ["历史", "近 7 天", "统计", "今日时长", "history", "stats", "week"],
   messages: ["留言", "收信", "评论", "反馈", "call me", "callme", "message", "feedback"],
+  rooms: ["聊天室", "房间", "对话", "线程", "智能体对话", "rooms", "chat", "room", "thread"],
   look: ["外观", "颜色", "形状", "大小", "透明度", "预设", "皮肤", "主题", "牌底", "石墨", "纯黑", "暖黑", "蓝黑", "纸白", "米白", "霜白", "雾灰", "效果", "呼吸", "脉冲", "扫光", "渐隐", "双闪", "心跳", "硬闪", "光晕", "圆角", "描边", "底色", "字号", "质感", "轮廓", "胶囊", "拱形", "菱形", "方形", "灯珠", "牌形", "上边", "下边", "边灯", "角灯", "六灯位", "边框光", "粗细", "明暗", "会话标题", "标题", "智能体名", "agent 名称", "穿透角灯", "行尾四格", "第 1 格", "刻线", "短刻", "长刻", "拼接板", "折叠", "折叠排列", "折叠内容", "竖排", "横排", "序号", "状态词", "一颗灯", "look", "color", "size", "preset", "skin", "theme", "tint", "surface", "paper", "ivory", "frost", "mist", "effect", "breathe", "pulse", "sweep", "fade", "double", "heartbeat", "strobe", "glow", "radius", "border", "tint", "font", "outline", "diamond", "capsule", "square", "shape", "edge", "corner", "tick", "slot", "board", "fold", "vertical", "horizontal", "index", "frame light", "title", "label", "agent name"],
   behavior: ["行为", "静默超时", "超时", "安静模式", "点击穿透", "触发", "什么时候亮", "上边", "下边", "左上", "右上", "右下", "左下", "边灯", "角灯", "六灯位", "行尾四格", "第 1 格", "刻线", "短刻", "长刻", "指定状态", "指定时段", "指定时间", "沉默到期", "置顶触发", "behavior", "ttl", "timeout", "trigger", "schedule", "state", "time", "slot", "tick"],
   groups: ["分组", "多灯", "每组分灯", "归位", "灯的位置", "散落", "拖动", "位置记忆", "group", "lamp count", "reset", "position", "drag"],
@@ -133,6 +136,7 @@ export function tabGroups(m: Messages): TabGroup[] {
         { id: "sessions", label: m.tabSessions, icon: "list" },
         { id: "history", label: m.tabHistory, icon: "clock" },
         { id: "messages", label: m.tabMessages, icon: "mail" },
+        { id: "rooms", label: m.tabRooms, icon: "chat" },
       ],
     },
     {

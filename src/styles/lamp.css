@@ -1627,6 +1627,91 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- 房间 @you 未读（聊天室）：和「信」同一套几何与三条纪律 --------------- */
+
+/* 这里刻意**复用上面每一条规则的做法**而不是合并选择器：`.lamp-mail-cell`
+   的单测按字面读那一条规则。改两处必须一起改，否则灯上「信」和「聊」会一格
+   大、一格小。 */
+.lamp-chat-cell {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--sign-line);
+  border-radius: calc(var(--size) * 0.18);
+  background: var(--sign-bg);
+  color: var(--sign-fg);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.lamp-chat-cell:hover {
+  border-color: var(--sign-fg);
+}
+
+.fold-row-chat {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.fold-row-chat .fold-text {
+  color: var(--sign-fg);
+}
+.fold-row-chat:hover .fold-text {
+  color: var(--sign-fg);
+}
+
+.lamp-chat-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--size) * 0.8);
+  height: calc(var(--size) * 0.8);
+}
+.lamp-chat-icon svg,
+.sign-chat-icon svg {
+  display: block;
+}
+
+/* 展开态那一行和 `.sign-mail` 一样复用 `.sign` 的宽高 / 圆角 / 字号 ——
+   它是一块牌，不是另一种盒子；`data-mentions` 不挂状态色。 */
+.sign-chat {
+  appearance: none;
+  -webkit-appearance: none;
+  text-align: left;
+  cursor: pointer;
+  padding-right: calc(var(--size) * 0.36);
+}
+.sign-chat:hover {
+  border-color: var(--sign-fg);
+}
+.sign-chat-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--size) * 0.8);
+  height: calc(var(--size) * 0.8);
+  color: var(--sign-fg);
+}
+.sign-chat-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sign-fg);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- 折叠 / 展开的一次性反馈 --------------------------------------------- */
 
 /* 单组时切完连窗口尺寸都不变，没这点反馈就等于「点了没反应」。

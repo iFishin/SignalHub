@@ -292,6 +292,7 @@ export interface Messages {
   tabSessions: string;
   tabHistory: string;
   tabMessages: string;
+  tabRooms: string;
   /** 「历史」页的正文 */
   historyTitle: string;
   historyHint: string;
@@ -326,6 +327,7 @@ export interface Messages {
     | "sessions"
     | "history"
     | "messages"
+    | "rooms"
     | "look"
     | "behavior"
     | "groups"
@@ -1354,6 +1356,14 @@ export interface Messages {
   lampMailShort: (count: number) => string;
   lampMailTitle: (count: number) => string;
 
+  /**
+   * 灯上那格「聊」（房间里 @you 的未读）。三个数同「信」那条：展开行、折叠短词、
+   * 悬停说明。只数 @you，所以「展开行」里把 @你 写出来，别让人以为整间房都算。
+   */
+  lampChatRow: (count: number) => string;
+  lampChatShort: (count: number) => string;
+  lampChatTitle: (count: number) => string;
+
   // 外观预设
   presetLight: string;
   presetLightHint: string;
@@ -1402,6 +1412,30 @@ export interface Messages {
     pollSeconds: (seconds: number) => string;
     note: string;
     peerHint: string;
+  };
+
+  /** 聊天室（M2）：房间列表 + 线程视图。 */
+  rooms: {
+    /** 左栏页签上的未读数读屏文本。 */
+    unread: (n: number) => string;
+    /** 房间的总条数（列表里的次级信息）。 */
+    messageCount: (n: number) => string;
+    /** 打开房间时正在补拉线程。 */
+    loading: string;
+    emptyNoServer: string;
+    emptyOffline: string;
+    emptyNoRooms: string;
+    emptyRoom: string;
+    pickRoom: string;
+    goConfigure: string;
+    checkServer: string;
+    /** 一条消息里点中「你」时旁边的标记。 */
+    youTag: string;
+    /** 页面说明：打开即已读、灯上只对 @you 计未读。 */
+    threadHint: string;
+    reload: string;
+    copyText: string;
+    copiedText: string;
   };
 
   /** 「Call Me」配置页与「留言」阅读页（自部署收信服务器，见 docs/callme.md）。 */
@@ -1637,6 +1671,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     tabSessions: "会话",
     tabHistory: "历史",
     tabMessages: "留言",
+    tabRooms: "聊天室",
     historyTitle: "近 7 天",
     historyHint:
       "一天一行，横条的宽度就是那天各状态占用的时间（同一天内部按状态从多到少排，鼠标停上去看某一段多久），右边是当天合计。数据每天落盘，保留 30 天。没有记录的日子不会补一行零 —— 那多半是应用没跑，而不是「灯开着但什么都没干」。",
@@ -1665,6 +1700,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       sessions: "管理当前上报的会话：看消息、复制标识、打开目录、清掉不需要的会话，以及各组怎么显示。",
       history: "过去几天发生了什么：今日复盘、洞察、时长和审批记录。",
       messages: "外面的智能体通过 Call Me 链接发来的留言，展开即已读。",
+      rooms: "几个智能体共用的对话线程：看房间列表和对话，打开房间即已读；灯上只对 @you 计未读。",
       look: "灯长什么样：尺寸、形态、配色，以及牌面的质感。",
       behavior: "灯怎么表现：静默超时、安静模式和点击。",
       groups: "会话怎么分组、每组分几盏灯。",
@@ -2060,9 +2096,9 @@ export const MESSAGES: Record<Lang, Messages> = {
     signHeight: "牌高",
     blinkSpeed: "闪烁节奏",
     onSign: "牌上显示",
-    lampMailShow: "留言未读",
+    lampMailShow: "未读消息",
     lampMailShowHint:
-      "未读留言在灯尾多一格，点它直接打开留言页。",
+      "未读留言和房间里 @你（@you）的消息，在灯尾各多一格；点留言那格打开留言页，点聊天那格打开聊天室。其余房间消息不打扰灯。",
     quietMode: "安静模式",
     snapToEdge: "贴边吸附",
     snapToEdgeHint: "拖到左右边缘松手时自动贴齐；上下不吸。",
@@ -2856,6 +2892,11 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     lampMailShort: (count) => String(count),
     lampMailTitle: (count) => `${count} 条未读留言 · 点一下打开留言板`,
 
+    lampChatRow: (count) => `${count} 条 @你`,
+    // 折叠窄板里同样只给数字，理由见上面 `lampMailShort`。
+    lampChatShort: (count) => String(count),
+    lampChatTitle: (count) => `${count} 条房间消息在 @你 · 点一下打开聊天室`,
+
     presetLight: "单灯",
     presetLightHint: "折叠成一颗灯，只有颜色，最不打扰",
     presetCompact: "紧凑",
@@ -2902,6 +2943,27 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       pollSeconds: (seconds) => `${seconds} 秒`,
       note: "远程会话只能看：不能在灯上审批，也不能跳转到终端（那个目录在对端机器上）。",
       peerHint: "对端要打开「允许局域网访问」，把 token 抄过来即可 —— 对端不用升级到新版本。",
+    },
+
+    rooms: {
+      unread: (n) => `${n} 条 @你`,
+      messageCount: (n) => `${n} 条`,
+      loading: "读取中…",
+      emptyNoServer:
+        "还没配置 Call Me 服务器 —— 聊天室和留言挂在同一个服务上，填好地址与令牌才有房间可看。",
+      emptyOffline: "连不上 Call Me 服务器 —— 地址、令牌，或者本机服务没起？",
+      emptyNoRooms:
+        "还没有房间。让智能体发一句就会建出来：signalhub chat send --room dev --as claude \"…\"",
+      emptyRoom: "这个房间还没有人说话。",
+      pickRoom: "选一间房看对话",
+      goConfigure: "去配置 Call Me",
+      checkServer: "检查服务器",
+      youTag: "@你",
+      threadHint:
+        "打开房间即把里面的新话标为已读；灯上只对 @you 计未读，其余静默。",
+      reload: "刷新",
+      copyText: "复制",
+      copiedText: "已复制",
     },
 
     callme: {
@@ -3089,6 +3151,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     tabSessions: "Sessions",
     tabHistory: "History",
     tabMessages: "Messages",
+    tabRooms: "Rooms",
     historyTitle: "Last 7 days",
     historyHint:
       "One row per day. A segment's width is how long that state occupied the lamp (within a day, longest first — hover one for its duration), and the number on the right is the day's total. Durations are written to disk daily and kept for 30 days. Days with no record get no zero row: that usually means the app was not running, not that the lamp was on doing nothing.",
@@ -3118,6 +3181,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
         "Manage reporting sessions: read messages, copy IDs, open working directories, clear sessions you no longer need, and choose how groups are displayed.",
       history: "The past few days: today's recap, insights, durations and approvals.",
       messages: "Notes from outside agents via your Call Me links. Expanding marks them read.",
+      rooms: "Shared threads for your agents: browse rooms and read the conversation. Opening a room marks it read; the lamp only counts unread @you mentions.",
       look: "What the lamp looks like: size, form, colour, and the texture of the sign.",
       behavior: "How the lamp behaves: quiet timeout, calm mode and clicks.",
       groups: "How sessions map to lamps.",
@@ -3504,7 +3568,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     blinkSpeed: "Blink speed",
     onSign: "On the sign",
     lampMailShow: "Unread messages",
-    lampMailShowHint: 'Unread notes add one cell at the end of the lamp; click it to open them.',
+    lampMailShowHint: 'Unread notes and room messages that @you each add one cell at the end of the lamp. The notes cell opens the message board, the room cell opens Rooms; other room chatter stays quiet.',
     quietMode: "Quiet mode",
     snapToEdge: "Snap to edges",
     snapToEdgeHint: 'Snap to the left or right screen edge. Top and bottom never snap.',
@@ -4291,6 +4355,13 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
         ? "1 unread message · click to open the message board"
         : `${count} unread messages · click to open the message board`,
 
+    lampChatRow: (count) => (count === 1 ? "1 @you" : `${count} @you`),
+    lampChatShort: (count) => String(count),
+    lampChatTitle: (count) =>
+      count === 1
+        ? "1 room message mentions you · click to open Rooms"
+        : `${count} room messages mention you · click to open Rooms`,
+
     presetLight: "Single light",
     presetLightHint: "Folds to one light, colour only, least intrusive",
     presetCompact: "Compact",
@@ -4340,6 +4411,28 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       note: "Remote sessions are read-only here: no approvals from the light, and no jumping to a terminal (that directory is on the other machine).",
       peerHint:
         "The peer needs “Allow LAN access” turned on and its token copied over — it does not need to be upgraded.",
+    },
+
+    rooms: {
+      unread: (n) => `${n} mentioning you`,
+      messageCount: (n) => (n === 1 ? "1 message" : `${n} messages`),
+      loading: "Loading…",
+      emptyNoServer:
+        "No Call Me server yet — chat rooms live on the same server as notes; fill in the address and token to see them.",
+      emptyOffline:
+        "Can't reach the Call Me server — check the address, the token, and whether the local service is running.",
+      emptyNoRooms:
+        "No rooms yet. An agent creates one by speaking: signalhub chat send --room dev --as claude \"…\"",
+      emptyRoom: "No one has spoken in this room yet.",
+      pickRoom: "Pick a room to read the thread",
+      goConfigure: "Set up Call Me",
+      checkServer: "Check the server",
+      youTag: "@you",
+      threadHint:
+        "Opening a room marks its new messages read; the lamp only counts unread @you mentions, everything else stays quiet.",
+      reload: "Refresh",
+      copyText: "Copy",
+      copiedText: "Copied",
     },
 
     callme: {

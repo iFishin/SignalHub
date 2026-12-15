@@ -846,3 +846,53 @@ async fn chat_is_rate_limited_per_room() {
     let (status, _) = harness.call(post("design")).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn chat_messages_endpoint_returns_all_rooms_after_the_cursor() {
+    let harness = Harness::new("chat-all", Limits::default());
+    // 没有 Bearer 一律 401：这是本机协作面，不是贴进文章的公开链接
+    let (status, body) = harness
+        .call(harness.request("GET", "/v1/chat/messages", None, false, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "unauthorized");
+
+    for (room, author, text) in [("dev", "claude", "一"), ("design", "human", "二"), ("dev", "codex", "三")] {
+        let (status, _) = harness
+            .call(harness.request(
+                "POST",
+                &format!("/v1/chat/rooms/{room}/messages"),
+                Some(json!({ "author": author, "text": text })),
+                true,
+                "10.0.0.1",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, body) = harness
+        .call(harness.request("GET", "/v1/chat/messages", None, true, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3, "三个房间的发言都在一页里");
+    assert_eq!(messages[0]["room"], "dev");
+    assert_eq!(messages[1]["room"], "design");
+    let first = messages[0]["seq"].as_u64().unwrap();
+    let last = messages.last().unwrap()["seq"].as_u64().unwrap();
+    assert_eq!(body["next_after"], last);
+
+    // 游标之后只有比它新的
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            &format!("/v1/chat/messages?after={first}"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(body["messages"][0]["room"], "design");
+}

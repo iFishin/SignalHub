@@ -264,6 +264,44 @@ impl Store {
         (page, next_after)
     }
 
+    /// 所有房间合在一起按 seq 拉。**给 app 的聊天室页与上灯未读用**：它不关心
+    /// 是哪间房，只要「上次之后所有新话」，而 `seq` 本来就是跨房间共用的全局号
+    /// —— 一次请求拉完，不必按房间逐个轮询（房间可以很多，逐个拉会把一次 15 秒
+    /// 的轮询变成几十个请求）。
+    ///
+    /// 游标语义与 [`Self::room_messages`] 逐条一致：没给 `after` 取最近 `limit` 条，
+    /// 给了就取比它新的那一页；`next_after` 是这一页最后一条的 seq。
+    pub fn chat_messages(
+        &self,
+        after: Option<u64>,
+        limit: usize,
+    ) -> (Vec<crate::model::RoomMessage>, u64) {
+        let limit = limit.clamp(1, 200);
+        let filtered: Vec<&crate::model::RoomMessage> = self
+            .rooms
+            .iter()
+            .filter(|m| after.is_none_or(|a| m.seq > a))
+            .collect();
+
+        let page: Vec<crate::model::RoomMessage> = if after.is_none() {
+            filtered
+                .iter()
+                .rev()
+                .take(limit)
+                .rev()
+                .map(|m| (*m).clone())
+                .collect()
+        } else {
+            filtered.into_iter().take(limit).cloned().collect()
+        };
+
+        let next_after = page
+            .last()
+            .map(|m| m.seq)
+            .unwrap_or_else(|| after.unwrap_or(0));
+        (page, next_after)
+    }
+
     /// 房间列表。按「最近有人说话」倒序 —— 界面上第一个就是活跃的那间。
     pub fn rooms_view(&self) -> Vec<crate::model::RoomView> {
         let mut views: Vec<crate::model::RoomView> = Vec::new();
@@ -1326,6 +1364,48 @@ mod tests {
         let (tail, next) = store.room_messages("dev", Some(dev[0].seq), 100);
         assert_eq!(tail.len(), 1);
         assert_eq!(next, third.seq);
+    }
+
+    #[test]
+    fn chat_messages_span_all_rooms_with_a_global_cursor() {
+        let (_dir, mut store) = store("chat-all");
+        let now = now_ms();
+        let one = store
+            .post_room("dev", ip(1), now, said("claude", "第一条"))
+            .unwrap();
+        let two = store
+            .post_room("design", ip(1), now, said("human", "第二条"))
+            .unwrap();
+        let three = store
+            .post_room("dev", ip(1), now, said("codex", "第三条"))
+            .unwrap();
+
+        // 不按房间过滤：三间房的话都在，按全局 seq 升序
+        let (all, next) = store.chat_messages(Some(0), 100);
+        assert_eq!(all.len(), 3);
+        assert_eq!(
+            all.iter().map(|m| m.seq).collect::<Vec<_>>(),
+            vec![one.seq, two.seq, three.seq]
+        );
+        assert_eq!(all[1].room, "design");
+        assert_eq!(next, three.seq);
+
+        // 游标之后：跨房间只要比它新的
+        let (tail, next) = store.chat_messages(Some(one.seq), 100);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].seq, two.seq);
+        assert_eq!(next, three.seq);
+
+        // 没给游标：最近 `limit` 条（跨房间），仍是升序
+        let (page, next) = store.chat_messages(None, 2);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].seq, two.seq, "取的是最新的两条");
+        assert_eq!(page[1].seq, three.seq);
+        assert_eq!(next, three.seq);
+
+        // limit 封顶 200
+        let (capped, _) = store.chat_messages(None, 10_000);
+        assert_eq!(capped.len(), 3);
     }
 
     #[test]

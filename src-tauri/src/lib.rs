@@ -18,6 +18,7 @@ mod lang;
 mod lamps;
 mod manual;
 mod menu;
+mod mention;
 mod notify;
 mod open;
 mod outbound;
@@ -25,6 +26,7 @@ mod panel;
 mod proc;
 mod receipts;
 mod remote;
+mod rooms;
 mod rules;
 mod server;
 mod shortcuts;
@@ -2266,6 +2268,40 @@ fn callme_mark_read(
     Ok(())
 }
 
+/// 聊天室整份快照（房间列表、最近发言、每个房间读到哪）。和 `get_callme` 同一个形状。
+#[tauri::command]
+fn get_rooms(state: tauri::State<'_, rooms::SharedRooms>) -> rooms::RoomsState {
+    state.lock().expect("rooms state poisoned").clone()
+}
+
+/// 打开某个房间时按需拉最近一页：缓存里只有跨房间的最近 600 条，不一定覆盖
+/// 这个房间的全部，而线程视图要看的就是这一间。
+#[tauri::command]
+async fn get_room_messages(
+    app: tauri::AppHandle,
+    room: String,
+) -> Result<Vec<rooms::RoomMessage>, String> {
+    let config = current_settings(&app).callme.clone();
+    tauri::async_runtime::spawn_blocking(move || rooms::room_messages(&config, &room))
+        .await
+        .map_err(|err| format!("读取房间失败：{err}"))?
+}
+
+/// 把某个房间标到第 `seq` 条已读。只前进不后退；广播 + 重算布局（灯上那格「聊」）。
+#[tauri::command]
+fn rooms_mark_read(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, rooms::SharedRooms>,
+    room: String,
+    seq: u64,
+) -> Result<(), String> {
+    rooms::mark_read(&state, &room, seq)?;
+    let snapshot = state.lock().expect("rooms state poisoned").clone();
+    let _ = app.emit(rooms::ROOMS_EVENT, snapshot);
+    relayout_for_mail(&app);
+    Ok(())
+}
+
 /// 翻「从灯上审批」这个**总开关**，顺手替 Claude Code 装 / 摘审批那条 hook。
 ///
 /// **落盘和写配置放在同一次调用里。** 分开的话会出现「开关开着但没有 hook 会打
@@ -3166,6 +3202,18 @@ fn lamp_mail_unread(app: &tauri::AppHandle, show: bool) -> usize {
     callme::unread(&app.state::<callme::SharedCallMe>())
 }
 
+/// 灯上那格「聊」的未读数：**只数房间里 @you 且还没读的**（见 `rooms.rs`）。
+///
+/// 和留言那格同一个总开关 `lamp_show_mail`：两格是一类东西（「有消息要你看」），
+/// 拆两个开关只会让人关了一格发现另一格还在。开关关着、或者没有 @you 就是 0 ——
+/// 前端按同一个数决定画不画，两边差一格窗口就会裁内容。
+fn lamp_chat_unread(app: &tauri::AppHandle, show: bool) -> usize {
+    if !show {
+        return 0;
+    }
+    rooms::unread_mentions(&app.state::<rooms::SharedRooms>())
+}
+
 /// `force` = 用户**主动改了设置**（`apply_settings`）。热路径传 false。
 ///
 /// 两处尺寸都是「缓存里记着上次设下去的值，一样就跳过」的增量判断：主灯是
@@ -3220,9 +3268,12 @@ fn apply_window_size(
     let collapsed = settings.collapsed;
     // 待审批的气泡挂在牌子下面（见 `approval_area`）：有多条就多占一份高度。
     let bubble_h = approval_area(app);
-    // 有未读留言就多一格 / 一行（见 `lamp_mail_unread`）。**菜单形态下不画**：
-    // 那一帧前端只画圆环，多留的高度会让圆环不在窗口中心。
+    // 有未读留言 / 房间 @you 就多一格 / 一行（见 `lamp_mail_unread` 与
+    // `lamp_chat_unread`）。**菜单形态下不画**：那一帧前端只画圆环，多留的
+    // 高度会让圆环不在窗口中心。
     let mail = !menu_open && lamp_mail_unread(app, settings.lamp_show_mail) > 0;
+    let chat = !menu_open && lamp_chat_unread(app, settings.lamp_show_mail) > 0;
+    let extras = usize::from(mail) + usize::from(chat);
     let (width, height) = if menu_open {
         // 菜单形态：正方形，圆环居中。牌和气泡都不画（前端也只画圆环 + 中心那颗
         // 灯珠），所以**不叠** approval_area —— 叠上去圆环就不在窗口中心了。
@@ -3244,12 +3295,12 @@ fn apply_window_size(
             } else {
                 visible_group_names(settings, snapshot).len()
             };
-            // 信格和 `+N` 都是「额外一格」，两枚可能同时在，所以一起数（见
-            // `MAX_BADGES`）。前端按同一个条件决定画不画，差一格就被窗口裁掉。
-            let badges = config::more_badge(visible, settings.max_signs) + usize::from(mail);
+            // 信格、聊格和 `+N` 都是「额外一格」，三枚可能同时在，所以一起数
+            // （见 `MAX_BADGES`）。前端按同一个条件决定画不画，差一格就被窗口裁掉。
+            let badges = config::more_badge(visible, settings.max_signs) + extras;
             settings.folded_size(visible, badges)
         } else {
-            settings.window_size_with_mail(&sign_heights(settings, &groups), mail)
+            settings.window_size_with_extras(&sign_heights(settings, &groups), extras)
         };
 
         // **折叠态要一份宽度下限**：折叠窗口的宽是「折叠格宽 + 留白」（22 档只有
@@ -3902,6 +3953,8 @@ pub fn run() {
         .manage(remote::registry())
         // Call Me 的拉取状态（轮询线程写，「留言」页读，见 callme.rs）
         .manage(callme::state())
+        // 聊天室（M2）：房间列表、最近发言与 @you 未读（同一个轮询线程写，见 rooms.rs）
+        .manage(rooms::state())
         // 可选的本机收信服务。默认不开，只有用户在「Call Me → 服务器」点启动。
         .manage(callme_local::state())
         // Windows 通知身份注册的结果。放进 manage 链而不是 setup 里，是为了让
@@ -3989,6 +4042,9 @@ pub fn run() {
             callme_local_start,
             callme_local_stop,
             callme_mark_read,
+            get_rooms,
+            get_room_messages,
+            rooms_mark_read,
             uninstall_agent_hooks,
             try_agent,
             diagnose,
@@ -4164,6 +4220,7 @@ pub fn run() {
                 app.handle().clone(),
                 app.state::<SharedSettings>().inner().clone(),
                 app.state::<callme::SharedCallMe>().inner().clone(),
+                app.state::<rooms::SharedRooms>().inner().clone(),
             );
 
             Ok(())

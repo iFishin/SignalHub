@@ -12,6 +12,7 @@ import stageSource from "../components/StageWindow.tsx?raw";
 import demoPanelSource from "../components/DemoPanel.tsx?raw";
 import inboxMessagesSource from "../components/InboxMessages.tsx?raw";
 import lampMenuSource from "../components/LampMenu.tsx?raw";
+import appSource from "../App.tsx?raw";
 import approvalBubbleSource from "../components/ApprovalBubble.tsx?raw";
 import settingsSource from "../lib/useSettings.ts?raw";
 
@@ -1137,6 +1138,48 @@ describe("未读留言那一格", () => {
   it("点它走「打开留言页」这条命令，不顺手标已读", () => {
     expect(lampSource).toContain('invoke("open_inbox_tab", { tab: "messages" })');
     expect(lampSource).not.toContain("callme_mark_read");
+  });
+});
+
+/**
+ * 灯上那格「聊」（房间 @you 未读）。和「信」同样的三条纪律，外加一条
+ * 「只对 @you 计未读」的判据必须在数据层和灯组件两边同源。
+ */
+describe("房间 @you 未读那一格", () => {
+  it("折叠态方格与灯珠同大，是圆角方而不是灯珠", () => {
+    const cell = /\.lamp-chat-cell\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(cell, "找不到 .lamp-chat-cell").not.toBe("");
+    expect(cell).toContain("width: var(--size)");
+    expect(cell).toContain("height: var(--size)");
+    expect(cell).toContain("border-radius: calc(var(--size) * 0.18)");
+  });
+
+  it("它不上状态色、不挂 data-state / data-shape", () => {
+    const cellTag = /className="lamp-chat-cell"[^>]*/.exec(lampSource)?.[0] ?? "";
+    expect(cellTag).not.toBe("");
+    expect(cellTag).not.toContain("data-state");
+    expect(cellTag).not.toContain("data-shape");
+  });
+
+  it("展开态那一行复用牌的高度，不自己写宽高", () => {
+    const rule = /\.sign-chat\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
+    expect(rule, "找不到 .sign-chat").not.toBe("");
+    expect(rule).not.toContain("height:");
+    expect(rule).not.toContain("width:");
+    expect(lampSource).toContain('className="sign sign-chat"');
+  });
+
+  it("点它打开聊天室页；灯只拿 mentionUnread 的结果", () => {
+    expect(lampSource).toContain('requestSettingsTab("rooms")');
+    expect(lampSource).toContain("chatUnread");
+    const app = appSource;
+    // 灯上的数只能来自 mentionUnread（只数 @you），不能是 unreadInRoom 之类的总数
+    expect(app).toContain("mentionUnread(");
+    expect(app).toContain("chatUnread={chatUnread}");
+    // 设置页的聊天室页签和房间页走同一份状态、同一个 @you 未读判据
+    expect(settingsPanelSource).toContain('case "rooms"');
+    expect(settingsPanelSource).toContain("mentionUnread(");
+    expect(settingsPanelSource).toContain("<ChatRooms");
   });
 });
 

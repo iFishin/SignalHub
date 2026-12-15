@@ -10,6 +10,8 @@ import { useApprovals } from "./lib/useApprovals";
 import { useFinished } from "./lib/useFinished";
 import { useCallMe } from "./lib/useCallMe";
 import { unreadCount } from "./lib/callme";
+import { useRooms } from "./lib/useRooms";
+import { mentionUnread } from "./lib/chat";
 import { useLangPush } from "./lib/i18n";
 import { inTauri, windowGroup, windowKind } from "./lib/env";
 import { perGroupActive } from "./lib/lampLayout";
@@ -121,6 +123,12 @@ export default function App() {
   const mailUnread = mailOn
     ? unreadCount(callmeState?.messages ?? [], callmeState?.read ?? {})
     : 0;
+  // 聊天室和留言共用同一份轮询与同一个灯上开关（「信」和「聊」各占一格）。
+  // 灯上**只数 @you**：普通房间闲聊不该把常驻窗口多撑一格。
+  const { state: roomsState } = useRooms(mailOn);
+  const chatUnread = mailOn
+    ? mentionUnread(roomsState?.messages ?? [], roomsState?.read ?? {})
+    : 0;
 
   if (kind === "demo") {
     // 四个懒加载组件各自包一层 `Suspense`，fallback 是 `null`：这些窗口本来
@@ -196,8 +204,9 @@ export default function App() {
       lastDoneMs={myGroup === null ? snapshot.last_done_ms : 0}
       // 完成回执：组灯只看自己那组，主灯（含无分组用法）看全局有没有未读。
       finished={finished.state}
-      // 未读留言：只在主灯上多出来的一格（见 SignalLamp 的 `mail`）。
+      // 未读留言 / 房间 @you：只在主灯上多出来的一格（见 SignalLamp 的 `mail` / `chat`）。
       mailUnread={mailUnread}
+      chatUnread={chatUnread}
       groupFilter={myGroup}
     />
   );

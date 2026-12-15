@@ -90,6 +90,14 @@ interface Props {
    */
   mailUnread?: number;
   /**
+   * 房间里 **@you** 的未读条数。0 = 不画那一格。
+   *
+   * 和 `mailUnread` 同一套纪律与同一份几何预算：只在主灯上、共用
+   * `lamp_show_mail` 开关、只数点名人类的未读（普通发言不上灯，否则灯会成为
+   * 聊天记录计数器）。Rust 的 `lamp_chat_unread` 与这里必须逐字同判据。
+   */
+  chatUnread?: number;
+  /**
    * 演示 / 预览模式：**只画，不动真东西**。
    *
    * 演示窗口和设置里的「演示」页复用这同一个组件，为的是画面永远和真灯一致。
@@ -396,6 +404,7 @@ export function SignalLamp({
   finished,
   groupFilter = null,
   mailUnread = 0,
+  chatUnread = 0,
   preview = false,
   previewPassThrough = false,
 }: Props) {
@@ -743,6 +752,61 @@ export function SignalLamp({
         {mailIcon}
       </span>
       <span className="fold-text">{m.lampMailShort(mailUnread)}</span>
+    </button>
+  );
+
+  // ---- 房间 @you 未读（聊天室）---------------------------------------------
+  //
+  // 和「信」共用同一套三条纪律（不取状态色、不闪、形状是气泡而不是状态形状），
+  // 所以它读起来是「有人点名找你」而不是「某个组在等你」。
+  //
+  // **只数 @you**：`chatUnread` 是 Rust `rooms::unread_mentions` 的结果，普通
+  // 聊天不计。几何也多一格 / 多一行，所以这里画不画必须和 `chatUnread > 0`
+  // 是同一个判断 —— 差一格就会被窗口裁掉。
+  const chat = chatUnread > 0;
+  const chatIcon = <Icon name="chat" size={Math.max(8, Math.round(size * 0.56))} />;
+  const openChat = () => {
+    if (!inTauri || preview) return;
+    requestSettingsTab("rooms");
+    invoke("open_settings").catch(console.error);
+  };
+  const chatCell = (
+    <button
+      key="chat"
+      type="button"
+      className="lamp-chat-cell"
+      title={m.lampChatTitle(chatUnread)}
+      aria-label={m.lampChatTitle(chatUnread)}
+      onMouseDown={stopMouse}
+      onMouseUp={stopMouse}
+      onContextMenu={(event) => event.preventDefault()}
+      onClick={(event) => {
+        stopMouse(event);
+        openChat();
+      }}
+    >
+      {chatIcon}
+    </button>
+  );
+  const chatRow = (
+    <button
+      key="chat"
+      type="button"
+      className="fold-row fold-row-chat"
+      title={m.lampChatTitle(chatUnread)}
+      aria-label={m.lampChatTitle(chatUnread)}
+      onMouseDown={stopMouse}
+      onMouseUp={stopMouse}
+      onContextMenu={(event) => event.preventDefault()}
+      onClick={(event) => {
+        stopMouse(event);
+        openChat();
+      }}
+    >
+      <span className="lamp-chat-icon" aria-hidden="true">
+        {chatIcon}
+      </span>
+      <span className="fold-text">{m.lampChatShort(chatUnread)}</span>
     </button>
   );
 
@@ -1233,10 +1297,13 @@ export function SignalLamp({
       {...(preview ? {} : rightPress)}
     >
       {expanded ? (
-        <div className="sign-board" data-rows={rows.length + (mail ? 1 : 0)}>
+        <div
+          className="sign-board"
+          data-rows={rows.length + (mail ? 1 : 0) + (chat ? 1 : 0)}
+        >
           {cards}
           {/* 未读留言：板尾多一行。**与牌同高**（Rust 的
-              `window_size_with_mail` 按同一把尺加了一行），所以它和别的牌一样
+              `window_size_with_extras` 按同一把尺加行），所以它和别的牌一样
               被 `.sign-board` 的 row-gap 隔开，不用另写几何。 */}
           {mail && (
             <button
@@ -1257,6 +1324,25 @@ export function SignalLamp({
               <span className="sign-mail-text">{m.lampMailRow(mailUnread)}</span>
             </button>
           )}
+          {chat && (
+            <button
+              type="button"
+              className="sign sign-chat"
+              title={m.lampChatTitle(chatUnread)}
+              aria-label={m.lampChatTitle(chatUnread)}
+              onMouseDown={stopMouse}
+              onMouseUp={stopMouse}
+              onClick={(event) => {
+                stopMouse(event);
+                openChat();
+              }}
+            >
+              <span className="sign-chat-icon" aria-hidden="true">
+                {chatIcon}
+              </span>
+              <span className="sign-chat-text">{m.lampChatRow(chatUnread)}</span>
+            </button>
+          )}
         </div>
       ) : foldBare ? (
         cards
@@ -1268,7 +1354,10 @@ export function SignalLamp({
           data-axis={foldAxis}
           data-label={foldLabel}
           data-rows={
-            rows.length + (hidden.length > 0 ? 1 : 0) + (mail ? 1 : 0)
+            rows.length +
+            (hidden.length > 0 ? 1 : 0) +
+            (mail ? 1 : 0) +
+            (chat ? 1 : 0)
           }
         >
           {cards}
@@ -1287,6 +1376,7 @@ export function SignalLamp({
             </div>
           )}
           {mail && mailRow}
+          {chat && chatRow}
         </div>
       )}
       {/* 待审批的气泡。**绝对定位**（见 lamp.css）：不参与 flex 布局，所以折叠态
@@ -1326,6 +1416,7 @@ export function SignalLamp({
           是组，这枚说的不是，顺序上把「组的余数」留在前面更说得通）。
           带文字档不在这里：它是窄板内的最后一行（见上面 `fold-board`）。 */}
       {!expanded && foldBare && mail && mailCell}
+      {!expanded && foldBare && chat && chatCell}
     </div>
   );
 }

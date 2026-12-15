@@ -27,6 +27,7 @@ import { signalLabel } from "../lib/signals";
 import { DemoStage } from "./DemoStage";
 import { CallMePage } from "./CallMePage";
 import { CallMeMessages } from "./CallMeMessages";
+import { ChatRooms } from "./ChatRooms";
 import { LocalPanel, LocalTabs, PageHeader } from "./settings/SettingsPage";
 import { labelOf, labelPrefOf } from "../lib/lampSort";
 import { SIGN_OPACITY_MIN, stateOverridden, lampVars, resolveShapes, cornerLights, edgeLightKinds, edgeBlinks, lightBlink, minutesToClock, clockToMinutes, toneOf } from "../lib/lampStyle";
@@ -62,6 +63,8 @@ import { useNow } from "../lib/useNow";
 import { formatAge } from "../lib/age";
 import { unreadCount } from "../lib/callme";
 import { useCallMe } from "../lib/useCallMe";
+import { useRooms } from "../lib/useRooms";
+import { mentionUnread } from "../lib/chat";
 import {
   groupReceipts,
   addCustomAgent,
@@ -2090,6 +2093,13 @@ export function SettingsPanel({ snapshot }: Props) {
     callmeState?.messages ?? [],
     callmeState?.read ?? {},
   );
+  // 聊天室同理：房间列表和左栏「聊天室」页签的红点看同一份状态。灯上只数
+  // @you 未读，页签也守同一个判据（见 `mentionUnread` 的说明）。
+  const { state: roomsState, refresh: refreshRooms } = useRooms();
+  const roomsUnread = mentionUnread(
+    roomsState?.messages ?? [],
+    roomsState?.read ?? {},
+  );
   const pageRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
 
@@ -2322,10 +2332,11 @@ export function SettingsPanel({ snapshot }: Props) {
     );
   // 折叠后组里那条「留言」的未读不能跟着一起消失：把红点提到组标题上。
   const unreadInGroup = (group: TabGroup) =>
-    group.entries.reduce(
-      (total, entry) => total + (entry.id === "messages" ? callmeUnread : 0),
-      0,
-    );
+    group.entries.reduce((total, entry) => {
+      if (entry.id === "messages") return total + callmeUnread;
+      if (entry.id === "rooms") return total + roomsUnread;
+      return total;
+    }, 0);
 
   // 页签搜索：标签 + 一张中英别名表（都在 settingsNavigation 里）。不做全文
   // 索引（这个规模不值得，而且动态内容会漏）；搜到的是「去哪一页」，不是
@@ -6080,6 +6091,20 @@ export function SettingsPanel({ snapshot }: Props) {
           />
         );
 
+      case "rooms":
+        return (
+          <ChatRooms
+            m={m}
+            state={roomsState}
+            refresh={refreshRooms}
+            now={now}
+            goCallMe={(sub) => {
+              setCallmeSub(sub);
+              setTab("callme");
+            }}
+          />
+        );
+
       case "demo":
         return (
           <div className="demo-tab">
@@ -7628,10 +7653,15 @@ export function SettingsPanel({ snapshot }: Props) {
                   {open && (
                     <div className="rail-group-items" id={`rail-group-${group.id}`}>
                       {group.entries.map((entry) => {
-                        // 未读只挂在「留言」上（阅读的那一页），不挂在配置页
-                        // 「Call Me」上 —— 提醒要指向用户真正要读的地方。它是
-                        // 纯视觉提示，所以并进按钮的可读名里，不单独发音。
-                        const itemUnread = entry.id === "messages" ? callmeUnread : 0;
+                        // 未读只挂在「留言」和「聊天室」上（阅读的那两页），不挂在
+                        // 配置页 —— 提醒要指向用户真正要读的地方。它是纯视觉提示，
+                        // 所以并进按钮的可读名里，不单独发音。
+                        const itemUnread =
+                          entry.id === "messages"
+                            ? callmeUnread
+                            : entry.id === "rooms"
+                              ? roomsUnread
+                              : 0;
                         return (
                           <button
                             key={entry.id}

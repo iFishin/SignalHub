@@ -130,7 +130,7 @@ pub const MAX_DOTS: usize = MAX_SIGNS;
 /// 暂停 / 穿透那枚曾经也占一个点位，开关一拨窗口就要跟着加宽，整排灯珠被重新
 /// 居中、看着像被挤出去；它现在是灯体内部最上沿的绝对定位徽标（`lamp.css`
 /// 的 `.lamp-flag`），不参与几何。这个上限只用来兜住一个算错的调用点。
-const MAX_BADGES: usize = 2;
+const MAX_BADGES: usize = 3;
 
 /// 折叠后那几颗灯往哪个方向排。
 ///
@@ -3166,25 +3166,25 @@ impl Settings {
     /// **信行不占 `max_signs` 的名额**：上限管的是「画几个组」，一封信不是组。
     /// 早先若把它塞进 `signs` 再走上面那条 clamp，牌满了的时候信行会被截掉。
     pub fn window_size_with_mail(&self, signs: &[u16], mail: bool) -> (u16, u16) {
-        // 间距档位（`SignGap`）是外观里唯一影响几何的一项 —— 行竖着叠，
-        // 它直接进窗口总高。CSS 那边是 `.sign-board` 的 row-gap（牌等高），
-        // 总高公式不变；默认档是 `size / 4`（22px 档 5.5px，Rust 向上取整为 6）。
+        self.window_size_with_extras(signs, usize::from(mail))
+    }
+
+    /// 展开态窗口尺寸，外带额外行（未读留言 / 房间 @you 各占一行）。折叠态走
+    /// [`Settings::folded_size`] 的 `badges`。
+    ///
+    /// `extras` 最多两行（信、聊各一），所以额外高度就是「多出几块牌」；
+    /// 不夹上限会让一个算错的调用点把窗口撑高。
+    pub fn window_size_with_extras(&self, signs: &[u16], extras: usize) -> (u16, u16) {
         let gap = self.sign_gap.px(self.size);
-        // 上限取用户设的 `max_signs`（默认 6、硬顶 MAX_SIGNS），不是固定常量 ——
-        // 传进来的 signs 已经是 `visible_groups` 按同一上限截过的，这里再夹一次只是
-        // 兜住手写调用点；两处必须同一个数，否则窗口比牌多留一条缝或少裁一块。
         let count = signs.len().clamp(1, self.max_signs) as u16;
         let stacked: u16 = signs.iter().take(count as usize).sum();
-        let rows = count + u16::from(mail);
+        let extra_rows = extras.min(2) as u16;
+        let rows = count + extra_rows;
         let gaps = gap * rows.saturating_sub(1);
-        let mail_h = if mail {
-            sign_height(self.size, false, self.sign_h_mult)
-        } else {
-            0
-        };
+        let extra_h = extra_rows * sign_height(self.size, false, self.sign_h_mult);
         (
             sign_width(self.size, self.sign_w_mult) + LAMP_MARGIN,
-            stacked + mail_h + gaps + LAMP_MARGIN,
+            stacked + extra_h + gaps + LAMP_MARGIN,
         )
     }
 

@@ -120,6 +120,11 @@ mod chat;
 #[path = "../chatwatch.rs"]
 mod chatwatch;
 
+// 聊天室的 @ 识别：CLI 的取件（chatwatch）和 app 的未读计数（rooms）共用这一份，
+// 两处各写一套边界规则会长出「智能体觉得被叫了、灯却没亮」那种对不上的错。
+#[path = "../mention.rs"]
+mod mention;
+
 use cli_text::{fill, text as cli_text_for, CliText};
 use config::Lang;
 
