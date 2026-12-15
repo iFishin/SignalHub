@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  latestMessagesByRoom,
   latestSeqOf,
   mentionUnread,
   mentionsInRoom,
+  mergeRoomThread,
   roomReadOf,
   unreadInRoom,
   type ChatRoomMessage,
@@ -49,5 +51,25 @@ describe("聊天室未读判据", () => {
     expect(roomReadOf({}, "dev")).toBe(0);
     expect(latestSeqOf(messages, "dev")).toBe(5);
     expect(latestSeqOf(messages, "nope")).toBe(0);
+  });
+});
+
+describe("线程合并与房间预览", () => {
+  it("缓存 + 补拉按 seq 去重，只留这间房", () => {
+    const fetched = [
+      message(2, "dev", true),
+      message(6, "dev", false),
+      message(4, "design", true),
+    ];
+    const merged = mergeRoomThread(messages, fetched, "dev");
+    expect(merged.map((m) => m.seq)).toEqual([1, 2, 5, 6]);
+    expect(merged.every((m) => m.room === "dev")).toBe(true);
+  });
+
+  it("房间预览取每间房 seq 最大的那条", () => {
+    const latest = latestMessagesByRoom(messages);
+    expect(latest.get("dev")?.seq).toBe(5);
+    expect(latest.get("design")?.seq).toBe(4);
+    expect(latest.get("nope")).toBeUndefined();
   });
 });

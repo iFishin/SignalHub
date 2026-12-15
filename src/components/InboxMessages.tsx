@@ -14,6 +14,7 @@ import {
   type MailGroup,
 } from "../lib/callme";
 import type { Messages } from "../lib/i18n";
+import { InboxServerEmpty } from "./InboxServerEmpty";
 
 /**
  * 面板里的「留言」页签：只负责读。
@@ -37,8 +38,15 @@ interface Props {
   refresh: () => void;
   /** 「多久以前」由面板壳那只钟提供，和其它页签用的是同一个 now。 */
   now: number;
-  /** 面板里没有配置界面，空态把人送回设置。 */
+  /** 面板里没有配置界面，服务器空态把人送回「设置 → 连接 → Call Me → 服务器」。 */
   onConfigure: () => void;
+  /** 没有链接时去 Call Me 的「链接」子页新建；不传就退回 onConfigure。 */
+  onOpenLinks?: () => void;
+  /** 见 `InboxServerEmpty`：之前开过本机服务时，空态直接给「启用」。 */
+  canEnableLocal?: boolean;
+  localBusy?: boolean;
+  localError?: string | null;
+  onEnableLocal?: () => void;
   /**
    * 演示模式：**只画，不动真东西**。标记已读 / 全部已读 / 复制 / 打开来源这些
    * 动作一概不执行（它们会改这台机器的状态或调起系统）。展开收起是纯本地
@@ -61,6 +69,11 @@ export function InboxMessages({
   refresh,
   now,
   onConfigure,
+  onOpenLinks,
+  canEnableLocal = false,
+  localBusy = false,
+  localError = null,
+  onEnableLocal,
   preview = false,
   initialOpenSeq = null,
 }: Props) {
@@ -153,22 +166,56 @@ export function InboxMessages({
 
   // 空态按原因区分：没服务器 / 连不上 / 没链接 / 没留言。说错原因会让人去修错的东西
   // ——「连不上」时按「没有链接」去解释，用户会去新建一条注定失败的链接。
-  const emptyAction = (label: string, detail?: string) => (
-    <>
-      <p className="inbox-empty-hint">{label}</p>
-      {detail && <p className="inbox-empty-error">{detail}</p>}
-      <div className="inbox-empty-actions">
-        <button type="button" className="inbox-btn" onClick={onConfigure}>
-          {c.goConfigure}
-        </button>
-      </div>
-    </>
+  //
+  // 服务器不可用又分两种出路：之前开启过本机服务（`canEnableLocal`）就直接给
+  // 「启用」按钮在这里把它拉起来；从没配过才把人送去设置页的 Call Me 服务器子页。
+  const quickEnable = canEnableLocal && !!onEnableLocal;
+
+  const serverEmpty = (
+    hint: string,
+    detail?: string | null,
+    configureLabel: string = c.goConfigure,
+  ) => (
+    <InboxServerEmpty
+      m={m}
+      hint={hint}
+      detail={detail}
+      error={localError}
+      canEnable={quickEnable}
+      busy={localBusy}
+      configureLabel={configureLabel}
+      onConfigure={onConfigure}
+      onEnable={onEnableLocal ?? (() => {})}
+    />
   );
 
   const renderEmpty = () => {
-    if (!state?.enabled) return emptyAction(c.messagesEmptyNoServer);
-    if (!state.ok && state.error) return emptyAction(c.messagesEmptyOffline, state.error);
-    if (sources.length === 0) return emptyAction(c.messagesEmptyNoSource);
+    if (!state?.enabled) {
+      return quickEnable
+        ? serverEmpty(c.localOfflineEnable)
+        : serverEmpty(c.messagesEmptyNoServer);
+    }
+    if (!state.ok && state.error) {
+      return quickEnable
+        ? serverEmpty(c.localOfflineEnable, state.error)
+        : serverEmpty(c.messagesEmptyOffline, state.error, c.checkServer);
+    }
+    if (sources.length === 0) {
+      return (
+        <>
+          <p className="inbox-empty-hint">{c.messagesEmptyNoSource}</p>
+          <div className="inbox-empty-actions">
+            <button
+              type="button"
+              className="inbox-btn"
+              onClick={onOpenLinks ?? onConfigure}
+            >
+              {c.goCreateLink}
+            </button>
+          </div>
+        </>
+      );
+    }
     return <p className="inbox-empty-hint">{c.messagesEmpty}</p>;
   };
 

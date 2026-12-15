@@ -58,14 +58,49 @@ export interface CallMeProbe {
   sources: number;
 }
 
+/** 本机服务默认端口。与 Rust `callme_local::DEFAULT_PORT` 必须一致。 */
+export const DEFAULT_LOCAL_CALLME_PORT = 43877;
+
 /** 桌面进程内的本机服务。与 Rust `callme_local::LocalStatus` 对应。 */
 export interface CallMeLocalStatus {
   running: boolean;
+  /** 盘上留着上次启动成功的配置（token 还在）—— 决定面板能否给「一键启用」。 */
+  configured: boolean;
   url: string | null;
   token: string | null;
   port: number;
   data_dir: string | null;
   error: string | null;
+}
+
+/** 地址是不是指向本机回环。和设置页启动本机服务前的覆盖确认、面板一键启用共用。 */
+export function isLoopbackUrl(raw: string): boolean {
+  return /^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])([:/?#]|$)/i.test(raw.trim());
+}
+
+/**
+ * 收件箱面板的空态能不能直接给「启用」按钮（而不是把人送去设置页）。
+ *
+ * 两条同时成立：
+ * - `local.configured`：盘上留着上次启动成功的本机配置（`callme-local.json`），
+ *   所以确实有东西可以一键拉起来；从没开过的人只能去设置页配。
+ * - 当前服务器地址空着或指向回环：防的是用户后来改用 VPS、只是盘里还留着旧
+ *   的本机配置 —— 不判地址的话一点「启用」就会把 VPS 地址覆盖成 `127.0.0.1`。
+ *
+ * 正在跑的时候也不必再给「启用」：那时空态要么已经消失，要么是别的错误。
+ */
+export function canEnableLocalServer(
+  configuredUrl: string,
+  local: Pick<CallMeLocalStatus, "configured" | "running"> | null,
+): boolean {
+  if (!local?.configured || local.running) return false;
+  const url = configuredUrl.trim();
+  return url === "" || isLoopbackUrl(url);
+}
+
+/** 启动本机服务用哪个端口：沿用上次保存的合法端口，没有就回默认。 */
+export function localServerPort(local: Pick<CallMeLocalStatus, "port"> | null): number {
+  return local && local.port >= 1024 ? local.port : DEFAULT_LOCAL_CALLME_PORT;
 }
 
 /**

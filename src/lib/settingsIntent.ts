@@ -19,6 +19,14 @@
 export const OPEN_TAB_KEY = "signalhub.settings.openTab";
 
 /**
+ * 同一张纸条上的**子页**（目前只有 Call Me 的 `links` / `server` 用得到）。
+ *
+ * 单独一个键而不是把 `callme/server` 拼进页签值：设置面板拿 `tabIds` 校验页签 id，
+ * 拼进去会被当成不认识的页签整条丢掉；分开之后老调用方只写页签键的用法完全不变。
+ */
+export const OPEN_SUB_KEY = "signalhub.settings.openSub";
+
+/**
  * 「翻到某一页」的**第二条通道**：Tauri 事件。
  *
  * 纸条只能由前端的另一个窗口写，而有些入口在 **Rust** 那边 —— 灯上右键菜单的
@@ -31,10 +39,17 @@ export const OPEN_TAB_KEY = "signalhub.settings.openTab";
  */
 export const OPEN_TAB_EVENT = "signalhub://settings-tab";
 
-/** 写纸条。存储被禁用时安静失败 —— 设置照常打开，只是停在「上次那页」。 */
-export function requestSettingsTab(tab: string) {
+/**
+ * 写纸条。存储被禁用时安静失败 —— 设置照常打开，只是停在「上次那页」。
+ *
+ * 没传 `sub` 时顺手清掉旧子页意图：上一次「去检查 Call Me 服务器」留下的
+ * `server` 不该让这一次普通跳转的「Call Me」页稀里糊涂停在服务器子页。
+ */
+export function requestSettingsTab(tab: string, sub?: string) {
   try {
     window.localStorage.setItem(OPEN_TAB_KEY, tab);
+    if (sub) window.localStorage.setItem(OPEN_SUB_KEY, sub);
+    else window.localStorage.removeItem(OPEN_SUB_KEY);
   } catch {
     /* 隐私模式：翻不了页不影响用 */
   }
@@ -53,9 +68,19 @@ export function readSettingsTab(): string | null {
   }
 }
 
+/** 读纸条上的子页。和 `readSettingsTab` 一样**不删**，由 `clearSettingsTab` 收尾。 */
+export function readSettingsSub(): string | null {
+  try {
+    return window.localStorage.getItem(OPEN_SUB_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export function clearSettingsTab() {
   try {
     window.localStorage.removeItem(OPEN_TAB_KEY);
+    window.localStorage.removeItem(OPEN_SUB_KEY);
   } catch {
     /* 删不掉不影响使用，只是下次可能再翻一次 */
   }

@@ -83,10 +83,11 @@ html[data-window="inbox"] body {
 /* ---- 页签 --------------------------------------------------------------- */
 
 /*
- * 顶部两个页签：收件箱 / 留言。
+ * 顶部三个页签：收件箱 / 留言 / 聊天室。
  *
- * 用页签而不是「标题 + 一条入口」：两页是平级的两个问题（有没有事要我做 /
- * 刚才有人找我吗），页签能把它们并列摆出来，还顺手把未读数挂在名字旁边。
+ * 用页签而不是「标题 + 一条入口」：三页是平级的几个问题（有没有事要我做 /
+ * 刚才有人找我吗 / 房间里在聊什么），页签能把它们并列摆出来，还顺手把未读数
+ * 挂在名字旁边。
  * 窗口只有 420px 宽，标题和页签并排会挤掉徽章，所以标题让位给页签。
  *
  * 选中态沿用这个应用里既定的那一套：**浅灰底 + 正文字色 + 500 字重**，不加
@@ -491,7 +492,7 @@ html[data-window="inbox"] body {
 
 /* 「N 条未读 · 全部已读」。只在真有未读时出现，所以不用常驻一条工具行。
    它压在第一条之上并共用同一条分隔线，视觉上属于列表而不属于标题栏 —— 窗口
-   只有 420px 宽，标题栏已经被两个页签、暂停标记和两个图标占满了。 */
+   只有 420px 宽，标题栏已经被三个页签、暂停标记和两个图标占满了。 */
 .inbox-msg-tools {
   display: flex;
   align-items: center;
@@ -847,6 +848,343 @@ html[data-window="inbox"] body {
    （`aria-expanded`）说明，不另加竖线或底色。 */
 .inbox-actions-more {
   margin-top: 5px;
+}
+
+/* ---- 聊天室（收件箱面板） ------------------------------------------------ */
+
+/*
+ * 收件箱里的第三页签：房间列表 → 线程（两级），因为面板默认只有 420px 宽。
+ * 视觉语言跟着收件箱走：固定深色底、分隔靠 1px 细线、没有卡片底和阴影；
+ * 身份色用 `theme.css` 深色档的同一组值（收件箱固定深色，不跟 data-theme）。
+ */
+.inbox-window .who-0 { --who-fg: #8ab4ff; --who-bg: #1e2a3d; }
+.inbox-window .who-1 { --who-fg: #7fd0a5; --who-bg: #1b2c24; }
+.inbox-window .who-2 { --who-fg: #e5b567; --who-bg: #33291a; }
+.inbox-window .who-3 { --who-fg: #b79cf2; --who-bg: #2a2338; }
+.inbox-window .who-4 { --who-fg: #70c9cf; --who-bg: #1a2c2e; }
+.inbox-window .who-5 { --who-fg: #ec93ae; --who-bg: #33202a; }
+
+.inbox-rooms {
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-room-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 4px;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: transparent;
+  color: #9b9ba3;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.inbox-room-row:last-child {
+  border-bottom: none;
+}
+
+.inbox-room-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.inbox-room-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-room-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inbox-room-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inbox-room-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #ececef;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-room-preview {
+  overflow: hidden;
+  color: #8a8a93;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-room-author {
+  margin-right: 4px;
+  color: var(--who-fg);
+  font-weight: 600;
+}
+
+.inbox-room-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 18px;
+}
+
+.inbox-room-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: #7d7d86;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 只显示 @you 未读（和灯上、设置左栏同判据）：深色底上的浅蓝胶囊。 */
+.inbox-room-mention {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  background: rgba(74, 125, 250, 0.18);
+  color: #c7d6ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.inbox-room-mention-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #6b9bff;
+}
+
+.inbox-rooms-error {
+  margin: 8px 4px 0;
+  color: #e5b95c;
+  font-size: 10.5px;
+}
+
+/* ---- 线程 --------------------------------------------------------------- */
+
+.inbox-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inbox-chat-back {
+  flex: none;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.inbox-chat-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-chat-title {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.inbox-chat-room {
+  overflow: hidden;
+  color: #ececef;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-chat-meta {
+  color: #8a8a93;
+  font-size: 10.5px;
+}
+
+/* 房间成员：叠在一起的小圆头像，边缘用窗口底色描一圈。 */
+.inbox-chat-members {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.inbox-chat-member {
+  display: inline-flex;
+  box-sizing: border-box;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: -6px;
+  border: 2px solid #18181c;
+  border-radius: 50%;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-chat-member:first-child {
+  margin-left: 0;
+}
+
+.inbox-chat-member-more {
+  background: rgba(255, 255, 255, 0.12);
+  color: #b7b7bf;
+}
+
+.inbox-chat-empty {
+  padding: 40px 18px;
+}
+
+.inbox-chat-empty .inbox-empty-hint {
+  margin-top: 0;
+}
+
+.inbox-chat-msgs {
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-chat-msg {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 9px;
+  padding: 10px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inbox-chat-msg:last-child {
+  border-bottom: none;
+}
+
+.inbox-chat-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  align-self: start;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--who-bg);
+  color: var(--who-fg);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-chat-main {
+  min-width: 0;
+}
+
+.inbox-chat-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.inbox-chat-author {
+  min-width: 0;
+  overflow: hidden;
+  color: #e6e6ea;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-chat-age {
+  flex: none;
+  margin-left: auto;
+  color: #86868f;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.inbox-chat-you {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(74, 125, 250, 0.18);
+  color: #c7d6ff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.inbox-chat-msg[data-mentions] .inbox-chat-avatar {
+  background: rgba(74, 125, 250, 0.22);
+  color: #9dbaff;
+}
+
+.inbox-chat-msg[data-mentions] .inbox-chat-author {
+  color: #8fb0ff;
+}
+
+.inbox-chat-body {
+  margin-top: 4px;
+  color: #d7d7df;
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* ---- 拉伸把手 ----------------------------------------------------------- */

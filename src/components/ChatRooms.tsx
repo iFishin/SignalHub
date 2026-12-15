@@ -1,16 +1,15 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Fragment, useMemo, useState } from "react";
 import { formatAge } from "../lib/age";
 import {
-  latestSeqOf,
+  latestMessagesByRoom,
   mentionsInRoom,
   roomReadOf,
   type ChatRoomMessage,
   type RoomsState,
 } from "../lib/chat";
-import { inTauri } from "../lib/env";
 import type { Messages } from "../lib/i18n";
 import { initialOf, toneClass } from "../lib/identity";
+import { useRoomThread } from "../lib/useRoomThread";
 import { PageHeader } from "./settings/SettingsPage";
 
 /**
@@ -29,22 +28,6 @@ interface Props {
   goCallMe: (sub: "links" | "server") => void;
   /** 「多久以前」由面板壳里那只只在显示本页时才走的钟提供。 */
   now: number;
-}
-
-/** 把缓存里的这份房间发言和点开时补拉的一页按 seq 合并去重、按时间正序。 */
-function mergeThread(
-  cached: ChatRoomMessage[],
-  fetched: ChatRoomMessage[],
-  room: string,
-): ChatRoomMessage[] {
-  const bySeq = new Map<number, ChatRoomMessage>();
-  for (const message of cached) {
-    if (message.room === room) bySeq.set(message.seq, message);
-  }
-  for (const message of fetched) {
-    if (message.room === room) bySeq.set(message.seq, message);
-  }
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
 /** 同一天归到同一个 key，用来决定消息之间要不要插日期分隔。 */
@@ -73,93 +56,27 @@ function dayLabelOf(atMs: number, now: number, r: Messages["rooms"]): string {
 export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
   const r = m.rooms;
   const [selected, setSelected] = useState<string | null>(null);
-  const [fetched, setFetched] = useState<ChatRoomMessage[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
-  const requestId = useRef(0);
-  // 已发出的最大已读 seq。状态事件回推之前 `read` 还是旧值；不记着它，同一个
-  // seq 会在每次重渲染时反复发 IPC。
-  const sentRead = useRef<Record<string, number>>({});
+  const { thread, loading, error, setError, loadRoom, reload: reloadThread } =
+    useRoomThread(state, selected);
 
   const messages = state?.messages ?? [];
   const read = state?.read ?? {};
   const rooms = state?.rooms ?? [];
 
-  const thread = useMemo(
-    () => (selected ? mergeThread(messages, fetched, selected) : []),
-    [messages, fetched, selected],
-  );
+  // 房间列表里每间房的最后一句，做预览用。
+  const latestByRoom = useMemo(() => latestMessagesByRoom(messages), [messages]);
 
-  // 房间列表里每间房的最后一句，做预览用。缓存按全局 seq 排序，倒着找也稳。
-  const latestByRoom = useMemo(() => {
-    const latest = new Map<string, ChatRoomMessage>();
-    for (const message of messages) {
-      const previous = latest.get(message.room);
-      if (!previous || message.seq > previous.seq) latest.set(message.room, message);
-    }
-    return latest;
-  }, [messages]);
-
-  const markRead = useCallback(
-    (room: string, seq: number) => {
-      if (!inTauri || seq <= 0) return;
-      const known = Math.max(
-        roomReadOf(read, room),
-        sentRead.current[room] ?? 0,
-      );
-      if (seq <= known) return;
-      sentRead.current[room] = seq;
-      invoke("rooms_mark_read", { room, seq }).catch((err) => {
-        if (sentRead.current[room] === seq) delete sentRead.current[room];
-        setError(String(err));
-      });
-    },
-    [read],
-  );
-
-  const loadRoom = useCallback(
-    (room: string) => {
-      if (!inTauri) return;
-      const request = ++requestId.current;
-      setLoading(true);
-      setError(null);
-      invoke<ChatRoomMessage[]>("get_room_messages", { room })
-        .then((messages) => {
-          if (requestId.current !== request) return;
-          setFetched(messages);
-          const seq = latestSeqOf(messages, room);
-          if (seq > 0) markRead(room, seq);
-        })
-        .catch((err) => {
-          if (requestId.current !== request) return;
-          setError(String(err));
-        })
-        .finally(() => {
-          if (requestId.current === request) setLoading(false);
-        });
-    },
-    [markRead],
-  );
-
-  // 切房间先清掉上一个房间的补拉结果，再拉新的；不把旧房间的话混进新线程。
+  // 切房间先清掉上一个房间的补拉结果由 hook 按房间名隔离；这里只需重置复制反馈。
   const openRoom = (room: string) => {
     setSelected(room);
-    setFetched([]);
     setCopied(null);
     loadRoom(room);
   };
 
-  // 房间开着的时候新到的消息也算「正在看」：轮询把它们并进线程后立刻标已读。
-  useEffect(() => {
-    if (!selected) return;
-    const seq = latestSeqOf(thread, selected);
-    if (seq > 0) markRead(selected, seq);
-  }, [selected, thread, markRead]);
-
   const reload = () => {
     refresh();
-    if (selected) loadRoom(selected);
+    reloadThread();
   };
 
   const copy = (message: ChatRoomMessage) => {

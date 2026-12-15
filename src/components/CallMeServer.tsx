@@ -1,21 +1,17 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatAge } from "../lib/age";
-import type {
-  CallMeLocalStatus,
-  CallMeProbe,
-  CallMeState,
+import {
+  DEFAULT_LOCAL_CALLME_PORT,
+  isLoopbackUrl,
+  type CallMeLocalStatus,
+  type CallMeProbe,
+  type CallMeState,
 } from "../lib/callme";
 import type { Messages } from "../lib/i18n";
 import type { Settings } from "../lib/useSettings";
 
 const POLL_CHOICES = [5, 15, 30, 60, 300];
-const DEFAULT_LOCAL_PORT = 43877;
-
-/** 已填的地址是不是「就是这台机器」。只用来决定要不要拦一下确认。 */
-function isLoopback(url: string): boolean {
-  return /^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])([:/]|$)/i.test(url.trim());
-}
 
 const REMOTE_COMMAND = `git clone https://github.com/iFishin/SignalHub.git
 cd SignalHub
@@ -65,7 +61,7 @@ export function CallMeServer({
   const [error, setError] = useState<string | null>(null);
   const [local, setLocal] = useState<CallMeLocalStatus | null>(null);
   const [localBusy, setLocalBusy] = useState<"start" | "stop" | null>(null);
-  const [port, setPort] = useState(String(DEFAULT_LOCAL_PORT));
+  const [port, setPort] = useState(String(DEFAULT_LOCAL_CALLME_PORT));
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -98,7 +94,7 @@ export function CallMeServer({
     }
     // 启动会**改写**设置里的地址与 token。先把话说明白：已经填了公网地址的人
     // 点一下就把 VPS 的配置换掉，是很糟糕的意外。
-    if (url.trim() && !isLoopback(url)) {
+    if (url.trim() && !isLoopbackUrl(url)) {
       if (!window.confirm(c.localReplaceConfirm)) return;
     }
     setError(null);

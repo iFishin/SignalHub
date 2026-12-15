@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  canEnableLocalServer,
   filterBySource,
   fullLink,
   groupMessages,
+  isLoopbackUrl,
   lastSeqOf,
+  localServerPort,
   newestFirst,
   normalizeBase,
   openableUrl,
@@ -190,5 +193,35 @@ describe("groupMessages", () => {
     expect(groupMessages(edge, {}, NOW)[0].bucket).toBe("today");
     const beforeMidnight = [msg(1, "a", at(1, 23))];
     expect(groupMessages(beforeMidnight, {}, NOW)[0].bucket).toBe("yesterday");
+  });
+});
+
+describe("本机服务一键启用判据", () => {
+  const local = (configured: boolean, running = false) => ({ configured, running });
+
+  it("之前配过本机服务且地址空着 / 指向本机时才能直接启用", () => {
+    expect(canEnableLocalServer("", local(true))).toBe(true);
+    expect(canEnableLocalServer("http://127.0.0.1:43877", local(true))).toBe(true);
+    expect(canEnableLocalServer("http://localhost:43877", local(true))).toBe(true);
+    expect(canEnableLocalServer("https://callme.example.com", local(true))).toBe(false);
+  });
+
+  it("从没开过 / 正在跑 / 配置还没回来都不给启用", () => {
+    expect(canEnableLocalServer("", local(false))).toBe(false);
+    expect(canEnableLocalServer("", local(true, true))).toBe(false);
+    expect(canEnableLocalServer("", null)).toBe(false);
+  });
+
+  it("回环地址识别不会把外网域名误判成本机", () => {
+    expect(isLoopbackUrl("127.0.0.1:43877")).toBe(true);
+    expect(isLoopbackUrl("http://[::1]:43877")).toBe(true);
+    expect(isLoopbackUrl("https://127.0.0.1.evil.test")).toBe(false);
+    expect(isLoopbackUrl("https://callme.example.com")).toBe(false);
+  });
+
+  it("端口优先用上次保存的合法值", () => {
+    expect(localServerPort({ port: 45678 })).toBe(45678);
+    expect(localServerPort({ port: 0 })).toBe(43877);
+    expect(localServerPort(null)).toBe(43877);
   });
 });

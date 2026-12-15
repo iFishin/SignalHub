@@ -151,38 +151,54 @@ pub fn spawn(
         // **首跳不睡**：用户刚填完地址切回页面，就该看到「已连接」或一条明确的
         // 错误，而不是等一个完整的 15 秒。
         loop {
-            let config = settings
+            let poll = settings
                 .lock_or_recover()
                 .callme
-                .clone();
-            let poll = config.poll_ms.clamp(MIN_CALLME_POLL_MS, MAX_CALLME_POLL_MS);
-            let outcome = poll_once(&config, &state);
-            // 房间和留言挂在同一个服务上、同一套地址令牌，所以同一拍里顺手拉：
-            // 少一条线程、少读一次设置，两边看到的也总是同一份配置。
-            let room_changed = crate::rooms::poll_once(&config, &rooms).changed;
-            if outcome.changed {
-                let snapshot = state.lock().expect("callme state poisoned").clone();
-                let _ = app.emit(CALLME_EVENT, snapshot);
-            }
-            if room_changed {
-                let snapshot = rooms.lock().expect("rooms state poisoned").clone();
-                let _ = app.emit(crate::rooms::ROOMS_EVENT, snapshot);
-            }
-            // 灯上那两格（信 / 聊）是按未读数算尺寸的（见 `lib.rs` 的
-            // `lamp_mail_unread` / `lamp_chat_unread`）。两条流都不进 `Store`，
-            // 所以没有任何既有推送会顺手重算布局 —— 漏了这一句的表现是「格子画
-            // 出来了，但窗口还是旧高度，被裁掉」。上面已经放掉了锁再进这里。
-            if outcome.changed || room_changed {
-                crate::relayout_for_mail(&app);
-            }
-            // 通知放在广播**之后**：横幅和灯要同时亮，而通知那一句要走系统 API，
-            // 反过来做会让灯晚几十毫秒才变 —— 用户先看见横幅、再看见格子，很怪。
-            if outcome.fresh > 0 {
-                announce(&app, &settings, &outcome);
-            }
+                .poll_ms
+                .clamp(MIN_CALLME_POLL_MS, MAX_CALLME_POLL_MS);
+            poll_cycle(&app, &settings, &state, &rooms);
             std::thread::sleep(Duration::from_millis(poll));
         }
     });
+}
+
+/// 跑一拍：读设置 → 拉留言和房间 → 广播变化 → 重算灯上格子 → 有新留言就通知。
+///
+/// **轮询线程和 `callme_poll_now` 共用这一份**。面板里一键启用本机服务后要立刻
+/// 拉一次，不然得等线程睡完 `poll_ms`（默认 15 秒）才更新 —— 按钮点下去像没反应。
+/// 两处各写一遍的话，广播 / 重算布局 / 通知迟早有一边漏掉。
+pub fn poll_cycle(
+    app: &tauri::AppHandle,
+    settings: &crate::SharedSettings,
+    state: &SharedCallMe,
+    rooms: &crate::rooms::SharedRooms,
+) -> Poll {
+    let config = settings.lock_or_recover().callme.clone();
+    let outcome = poll_once(&config, state);
+    // 房间和留言挂在同一个服务上、同一套地址令牌，所以同一拍里顺手拉：
+    // 少一条线程、少读一次设置，两边看到的也总是同一份配置。
+    let room_changed = crate::rooms::poll_once(&config, rooms).changed;
+    if outcome.changed {
+        let snapshot = state.lock().expect("callme state poisoned").clone();
+        let _ = app.emit(CALLME_EVENT, snapshot);
+    }
+    if room_changed {
+        let snapshot = rooms.lock().expect("rooms state poisoned").clone();
+        let _ = app.emit(crate::rooms::ROOMS_EVENT, snapshot);
+    }
+    // 灯上那两格（信 / 聊）是按未读数算尺寸的（见 `lib.rs` 的
+    // `lamp_mail_unread` / `lamp_chat_unread`）。两条流都不进 `Store`，
+    // 所以没有任何既有推送会顺手重算布局 —— 漏了这一句的表现是「格子画
+    // 出来了，但窗口还是旧高度，被裁掉」。上面已经放掉了锁再进这里。
+    if outcome.changed || room_changed {
+        crate::relayout_for_mail(app);
+    }
+    // 通知放在广播**之后**：横幅和灯要同时亮，而通知那一句要走系统 API，
+    // 反过来做会让灯晚几十毫秒才变 —— 用户先看见横幅、再看见格子，很怪。
+    if outcome.fresh > 0 {
+        announce(app, settings, &outcome);
+    }
+    outcome
 }
 
 /// 跑一拍。返回这一拍的两件事（见 [`Poll`]）：状态变没变、新到了几条。

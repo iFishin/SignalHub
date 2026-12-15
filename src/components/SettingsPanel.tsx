@@ -12,7 +12,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { inTauri } from "../lib/env";
-import { clearSettingsTab, readSettingsTab, OPEN_TAB_EVENT } from "../lib/settingsIntent";
+import {
+  clearSettingsTab,
+  readSettingsSub,
+  readSettingsTab,
+  OPEN_TAB_EVENT,
+} from "../lib/settingsIntent";
 import {
   groupForTab,
   matchesTab,
@@ -2152,8 +2157,18 @@ export function SettingsPanel({ snapshot }: Props) {
     const apply = () => {
       const requested = readSettingsTab();
       if (!requested) return;
+      const requestedSub = readSettingsSub();
       clearSettingsTab();
-      if (ids.includes(requested as Tab)) setTab(requested as Tab);
+      if (!ids.includes(requested as Tab)) return;
+      setTab(requested as Tab);
+      // 目前只有 Call Me 有可指定的二级子页（链接 / 服务器）。收件箱面板的
+      // 「去配置 / 检查服务器」要直接落在「服务器」子页，否则用户还得自己找。
+      if (
+        requested === "callme" &&
+        (requestedSub === "links" || requestedSub === "server")
+      ) {
+        setCallmeSub(requestedSub);
+      }
     };
     apply();
     window.addEventListener("focus", apply);

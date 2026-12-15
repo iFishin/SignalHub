@@ -6,7 +6,7 @@ import { inTauri } from "../lib/env";
 import { useLang, useMessages } from "../lib/i18n";
 import { useNow } from "../lib/useNow";
 import { useVisible } from "../lib/useVisible";
-import { useSettings } from "../lib/useSettings";
+import { updateSettings, useSettings } from "../lib/useSettings";
 import { signalLabel } from "../lib/signals";
 import type { Approval, DenyReason } from "../lib/useApprovals";
 import type { Snapshot } from "../lib/types";
@@ -21,9 +21,17 @@ import {
   type AwaySummary,
 } from "../lib/awaySummary";
 import { dangerLabel, reasonLabel } from "../lib/approvalLabels";
-import { unreadCount } from "../lib/callme";
+import {
+  canEnableLocalServer,
+  localServerPort,
+  unreadCount,
+} from "../lib/callme";
+import { mentionUnread } from "../lib/chat";
 import { useCallMe } from "../lib/useCallMe";
+import { useCallMeLocal } from "../lib/useCallMeLocal";
+import { useRooms } from "../lib/useRooms";
 import { InboxMessages } from "./InboxMessages";
+import { InboxRooms } from "./InboxRooms";
 import { HoldButton } from "./HoldButton";
 
 interface Props {
@@ -40,9 +48,9 @@ interface Props {
   onFinishedAck: () => void;
 }
 
-/** 面板的两个页签。窗口只有一个，页签切换靠这一格 state —— 组件常驻不销毁，
- *  所以「上次在看留言」这件事天然被记住，再点托盘图标回来还在原处。 */
-type PanelTab = "inbox" | "messages";
+/** 面板的三个页签。窗口只有一个，页签切换靠这一格 state —— 组件常驻不销毁，
+ *  所以「上次在看哪一页」这件事天然被记住，再点托盘图标回来还在原处。 */
+type PanelTab = "inbox" | "messages" | "rooms";
 
 /**
  * Rust `jump_to_session` 的返回。`kind` 决定下一步：真正切了窗口就收起收件箱，
@@ -101,9 +109,9 @@ function stop(event: React.MouseEvent) {
  * 独立窗口，才能贴着灯 / 托盘图标出现、Esc 收起、点一行直接跳走 —— 这三件事在
  * 设置面板里都很别扭。
  *
- * 窗口里有两页：**收件箱**（待处理的会话与审批）和**留言**（Call Me 收到的消息）。
- * 它们共用同一个弹层，因为两者回答的是同一个问题 ——「刚才有人找我吗」；分成两个
- * 窗口就变成要分别记两个快捷键、两个位置。
+ * 窗口里有三页：**收件箱**（待处理的会话与审批）、**留言**（Call Me 收到的消息）
+ * 和**聊天室**（多个智能体的房间对话）。它们共用同一个弹层，因为回答的是同一个
+ * 问题 ——「刚才有人找我吗」；分成几个窗口就变成要分别记几个快捷键、几个位置。
  *
  * 数据仍然只有三个来源：`useSignal` 的快照（会话）、`useApprovals` 的登记表
  * （待审批）和 `useCallMe` 的拉取状态（留言）。组件本身不轮询、不另开 IPC。
@@ -116,13 +124,17 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
   const tabRef = useRef<PanelTab>(tab);
   tabRef.current = tab;
   // 开发者面板能把窗口打开在指定页签。静态窗口的 webview 常驻，事件先于 show()
-  // 发出也不会丢（见 lib.rs::dev_open_inbox）。只认两个已知值，免得外部乱传
+  // 发出也不会丢（见 lib.rs::dev_open_inbox）。只认已知值，免得外部乱传
   // 把面板切进一个没有对应视图的状态。
   useEffect(() => {
     if (!inTauri) return;
     let unlisten: (() => void) | undefined;
     listen<string>(TAB_EVENT, (event) => {
-      if (event.payload === "inbox" || event.payload === "messages") {
+      if (
+        event.payload === "inbox" ||
+        event.payload === "messages" ||
+        event.payload === "rooms"
+      ) {
         setTab(event.payload);
       }
     }).then((fn) => {
@@ -134,6 +146,52 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
   // 各自记一份「读到第几条」。
   const { state: callmeState, refresh: refreshCallMe } = useCallMe();
   const messageUnread = unreadCount(callmeState?.messages ?? [], callmeState?.read ?? {});
+  // 聊天室页签只挂 @you 未读，和灯上 / 设置左栏同一判据；普通房间闲聊只进列表。
+  const { state: roomsState, refresh: refreshRooms } = useRooms();
+  // 本机 Call Me 服务：之前开启过（callme-local.json 还在）但没在跑时，面板的
+  // 服务器空态直接给「启用」，点一下拉起服务、写回地址 token、立刻拉一拍。
+  const {
+    status: localCallMe,
+    refresh: refreshLocalCallMe,
+    start: startLocalCallMe,
+  } = useCallMeLocal();
+  const [localEnabling, setLocalEnabling] = useState(false);
+  const [localEnableError, setLocalEnableError] = useState<string | null>(null);
+  const canEnableLocal = canEnableLocalServer(
+    settings.callme.url,
+    localCallMe,
+  );
+  const enableLocalServer = useCallback(() => {
+    if (!inTauri || localEnabling) return;
+    setLocalEnableError(null);
+    setLocalEnabling(true);
+    startLocalCallMe(localServerPort(localCallMe))
+      .then(async (status) => {
+        if (!status.url || !status.token) return;
+        // 和设置页「启动本机服务」写的是同一对值：轮询线程只认 config.json 里的
+        // url + token。写完立刻拉一拍，不等轮询线程睡完那一觉（默认 15 秒）。
+        await updateSettings({
+          ...settings,
+          callme: { ...settings.callme, url: status.url, token: status.token },
+        });
+        await invoke("callme_poll_now");
+        refreshCallMe();
+        refreshRooms();
+      })
+      .catch((err) => setLocalEnableError(String(err)))
+      .finally(() => setLocalEnabling(false));
+  }, [
+    localCallMe,
+    localEnabling,
+    refreshCallMe,
+    refreshRooms,
+    settings,
+    startLocalCallMe,
+  ]);
+  const chatUnread = mentionUnread(
+    roomsState?.messages ?? [],
+    roomsState?.read ?? {},
+  );
   const model = useMemo(
     () =>
       buildInbox(snapshot, approvals, settings.group_meta, labelPrefOf(settings)),
@@ -214,6 +272,10 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
     };
     on(SHOWN_EVENT, () => {
       computeAway();
+      // 本机服务没有广播事件，设置页里启停过之后要靠显形这次对账；顺手清掉上次
+      // 启用失败的旧提示，别让它一直挂在空态上。
+      refreshLocalCallMe();
+      setLocalEnableError(null);
       // 点开收件箱的「收件箱」页即视为看过完成回执。在「留言」页时不清 ——
       // 那不是回执列表，用户在那里没机会看到这些内容。ref 而非闭包捕获 tab，
       // 免得每次切页签都重订阅这两个事件。
@@ -224,7 +286,7 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
       disposed = true;
       offs.forEach((off) => off());
     };
-  }, [computeAway, onFinishedAck]);
+  }, [computeAway, onFinishedAck, refreshLocalCallMe]);
 
   // 整个应用退出时收件箱可能还开着、收不到 hidden —— 卸载时补写一次基准，
   // 免得下次启动把「应用关着的那段时间」也算成离开。
@@ -409,14 +471,15 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
     [watched, m.inbox, say],
   );
 
-  const openSettings = useCallback((tab?: string) => {
+  const openSettings = useCallback((tab?: string, sub?: string) => {
     // 直接开设置：设置窗拿到焦点时收件箱会自己 blur 收起（见 rust 的 `wire`），
     // 不在这里先 hide —— 两条 IPC 并发时，hide 可能晚于 show 执行，把激活策略
     // 又切回 Accessory。
     //
-    // 想翻到某一页（空态的「接入」「看演示」）只能靠一张一次性纸条：设置窗的
-    // 组件在应用启动时就挂载好了，`open_settings` 也不带参数（见 `settingsIntent.ts`）。
-    if (tab) requestSettingsTab(tab);
+    // 想翻到某一页（空态的「接入」「看演示」）或某个子页（Call Me 的服务器）只能
+    // 靠一张一次性纸条：设置窗的组件在应用启动时就挂载好了，`open_settings` 也
+    // 不带参数（见 `settingsIntent.ts`）。
+    if (tab) requestSettingsTab(tab, sub);
     invoke("open_settings").catch((err) => console.error("open_settings 失败", err));
   }, []);
 
@@ -831,6 +894,21 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
             {m.tabMessages}
             {messageUnread > 0 && <span className="inbox-tab-badge">{messageUnread}</span>}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "rooms"}
+            className="inbox-tab"
+            data-active={tab === "rooms" || undefined}
+            onMouseDown={stop}
+            onClick={(event) => {
+              stop(event);
+              setTab("rooms");
+            }}
+          >
+            {m.tabRooms}
+            {chatUnread > 0 && <span className="inbox-tab-badge">{chatUnread}</span>}
+          </button>
         </div>
         {snapshot.paused && <span className="inbox-paused">{m.inbox.paused}</span>}
         {/* 空白处也要能拖窗口：`data-tauri-drag-region` 只对带这个属性的元素本身
@@ -871,7 +949,23 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
           state={callmeState}
           refresh={refreshCallMe}
           now={now}
-          onConfigure={() => openSettings("connect")}
+          onConfigure={() => openSettings("callme", "server")}
+          onOpenLinks={() => openSettings("callme", "links")}
+          canEnableLocal={canEnableLocal}
+          localBusy={localEnabling}
+          localError={localEnableError}
+          onEnableLocal={enableLocalServer}
+        />
+      ) : tab === "rooms" ? (
+        <InboxRooms
+          m={m}
+          state={roomsState}
+          now={now}
+          onConfigure={() => openSettings("callme", "server")}
+          canEnableLocal={canEnableLocal}
+          localBusy={localEnabling}
+          localError={localEnableError}
+          onEnableLocal={enableLocalServer}
         />
       ) : (
         <>
@@ -957,7 +1051,13 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
       )}
 
       <footer className="inbox-foot">
-        <span>{tab === "inbox" ? m.inbox.keys : m.inbox.messagesKeys}</span>
+        <span>
+          {tab === "inbox"
+            ? m.inbox.keys
+            : tab === "rooms"
+              ? m.inbox.roomsKeys
+              : m.inbox.messagesKeys}
+        </span>
         {toast && (
           <div className="inbox-toast" role="status" aria-live="polite">
             {toast}

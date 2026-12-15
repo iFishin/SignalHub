@@ -92,3 +92,34 @@ export function latestSeqOf(messages: ChatRoomMessage[], room: string): number {
   }
   return max;
 }
+
+/**
+ * 把缓存里的跨房间消息和点开房间时补拉的一页按 seq 合并去重、按时间正序。
+ * 设置页「聊天室」和收件箱里的紧凑聊天室视图共用这一份，免得两处合并规则漂移。
+ */
+export function mergeRoomThread(
+  cached: ChatRoomMessage[],
+  fetched: ChatRoomMessage[],
+  room: string,
+): ChatRoomMessage[] {
+  const bySeq = new Map<number, ChatRoomMessage>();
+  for (const message of cached) {
+    if (message.room === room) bySeq.set(message.seq, message);
+  }
+  for (const message of fetched) {
+    if (message.room === room) bySeq.set(message.seq, message);
+  }
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** 每间房最后一条消息（房间列表拿它做预览）。 */
+export function latestMessagesByRoom(
+  messages: ChatRoomMessage[],
+): Map<string, ChatRoomMessage> {
+  const latest = new Map<string, ChatRoomMessage>();
+  for (const message of messages) {
+    const previous = latest.get(message.room);
+    if (!previous || message.seq > previous.seq) latest.set(message.room, message);
+  }
+  return latest;
+}

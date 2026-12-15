@@ -1437,6 +1437,8 @@ export interface Messages {
     checkServer: string;
     /** 一条消息里点中「你」时旁边的标记。 */
     youTag: string;
+    /** 面板里从线程回到房间列表。 */
+    back: string;
     reload: string;
     copyText: string;
     copiedText: string;
@@ -1509,6 +1511,10 @@ export interface Messages {
     messagesEmptyOffline: string;
     messagesEmptyNoSource: string;
     messagesEmpty: string;
+    /** 之前开启过本机服务、现在没在跑时的空态与一键「启用」按钮。 */
+    localOfflineEnable: string;
+    enableLocal: string;
+    enablingLocal: string;
     /** 筛选器收窄之后一条都不剩。 */
     filterNoResults: string;
     /** 空态上的出路。 */
@@ -1625,6 +1631,8 @@ export interface Messages {
      * 这页只有「点开就标为已读」和「Esc 收起」两件事。
      */
     messagesKeys: string;
+    /** 聊天室页签底部提示：同样是「点开即已读 + Esc」。 */
+    roomsKeys: string;
   };
 }
 
@@ -2967,6 +2975,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       goConfigure: "去配置 Call Me",
       checkServer: "检查服务器",
       youTag: "@你",
+      back: "返回房间列表",
       reload: "刷新",
       copyText: "复制",
       copiedText: "已复制",
@@ -3025,6 +3034,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       messagesEmptyOffline: "连不上 Call Me 服务器，先检查地址、token 和服务是否在跑。",
       messagesEmptyNoSource: "还没有链接 —— 智能体没有入口可发。",
       messagesEmpty: "还没有留言。",
+      localOfflineEnable:
+        "本机 Call Me 服务之前开启过，现在没在运行 —— 点一下「启用」就能恢复。",
+      enableLocal: "启用",
+      enablingLocal: "启用中…",
       filterNoResults: "这个筛选下没有留言。",
       goConfigure: "去配置 Call Me",
       checkServer: "去检查服务器",
@@ -3114,6 +3127,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       awayQuiet: "没有新动静",
       awayDismiss: "知道了",
       messagesKeys: "点开一条即标为已读 · Esc 关闭",
+      roomsKeys: "点开房间即标为已读 · Esc 关闭",
     },
   },
 
@@ -4438,6 +4452,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       goConfigure: "Set up Call Me",
       checkServer: "Check the server",
       youTag: "@you",
+      back: "Back to rooms",
       reload: "Refresh",
       copyText: "Copy",
       copiedText: "Copied",
@@ -4501,6 +4516,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
         "Can't reach the Call Me server — check the address, the token and whether the server is running.",
       messagesEmptyNoSource: "No links yet — agents have nowhere to post.",
       messagesEmpty: "No messages yet.",
+      localOfflineEnable:
+        "The local Call Me server was enabled before and isn't running now — click Enable to bring it back.",
+      enableLocal: "Enable",
+      enablingLocal: "Enabling…",
       filterNoResults: "No messages under this filter.",
       goConfigure: "Set up Call Me",
       checkServer: "Check the server",
@@ -4592,6 +4611,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       awayQuiet: "Nothing new",
       awayDismiss: "Got it",
       messagesKeys: "Opening a note marks it read · Esc to close",
+      roomsKeys: "Opening a room marks it read · Esc to close",
     },
   },
 };

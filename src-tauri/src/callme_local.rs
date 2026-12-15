@@ -21,6 +21,10 @@ pub const DEFAULT_PORT: u16 = 43877;
 #[serde(default)]
 pub struct LocalStatus {
     pub running: bool,
+    /// 盘上有没有一份**有效**的本机服务配置（上次启动成功后留下的 token 还在）。
+    /// 面板的空态靠它区分「之前开过 — 给一键启用」和「从没配过 — 送去设置页」；
+    /// 和 `running` 是两件事：应用重启后 token 还在，但服务任务已经随进程结束了。
+    pub configured: bool,
     pub url: Option<String>,
     pub token: Option<String>,
     pub port: u16,
@@ -37,7 +41,23 @@ pub struct Runtime {
 pub type SharedLocal = Arc<Mutex<Runtime>>;
 
 pub fn state() -> SharedLocal {
-    Arc::new(Mutex::new(Runtime::default()))
+    let mut status = LocalStatus::default();
+    // 启动时先认一下上次留下的配置与端口：前端 `callme_local_status` 据此决定
+    // 面板里给「启用」还是「去配置」。盘上没有有效 token 就是「从没启用过」。
+    let config = config_path().map(|path| load_config(&path)).unwrap_or_default();
+    if !config.token.is_empty() {
+        status.configured = true;
+        if (1024..=u16::MAX).contains(&config.port) {
+            status.port = config.port;
+        }
+    }
+    if status.port < 1024 {
+        status.port = DEFAULT_PORT;
+    }
+    Arc::new(Mutex::new(Runtime {
+        task: None,
+        status,
+    }))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -112,7 +132,7 @@ pub fn status(shared: &SharedLocal) -> LocalStatus {
         runtime.task = None;
         runtime.status.running = false;
     }
-    if runtime.status.port == 0 {
+    if runtime.status.port < 1024 {
         runtime.status.port = DEFAULT_PORT;
     }
     runtime.status.clone()
@@ -158,6 +178,7 @@ async fn start_in(
         let mut runtime = shared.lock().expect("local callme poisoned");
         runtime.status = LocalStatus {
             running: true,
+            configured: true,
             url: Some(url),
             token: Some(config.token),
             port: address.port(),
@@ -197,6 +218,10 @@ pub fn stop(shared: &SharedLocal) -> LocalStatus {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn fresh() -> SharedLocal {
+        Arc::new(Mutex::new(Runtime::default()))
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -238,7 +263,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_server_starts_answers_and_stops() {
         let dir = temp_dir("serve");
-        let shared = state();
+        let shared = fresh();
         let started = start_in(
             shared.clone(),
             &dir.join("local.json"),
@@ -248,6 +273,7 @@ mod tests {
         .await
         .unwrap();
         assert!(started.running);
+        assert!(started.configured);
         assert_ne!(started.port, 0);
         let url = format!("{}/v1/callme/health", started.url.unwrap());
         let client = ureq::Agent::new_with_config(

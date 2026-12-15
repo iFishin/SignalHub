@@ -16,6 +16,9 @@ import lampMenuSource from "../components/LampMenu.tsx?raw";
 import appSource from "../App.tsx?raw";
 import chatRoomsSource from "../components/ChatRooms.tsx?raw";
 import callMeMessagesSource from "../components/CallMeMessages.tsx?raw";
+import inboxRoomsSource from "../components/InboxRooms.tsx?raw";
+import inboxWindowSource from "../components/InboxWindow.tsx?raw";
+import useRoomThreadSource from "../lib/useRoomThread.ts?raw";
 import approvalBubbleSource from "../components/ApprovalBubble.tsx?raw";
 import settingsSource from "../lib/useSettings.ts?raw";
 
@@ -1488,5 +1491,53 @@ describe("审批气泡", () => {
     expect(rule).toContain("tabular-nums");
     // 组件里这个 span 必须挂上那个类，否则上面全是死规则
     expect(approvalBubbleSource).toContain('className="approval-wait"');
+  });
+});
+
+/** 收件箱（托盘左键那块面板）也接入聊天室：第三个页签 + 复用同一套打开即已读。 */
+describe("收件箱面板的聊天室页签", () => {
+  it("面板有第三个页签，未读只挂 @you", () => {
+    expect(inboxWindowSource).toContain('tab === "rooms"');
+    expect(inboxWindowSource).toContain("<InboxRooms");
+    expect(inboxWindowSource).toContain("mentionUnread(");
+    expect(inboxWindowSource).toContain("{m.tabRooms}");
+    expect(inboxWindowSource).toContain("roomsKeys");
+  });
+
+  it("设置页与面板共用线程 hook 和合并纯函数", () => {
+    expect(chatRoomsSource).toContain("useRoomThread(");
+    expect(inboxRoomsSource).toContain("useRoomThread(");
+    expect(inboxRoomsSource).toContain("latestMessagesByRoom(");
+    expect(inboxRoomsSource).toContain("mentionsInRoom(");
+    // 面板的固定深色身份色不引用会随 data-theme 变的主题变量值
+    expect(inboxCss).toContain(".inbox-window .who-0");
+    expect(inboxCss).toContain(".inbox-room-row");
+    expect(inboxCss).toContain(".inbox-chat-msg");
+  });
+
+  it("窗口藏起来时自动已读必须停住", () => {
+    expect(useRoomThreadSource).toContain("useVisible()");
+    expect(useRoomThreadSource).toContain("if (!selected || !visible) return;");
+  });
+});
+
+/**
+ * 托盘面板里 Call Me 服务器不可用时的出路（2026-12-15）：之前开启过本机服务的
+ * 人直接给「启用」；从没启用过的人送去设置页的 Call Me 服务器子页。
+ */
+describe("面板空态的本机服务一键启用", () => {
+  it("面板按之前是否配置过本机服务切换「启用」与配置跳转", () => {
+    expect(inboxWindowSource).toContain("useCallMeLocal()");
+    expect(inboxWindowSource).toContain("canEnableLocalServer(");
+    expect(inboxWindowSource).toContain("localServerPort(");
+    expect(inboxWindowSource).toContain('updateSettings(');
+    expect(inboxWindowSource).toContain('invoke("callme_poll_now")');
+    // 「去配置 / 检查服务器」落到 Call Me 页的服务器子页，不是停留在连接首页
+    expect(inboxWindowSource).toContain('openSettings("callme", "server")');
+    expect(inboxWindowSource).toContain('openSettings("callme", "links")');
+    expect(inboxMessagesSource).toContain("InboxServerEmpty");
+    expect(inboxMessagesSource).toContain("localOfflineEnable");
+    expect(inboxRoomsSource).toContain("InboxServerEmpty");
+    expect(inboxRoomsSource).toContain("localOfflineEnable");
   });
 });

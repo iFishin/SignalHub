@@ -435,9 +435,9 @@ fn dev_callme_inject(
 /// 入口有两个：开发者面板（`dev_open_inbox`）和灯上那格「信」（`open_inbox_tab`）。
 /// 行为必须一模一样，所以只留这一份实现。
 fn reveal_inbox_tab(app: &tauri::AppHandle, tab: &str) {
-    // 只认两个已知页签：外部（甚至将来的快捷键）传什么进来都不该把面板切进一个
+    // 只认已知页签：外部（甚至将来的快捷键）传什么进来都不该把面板切进一个
     // 没有对应视图的状态。`InboxWindow` 那边也有一道同样的白名单。
-    if tab != "inbox" && tab != "messages" {
+    if tab != "inbox" && tab != "messages" && tab != "rooms" {
         return;
     }
     let _ = app.emit(inbox::TAB_EVENT, tab);
@@ -2252,6 +2252,21 @@ fn callme_local_stop(
     callme_local::stop(&local)
 }
 
+/// 收件箱面板里一键启用本机服务之后立刻拉一拍：不然要等轮询线程睡完
+/// `poll_ms`（默认 15 秒）才刷新，按钮点下去像没生效。和轮询线程共用
+/// `callme::poll_cycle`，广播 / 灯上重算 / 通知都不会漏。
+#[tauri::command]
+async fn callme_poll_now(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = app.state::<SharedSettings>().inner().clone();
+        let state = app.state::<callme::SharedCallMe>().inner().clone();
+        let rooms = app.state::<rooms::SharedRooms>().inner().clone();
+        callme::poll_cycle(&app, &settings, &state, &rooms);
+    })
+    .await
+    .map_err(|err| format!("立刻拉取 Call Me 失败：{err}"))
+}
+
 /// 标记某个来源读到第几条。写本地文件，**不回写服务器**（见 `callme.rs` 文件头）。
 #[tauri::command]
 fn callme_mark_read(
@@ -4041,6 +4056,7 @@ pub fn run() {
             callme_local_status,
             callme_local_start,
             callme_local_stop,
+            callme_poll_now,
             callme_mark_read,
             get_rooms,
             get_room_messages,
