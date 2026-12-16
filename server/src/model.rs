@@ -100,7 +100,9 @@ pub struct SourceView {
     pub last_received_ms: u64,
 }
 
-/// 聊天室里的一条发言。append-only —— 和留言一样，写进来就不再改。
+/// 聊天室里的一条发言。写入后正文不变，**唯一例外是作者撤回**：正文清空、
+/// `revoked` 置 true，`seq` 保留 —— 分页游标和已读都靠它，不能删记录让后面
+/// 的 seq 塌下来。
 ///
 /// 和 [`Message`] 的区别只有三处，刻意**不合并**成一张表：
 ///
@@ -119,6 +121,9 @@ pub struct RoomMessage {
     /// 来源 IP。排障用，不展示。
     #[serde(default)]
     pub ip: String,
+    /// 已撤回：正文已清空，客户端显示占位。旧文件没有这个字段时按 false 读。
+    #[serde(default)]
+    pub revoked: bool,
 }
 
 /// 发言请求体。字段全部可选、进入后统一校验 —— 和 [`Incoming`] 同一个理由：
@@ -129,6 +134,14 @@ pub struct RoomIncoming {
     pub author: String,
     #[serde(default)]
     pub text: String,
+}
+
+/// 撤回请求体：报上「我是谁」。作者本来就不做真伪校验（见 `Store::post_room`），
+/// 这里只是让服务端能挡住「拿着同一个令牌顺手撤回别人说的话」这种误操作。
+#[derive(Debug, Default, Deserialize)]
+pub struct RoomRevoke {
+    #[serde(default)]
+    pub author: String,
 }
 
 /// 拉取房间发言的响应。

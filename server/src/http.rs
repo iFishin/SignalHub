@@ -9,7 +9,8 @@
 //!    让智能体额外带 header 会显著降低被正确使用的概率。
 
 use crate::model::{
-    ErrorBody, Incoming, MessagesPage, NewSource, RenameSource, RoomIncoming, RoomPage, SourceView,
+    ErrorBody, Incoming, MessagesPage, NewSource, RenameSource, RoomIncoming, RoomPage, RoomRevoke,
+    SourceView,
 };
 use crate::store::{now_ms, AcceptError, Store};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -65,6 +66,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/chat/rooms/{room}/messages",
             get(list_room_messages).post(post_room),
+        )
+        // 撤回自己的发言。和来源管理一样用 POST 子路径（命令式），不用 DELETE：
+        // 撤回是「清空正文 + 留占位」，不是把记录从 seq 序列里挖掉。
+        .route(
+            "/v1/chat/rooms/{room}/messages/{seq}/revoke",
+            post(revoke_room_message),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // 所有响应（成功与错误）一律不可缓存。放在 layer 里而不是每个 handler
@@ -415,9 +422,43 @@ async fn post_room(
     }
 }
 
+/// 撤回自己的一条发言。要 Bearer；`author` 必须和那条消息的作者一致 —— 虽然
+/// 作者本身可以自报，但至少挡住「拿着本机令牌顺手撤回别人说的话」。
+async fn revoke_room_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((room, seq)): Path<(String, u64)>,
+    body: Result<Json<RoomRevoke>, JsonRejection>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let Json(incoming) = match body {
+        Ok(body) => body,
+        Err(rejection) => return rejection_response(rejection),
+    };
+
+    let result = {
+        let mut store = state.store.lock().expect("store poisoned");
+        store.revoke_room_message(&room, seq, &incoming.author)
+    };
+
+    match result {
+        Ok(message) => {
+            eprintln!(
+                "撤回发言 #{}（房间 {}，作者 {}）",
+                message.seq, message.room, message.author
+            );
+            Json(serde_json::json!({ "ok": true, "seq": message.seq })).into_response()
+        }
+        Err(err) => accept_error(err),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RoomQuery {
     after: Option<u64>,
+    before: Option<u64>,
     limit: Option<usize>,
 }
 
@@ -441,10 +482,25 @@ async fn list_room_messages(
             );
         }
     };
+    // 两个方向不能同时给：after 是「往后拉新」，before 是「往前翻老」，
+    // 同时出现时窗口语义互相打架。明确回 400，别让用户以为其中一个是空操作。
+    if query.after.is_some() && query.before.is_some() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "after 和 before 不能同时用：一个往后拉新，一个往前翻老".to_string(),
+            None,
+        );
+    }
 
     let (messages, next_after) = {
         let store = state.store.lock().expect("store poisoned");
-        store.room_messages(&room, query.after, query.limit.unwrap_or(DEFAULT_PAGE))
+        store.room_messages(
+            &room,
+            query.after,
+            query.before,
+            query.limit.unwrap_or(DEFAULT_PAGE),
+        )
     };
     Json(RoomPage {
         messages,
@@ -564,6 +620,15 @@ fn accept_error(err: AcceptError) -> Response {
             "链接不存在或已被吊销",
             None,
         ),
+        AcceptError::MessageNotFound => fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "没有这条消息（可能已被清理，或房间名不对）",
+            None,
+        ),
+        AcceptError::Forbidden(message) => {
+            fail(StatusCode::FORBIDDEN, "forbidden", message, None)
+        }
         AcceptError::BadRequest(message) => {
             fail(StatusCode::BAD_REQUEST, "bad_request", message, None)
         }

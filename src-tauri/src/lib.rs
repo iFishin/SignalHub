@@ -2289,17 +2289,60 @@ fn get_rooms(state: tauri::State<'_, rooms::SharedRooms>) -> rooms::RoomsState {
     state.lock().expect("rooms state poisoned").clone()
 }
 
-/// 打开某个房间时按需拉最近一页：缓存里只有跨房间的最近 600 条，不一定覆盖
-/// 这个房间的全部，而线程视图要看的就是这一间。
+/// 拉某个房间的一页线程：`before` 缺省取最近一页，给了就是比它早的最近一页
+/// （界面上滑加载老历史）。缓存里只有跨房间的最近 600 条，不一定覆盖这间房的全部。
 #[tauri::command]
 async fn get_room_messages(
     app: tauri::AppHandle,
     room: String,
-) -> Result<Vec<rooms::RoomMessage>, String> {
+    before: Option<u64>,
+) -> Result<rooms::ThreadPage, String> {
     let config = current_settings(&app).callme.clone();
-    tauri::async_runtime::spawn_blocking(move || rooms::room_messages(&config, &room))
+    tauri::async_runtime::spawn_blocking(move || rooms::room_messages(&config, &room, before))
         .await
         .map_err(|err| format!("读取房间失败：{err}"))?
+}
+
+/// 以用户身份往房间说一句（作者固定为 `you`，智能体回话时 `@you` 就是叫你）。
+/// 发成功后立刻广播本机缓存 —— 不用等下一拍轮询界面才看到刚说的话。
+#[tauri::command]
+async fn rooms_send_message(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, rooms::SharedRooms>,
+    room: String,
+    text: String,
+) -> Result<rooms::RoomMessage, String> {
+    let config = current_settings(&app).callme.clone();
+    let shared = state.inner().clone();
+    let message = tauri::async_runtime::spawn_blocking(move || {
+        rooms::send_message(&config, &shared, &room, &text)
+    })
+    .await
+    .map_err(|err| format!("发送消息失败：{err}"))??;
+    let snapshot = state.lock().expect("rooms state poisoned").clone();
+    let _ = app.emit(rooms::ROOMS_EVENT, snapshot);
+    Ok(message)
+}
+
+/// 撤回自己（`you`）的一条发言：服务端清空正文并留占位，本机缓存同步改掉后广播。
+/// `seq` 不变，所以线程滚动、已读游标和分页位置都不用挪。
+#[tauri::command]
+async fn rooms_revoke_message(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, rooms::SharedRooms>,
+    room: String,
+    seq: u64,
+) -> Result<(), String> {
+    let config = current_settings(&app).callme.clone();
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rooms::revoke_message(&config, &shared, &room, seq)
+    })
+    .await
+    .map_err(|err| format!("撤回消息失败：{err}"))??;
+    let snapshot = state.lock().expect("rooms state poisoned").clone();
+    let _ = app.emit(rooms::ROOMS_EVENT, snapshot);
+    Ok(())
 }
 
 /// 把某个房间标到第 `seq` 条已读。只前进不后退；广播 + 重算布局（灯上那格「聊」）。
@@ -4060,6 +4103,8 @@ pub fn run() {
             callme_mark_read,
             get_rooms,
             get_room_messages,
+            rooms_send_message,
+            rooms_revoke_message,
             rooms_mark_read,
             uninstall_agent_hooks,
             try_agent,

@@ -716,6 +716,93 @@ async fn chat_requires_the_admin_token() {
 }
 
 #[tokio::test]
+async fn chat_messages_can_be_revoked_only_by_their_author() {
+    let harness = Harness::new("chat-revoke", Limits::default());
+    let post = |author: &str, text: &str| {
+        harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/messages",
+            Some(json!({ "author": author, "text": text })),
+            true,
+            "10.0.0.1",
+        )
+    };
+    let (status, body) = harness.call(post("you", "说错话了")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mine = body["seq"].as_u64().unwrap();
+    let (status, body) = harness.call(post("claude", "回一句")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let theirs = body["seq"].as_u64().unwrap();
+
+    // 撤回别人的：403，正文还在
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/chat/rooms/dev/messages/{theirs}/revoke"),
+            Some(json!({ "author": "you" })),
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "forbidden");
+
+    // 不存在的 seq：404；不能缺令牌
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/messages/999/revoke",
+            Some(json!({ "author": "you" })),
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
+    let (status, _) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/chat/rooms/dev/messages/{mine}/revoke"),
+            Some(json!({ "author": "you" })),
+            false,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 撤回自己的：200，再拉线程看到占位标记和空正文，顺序 / seq 不变
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/chat/rooms/dev/messages/{mine}/revoke"),
+            Some(json!({ "author": "you" })),
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["seq"], mine);
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            "/v1/chat/rooms/dev/messages?after=0",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["seq"], mine);
+    assert_eq!(messages[0]["revoked"], true);
+    assert_eq!(messages[0]["text"], "");
+    assert_eq!(messages[1]["seq"], theirs);
+    assert_eq!(messages[1]["revoked"], false);
+    assert_eq!(messages[1]["text"], "回一句");
+}
+
+#[tokio::test]
 async fn chat_messages_round_trip() {
     let harness = Harness::new("chat-round", Limits::default());
     let post = |author: &str, text: &str, room: &str| {
@@ -764,6 +851,71 @@ async fn chat_messages_round_trip() {
         .await;
     assert_eq!(body["messages"].as_array().unwrap().len(), 1);
     assert_eq!(body["next_after"], body["messages"][0]["seq"]);
+}
+
+#[tokio::test]
+async fn room_messages_supports_before_paging_and_rejects_both_cursors() {
+    let harness = Harness::new("chat-before", Limits::default());
+    for i in 0..5 {
+        let (status, body) = harness
+            .call(harness.request(
+                "POST",
+                "/v1/chat/rooms/dev/messages",
+                Some(json!({ "author": "claude", "text": format!("第 {i} 句") })),
+                true,
+                "10.0.0.1",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // 不带游标：最近一页（最新的在后面）
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            "/v1/chat/rooms/dev/messages?limit=2",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let latest = body["messages"].as_array().unwrap();
+    assert_eq!(latest.len(), 2);
+    assert_eq!(latest[0]["text"], "第 3 句");
+    assert_eq!(latest[1]["text"], "第 4 句");
+    let cursor = latest[0]["seq"].as_u64().unwrap();
+
+    // before = 最新一页最旧那条：拿到紧挨着它前面的老历史，仍是升序
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            &format!("/v1/chat/rooms/dev/messages?limit=2&before={cursor}"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let older = body["messages"].as_array().unwrap();
+    assert_eq!(older.len(), 2);
+    assert_eq!(older[0]["text"], "第 1 句");
+    assert_eq!(older[1]["text"], "第 2 句");
+    assert!(older[1]["seq"].as_u64().unwrap() < cursor);
+
+    // 两个方向同时给：明确 400，不当成其中一个空操作
+    let (status, body) = harness
+        .call(harness.request(
+            "GET",
+            &format!("/v1/chat/rooms/dev/messages?after=0&before={cursor}"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+    assert!(body["message"].as_str().unwrap().contains("before"));
 }
 
 #[tokio::test]

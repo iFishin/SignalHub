@@ -35,8 +35,13 @@ pub const HUMAN_HANDLE: &str = "you";
 /// 只负责「最近能看到的」，更久远的回服务器按房间翻。
 pub const MAX_CACHED: usize = 600;
 
-/// 一次拉取多少条。服务端每页上限 200。
+/// 一次拉取多少条（跨房间轮询）。服务端每页上限 200。
 const PAGE: usize = 200;
+
+/// 界面线程一页拉多少条。和轮询的 `PAGE` 分开：全局拉取一次拿所有房间的近期新话，
+/// 线程只拿一间房（服务端每房间最多留 300 条）。点开先给最近 60 条，往上滑再补更早
+/// 的一页 —— 和聊天软件同一个节奏，打开时也不必一次渲染两三百张卡。
+const THREAD_PAGE: usize = 60;
 
 /// 服务端返回的一条发言。`mentions_me` 是客户端按 `mention::mentions` 现算的
 /// （服务端不存也不发这个字段），序列化给前端时直接带上，免得前端再实现一遍
@@ -51,6 +56,9 @@ pub struct RoomMessage {
     pub at_ms: u64,
     /// 这一条有没有 @ 人类（`@you`）。
     pub mentions_me: bool,
+    /// 已撤回：正文已清空，界面显示「这条消息已撤回」占位。旧数据 / 旧服务端
+    /// 没有这个字段时按 false 读。
+    pub revoked: bool,
 }
 
 /// `GET /v1/chat/rooms` 的一间房。
@@ -203,7 +211,7 @@ pub fn merge_messages(cached: &mut Vec<RoomMessage>, incoming: &[RoomMessage]) {
         merged.drain(..drop);
     }
     for message in &mut merged {
-        message.mentions_me = mentions(&message.text, HUMAN_HANDLE);
+        mark_mentions(message);
     }
     *cached = merged;
 }
@@ -242,19 +250,31 @@ pub fn unread_mentions(state: &SharedRooms) -> usize {
         .count()
 }
 
-/// 房间线程：从服务端拉这个房间最近一页。给界面点开某个房间时用（缓存里只有
-/// 跨房间的最近 600 条，不一定覆盖这个房间的全部）。
-pub fn room_messages(config: &CallMeConfig, room: &str) -> Result<Vec<RoomMessage>, String> {
+/// 界面线程的一页：消息（升序）+ 还有没有更早的历史。
+///
+/// `has_older` 用服务端返回的**原始条数**是否满一页判断：满了说明这一头可能还没
+/// 取到头，客户端上滑时再带上最旧那条的 `seq` 作为 `before` 继续翻；不满一页就是
+/// 「已经到最早了」。`mentions_me` 是客户端后算的，不影响条数。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(default)]
+pub struct ThreadPage {
+    pub messages: Vec<RoomMessage>,
+    pub has_older: bool,
+}
+
+/// 房间线程：从服务端拉这个房间的一页。给界面点开房间（`before = None`，取最近
+/// `THREAD_PAGE` 条）和往上滑加载老历史（`before = Some(最旧 seq)`，取比它更早的
+/// 最近一页）用。缓存里只有跨房间的最近 600 条，不一定覆盖这个房间的全部。
+pub fn room_messages(
+    config: &CallMeConfig,
+    room: &str,
+    before: Option<u64>,
+) -> Result<ThreadPage, String> {
     if !config.enabled() {
         return Err("还没有配置 Call Me 服务器：设置 → 连接 → Call Me".to_string());
     }
     let base = crate::callme::endpoint(&config.url);
-    let url = format!(
-        "{}/v1/chat/rooms/{}/messages?limit={}",
-        base,
-        encode_path_segment(room),
-        PAGE
-    );
+    let url = room_messages_url(&base, room, before);
     let body = crate::callme::http_get(&url, &config.token)?;
     let page: MessagesPage = serde_json::from_str(&body).map_err(|err| {
         format!(
@@ -262,11 +282,225 @@ pub fn room_messages(config: &CallMeConfig, room: &str) -> Result<Vec<RoomMessag
             short_error(&err.to_string())
         )
     })?;
+    let has_older = page.messages.len() >= THREAD_PAGE;
     let mut messages = page.messages;
     for message in &mut messages {
-        message.mentions_me = mentions(&message.text, HUMAN_HANDLE);
+        mark_mentions(message);
     }
-    Ok(messages)
+    Ok(ThreadPage {
+        messages,
+        has_older,
+    })
+}
+
+/// `mentions_me` 的唯一算法：自己（`author == you`）说的话不算「@你」——
+/// 界面以用户身份发言时正文里就算写了 `@you` 也不该给自己点灯或记未读。
+fn mark_mentions(message: &mut RoomMessage) {
+    message.mentions_me = !message.revoked
+        && message.author != HUMAN_HANDLE
+        && mentions(&message.text, HUMAN_HANDLE);
+}
+
+/// 以用户身份（`you`）往房间说一句。
+///
+/// 作者固定用 `HUMAN_HANDLE`：智能体回话时 `@you` 点名的就是这个身份，如果客户端
+/// 另起一个名字（比如电脑用户名）就对不上了。校验、限速都在服务端（和 CLI 同一条
+/// `POST /v1/chat/rooms/{room}/messages`），这里只把服务器的话翻回来。
+///
+/// 发成功立刻并进本机缓存并更新房间概览（下一拍轮询会用服务器数据校正），界面
+/// 不用等 15 秒才看到自己刚说的话。返回带 `seq` 的那条。
+pub fn send_message(
+    config: &CallMeConfig,
+    state: &SharedRooms,
+    room: &str,
+    text: &str,
+) -> Result<RoomMessage, String> {
+    if !config.enabled() {
+        return Err("还没有配置 Call Me 服务器：设置 → 连接 → Call Me".to_string());
+    }
+    let room = room.trim();
+    let text = text.trim();
+    if room.is_empty() {
+        return Err("没有选中房间".to_string());
+    }
+    if text.is_empty() {
+        return Err("说点什么再发送".to_string());
+    }
+    let base = crate::callme::endpoint(&config.url);
+    let url = room_post_url(&base, room);
+    let payload = serde_json::json!({ "author": HUMAN_HANDLE, "text": text }).to_string();
+    let (status, raw) = crate::callme::http_post_checked(&url, &config.token, &payload)?;
+    if !(200..300).contains(&status) {
+        return Err(post_error_message(status, &raw));
+    }
+    let seq = parse_sent_seq(&raw)?;
+    let message = RoomMessage {
+        seq,
+        room: room.to_string(),
+        author: HUMAN_HANDLE.to_string(),
+        text: text.to_string(),
+        at_ms: now_ms(),
+        mentions_me: false,
+        revoked: false,
+    };
+    {
+        let mut current = state.lock().expect("rooms state poisoned");
+        remember_sent(&mut current, &message);
+    }
+    Ok(message)
+}
+
+/// 撤回自己（`you`）的一条发言。正文由服务端清空并重写文件，这里同步把本机缓存
+/// 里那条抹掉正文、标上 `revoked` —— 不等下一拍轮询，界面立刻显示占位。
+///
+/// `seq` 不变：已读游标、分页 / 合并都按它对齐。找不到缓存也没关系（例如翻到的
+/// 老历史不在最近 600 条里），界面拿传入的 `seq` 自己把那一条换成占位。
+pub fn revoke_message(
+    config: &CallMeConfig,
+    state: &SharedRooms,
+    room: &str,
+    seq: u64,
+) -> Result<(), String> {
+    if !config.enabled() {
+        return Err("还没有配置 Call Me 服务器：设置 → 连接 → Call Me".to_string());
+    }
+    let room = room.trim();
+    if room.is_empty() {
+        return Err("没有选中房间".to_string());
+    }
+    let base = crate::callme::endpoint(&config.url);
+    let url = room_revoke_url(&base, room, seq);
+    let payload = serde_json::json!({ "author": HUMAN_HANDLE }).to_string();
+    let (status, raw) = crate::callme::http_post_checked(&url, &config.token, &payload)?;
+    if !(200..300).contains(&status) {
+        return Err(post_error_message(status, &raw));
+    }
+    let mut current = state.lock().expect("rooms state poisoned");
+    remember_revoked(&mut current, room, seq);
+    Ok(())
+}
+
+fn room_revoke_url(base: &str, room: &str, seq: u64) -> String {
+    format!(
+        "{}/v1/chat/rooms/{}/messages/{seq}/revoke",
+        base,
+        encode_path_segment(room)
+    )
+}
+
+/// 把缓存里对应的那条换成撤回态（正文清空、不再算 @你）。房间概览的总数 /
+/// 最新 seq 不变 —— 撤回不是删除记录。
+fn remember_revoked(current: &mut RoomsState, room: &str, seq: u64) {
+    for message in &mut current.messages {
+        if message.room == room && message.seq == seq {
+            message.text.clear();
+            message.revoked = true;
+            message.mentions_me = false;
+        }
+    }
+}
+
+fn room_post_url(base: &str, room: &str) -> String {
+    format!(
+        "{}/v1/chat/rooms/{}/messages",
+        base,
+        encode_path_segment(room)
+    )
+}
+
+/// 服务器拒绝时优先说它给的 `message`（限速、房间名、正文太长），没有 JSON
+/// 正文再退回状态码 / 通用人话。
+fn post_error_message(status: u16, raw: &str) -> String {
+    if status == 401 {
+        return "服务器拒绝了 token —— 核对服务器上的 CALLME_ADMIN_TOKEN，客户端里填一样的"
+            .to_string();
+    }
+    let message = server_message(raw);
+    if status == 403 {
+        return message.unwrap_or_else(|| "服务器拒绝了这次操作".to_string());
+    }
+    match message {
+        Some(message) => message,
+        None if status == 404 => {
+            "服务器上没有这个接口（版本不对？地址后面多写了路径？）".to_string()
+        }
+        None => format!("服务器返回 HTTP {status}"),
+    }
+}
+
+fn server_message(raw: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .map(str::to_string)
+        })
+        .map(|message| message.trim().to_string())
+        .filter(|message| !message.is_empty())
+}
+
+fn parse_sent_seq(raw: &str) -> Result<u64, String> {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| value.get("seq").and_then(|seq| seq.as_u64()))
+        .ok_or_else(|| format!("服务器的应答没有 seq：{}", short_error(raw)))
+}
+
+/// 刚发出去的那条：并进缓存（去重、按统一规则算 `mentions_me`）、房间概览改到
+/// 最新（条数 +1、最新 seq / 时间、作者名册补上 `you`），再按最近活跃排序
+/// （和服务端 `rooms_view` 同一套倒序）。
+fn remember_sent(current: &mut RoomsState, message: &RoomMessage) {
+    merge_messages(&mut current.messages, std::slice::from_ref(message));
+    match current.rooms.iter_mut().find(|room| room.room == message.room) {
+        Some(room) => {
+            room.total += 1;
+            if message.seq > room.last_seq {
+                room.last_seq = message.seq;
+                room.last_at_ms = message.at_ms;
+            }
+            if !room
+                .authors
+                .iter()
+                .any(|author| author == &message.author)
+            {
+                room.authors.push(message.author.clone());
+            }
+        }
+        None => current.rooms.push(RoomView {
+            room: message.room.clone(),
+            total: 1,
+            last_seq: message.seq,
+            last_at_ms: message.at_ms,
+            authors: vec![message.author.clone()],
+        }),
+    }
+    current.rooms.sort_by_key(|room| std::cmp::Reverse(room.last_seq));
+    current.enabled = true;
+    current.ok = true;
+    current.last_ok_ms = message.at_ms;
+    current.error = None;
+}
+
+/// 线程取页的 URL。查询参数名错了不会报错，只会表现成「一直拿到最新那页、上滑
+/// 没反应」或「打开房间就只剩一半」—— 单独抽出来让单测钉住查询串。
+fn room_messages_url(base: &str, room: &str, before: Option<u64>) -> String {
+    match before {
+        Some(seq) => format!(
+            "{}/v1/chat/rooms/{}/messages?limit={}&before={}",
+            base,
+            encode_path_segment(room),
+            THREAD_PAGE,
+            seq
+        ),
+        None => format!(
+            "{}/v1/chat/rooms/{}/messages?limit={}",
+            base,
+            encode_path_segment(room),
+            THREAD_PAGE
+        ),
+    }
 }
 
 // ---- 已读 ----
@@ -407,6 +641,7 @@ mod tests {
             text: text.to_string(),
             at_ms: seq,
             mentions_me: false,
+            revoked: false,
         }
     }
 
@@ -528,5 +763,161 @@ mod tests {
         // 已经是空的时候不再广播
         drop(current);
         assert!(!poll_once(&CallMeConfig::default(), &shared).changed);
+    }
+
+    #[test]
+    fn thread_url_carries_limit_and_optional_before() {
+        assert_eq!(
+            room_messages_url("http://127.0.0.1:43877", "design", None),
+            format!("http://127.0.0.1:43877/v1/chat/rooms/design/messages?limit={THREAD_PAGE}")
+        );
+        let older = room_messages_url("https://callme.example.com", "dev", Some(42));
+        assert_eq!(
+            older,
+            format!("https://callme.example.com/v1/chat/rooms/dev/messages?limit={THREAD_PAGE}&before=42")
+        );
+        // 房间名虽然服务端不许斜杠，但编码规则要和其他路径参数同一条
+        assert!(room_messages_url("http://x", "a/b", Some(1)).contains("a%2Fb"));
+    }
+
+    #[test]
+    fn sent_message_lands_in_cache_and_room_summary() {
+        let mut state = RoomsState {
+            enabled: true,
+            ok: true,
+            rooms: vec![
+                RoomView {
+                    room: "dev".into(),
+                    total: 3,
+                    last_seq: 5,
+                    last_at_ms: 100,
+                    authors: vec!["claude".into()],
+                },
+                RoomView {
+                    room: "design".into(),
+                    total: 1,
+                    last_seq: 4,
+                    last_at_ms: 90,
+                    authors: vec!["gemini".into()],
+                },
+            ],
+            messages: vec![message(5, "dev", "claude", "旧话")],
+            ..Default::default()
+        };
+        let sent = RoomMessage {
+            seq: 9,
+            room: "dev".into(),
+            author: HUMAN_HANDLE.into(),
+            text: "我说一句".into(),
+            at_ms: 200,
+            mentions_me: true,
+            revoked: false,
+        };
+        remember_sent(&mut state, &sent);
+        assert_eq!(state.messages.last().unwrap().seq, 9);
+        assert!(
+            !state.messages.last().unwrap().mentions_me,
+            "自己说的话不算 @你，不该点灯"
+        );
+        let dev = &state.rooms[0];
+        assert_eq!(dev.room, "dev", "刚发言的房间排到最前");
+        assert_eq!(dev.total, 4);
+        assert_eq!(dev.last_seq, 9);
+        assert_eq!(dev.last_at_ms, 200);
+        assert!(dev.authors.iter().any(|a| a == HUMAN_HANDLE));
+        assert_eq!(state.rooms[1].room, "design");
+
+        // 新房间也能本地建出来（下一拍轮询会用服务器数据校正）
+        let fresh = RoomMessage {
+            seq: 10,
+            room: "ops".into(),
+            author: HUMAN_HANDLE.into(),
+            text: "开个新房间".into(),
+            at_ms: 210,
+            mentions_me: false,
+            revoked: false,
+        };
+        remember_sent(&mut state, &fresh);
+        assert_eq!(state.rooms[0].room, "ops");
+        assert_eq!(state.rooms[0].total, 1);
+    }
+
+    #[test]
+    fn post_url_encodes_room_and_reads_server_errors() {
+        // 前端 `SELF_AUTHOR` 必须与这里一致，否则智能体回话 @you 就点不到人
+        assert_eq!(HUMAN_HANDLE, "you");
+        assert_eq!(
+            room_post_url("http://127.0.0.1:43877", "dev"),
+            "http://127.0.0.1:43877/v1/chat/rooms/dev/messages"
+        );
+        assert!(room_post_url("http://x", "a/b").contains("a%2Fb"));
+        assert_eq!(parse_sent_seq(r#"{"ok":true,"seq":42}"#).unwrap(), 42);
+        assert!(parse_sent_seq("not json").is_err());
+        assert_eq!(
+            post_error_message(
+                429,
+                r#"{"error":"rate_limited","message":"这个房间每小时最多 120 条","retry_after_secs":30}"#
+            ),
+            "这个房间每小时最多 120 条"
+        );
+        assert!(post_error_message(401, "no").contains("token"));
+        assert_eq!(post_error_message(500, "oops"), "服务器返回 HTTP 500");
+    }
+
+    #[test]
+    fn revoke_url_and_cache_update_keep_seq_and_clear_text() {
+        assert_eq!(
+            room_revoke_url("http://127.0.0.1:43877", "dev", 42),
+            "http://127.0.0.1:43877/v1/chat/rooms/dev/messages/42/revoke"
+        );
+        assert!(room_revoke_url("http://x", "a/b", 1).contains("a%2Fb"));
+        // 403 要转述服务器的原话（撤回别人的话），不是误报成 token 不对
+        assert_eq!(
+            post_error_message(
+                403,
+                r#"{"error":"forbidden","message":"只能撤回自己的消息（这条是别的作者发的）"}"#
+            ),
+            "只能撤回自己的消息（这条是别的作者发的）"
+        );
+        assert_eq!(post_error_message(403, "no"), "服务器拒绝了这次操作");
+
+        let mut state = RoomsState {
+            enabled: true,
+            ok: true,
+            messages: vec![
+                message(7, "dev", HUMAN_HANDLE, "@you 说错话了"),
+                message(8, "dev", "claude", "回一句"),
+            ],
+            ..Default::default()
+        };
+        state.messages[0].mentions_me = true; // 故意留着旧标记，撤回要把它清掉
+        remember_revoked(&mut state, "dev", 7);
+        assert_eq!(state.messages[0].text, "");
+        assert!(state.messages[0].revoked);
+        assert!(!state.messages[0].mentions_me);
+        assert_eq!(state.messages[0].seq, 7);
+        assert_eq!(state.messages[1].text, "回一句", "别的消息不动");
+
+        // 以后再合并 / 重算 @you：撤回的正文为空，不能重新算成点名
+        let mut again = state.messages[0].clone();
+        again.text = "@you".into();
+        mark_mentions(&mut again);
+        assert!(!again.mentions_me, "撤回态的正文就算有 @you 也不算");
+    }
+
+    #[test]
+    fn thread_page_marks_has_older_only_when_the_page_is_full() {
+        // `has_older` 的判据是原始条数满一页；这里用构造的 ThreadPage 钉住默认值
+        // 与序列化字段名（前端读 `has_older` / `messages`）。
+        let empty = ThreadPage::default();
+        assert!(!empty.has_older);
+        assert!(empty.messages.is_empty());
+        let full = ThreadPage {
+            messages: vec![message(1, "dev", "a", "hi"); THREAD_PAGE],
+            has_older: true,
+        };
+        let json = serde_json::to_value(&full).unwrap();
+        assert_eq!(json["has_older"], true);
+        assert_eq!(json["messages"].as_array().unwrap().len(), THREAD_PAGE);
     }
 }

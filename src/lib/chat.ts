@@ -6,6 +6,17 @@
  * `mentions_me` 上 —— 这里不再实现一遍边界规则，两处各写一套迟早会对不上。
  */
 
+/**
+ * 界面以用户身份发言时用的作者名。**必须与 Rust `rooms::HUMAN_HANDLE` 一致**：
+ * 智能体回话用 `@you` 点名人类，客户端另起一个名字（比如电脑用户名）就对不上了。
+ */
+export const SELF_AUTHOR = "you";
+
+/** 展示用的作者名：自己发的那条显示成界面语言的「你 / You」，其余原样。 */
+export function authorLabel(author: string, selfLabel: string): string {
+  return author === SELF_AUTHOR ? selfLabel : author;
+}
+
 export interface ChatRoomMessage {
   seq: number;
   room: string;
@@ -14,6 +25,16 @@ export interface ChatRoomMessage {
   at_ms: number;
   /** 这一条有没有 @ 人类（`@you`），Rust 用共享的 `mention::mentions` 算的。 */
   mentions_me: boolean;
+  /** 已撤回：正文已清空，界面用占位替换。旧服务端 / 旧缓存没有这个字段时为 false。 */
+  revoked?: boolean;
+}
+
+/**
+ * 这条消息能不能由界面发起撤回：**只能撤回自己（`you`）的、还没撤回的**。
+ * 服务端会再校验一次 author（同一条口径），这里控的是按钮出不出来。
+ */
+export function canRevoke(message: ChatRoomMessage): boolean {
+  return message.author === SELF_AUTHOR && !message.revoked;
 }
 
 export interface ChatRoomSummary {
@@ -22,6 +43,12 @@ export interface ChatRoomSummary {
   last_seq: number;
   last_at_ms: number;
   authors: string[];
+}
+
+/** `get_room_messages` 的返回：一页线程 + 还有没有更早的历史。 */
+export interface ChatRoomPage {
+  messages: ChatRoomMessage[];
+  has_older: boolean;
 }
 
 export interface RoomsState {
@@ -110,6 +137,17 @@ export function mergeRoomThread(
     if (message.room === room) bySeq.set(message.seq, message);
   }
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** 某间房里 seq 比 `cursor` 新的条数（离开底部后提示「N 条新消息」用）。 */
+export function countMessagesAfter(
+  messages: ChatRoomMessage[],
+  room: string,
+  cursor: number,
+): number {
+  return messages.filter(
+    (message) => message.room === room && message.seq > cursor,
+  ).length;
 }
 
 /** 每间房最后一条消息（房间列表拿它做预览）。 */

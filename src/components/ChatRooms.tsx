@@ -1,6 +1,8 @@
 import { Fragment, useMemo, useState } from "react";
 import { formatAge } from "../lib/age";
 import {
+  authorLabel,
+  canRevoke,
   latestMessagesByRoom,
   mentionsInRoom,
   roomReadOf,
@@ -10,6 +12,8 @@ import {
 import type { Messages } from "../lib/i18n";
 import { initialOf, toneClass } from "../lib/identity";
 import { useRoomThread } from "../lib/useRoomThread";
+import { useThreadScroll } from "../lib/useThreadScroll";
+import { ChatComposer } from "./ChatComposer";
 import { PageHeader } from "./settings/SettingsPage";
 
 /**
@@ -18,6 +22,11 @@ import { PageHeader } from "./settings/SettingsPage";
  * 阅读语义和「留言」页同一条：**打开房间就把里面的新话标为已读**，不要求再点
  * 「标为已读」。区别在于已读游标按房间存（Rust `chat_read.json`），而灯上只数
  * `@you` 未读 —— 这一页把房间级未读和 @you 未读分开显示，不把日常闲聊变成打扰。
+ *
+ * 线程按聊天软件的样子滚（逻辑在 `useThreadScroll`，和收件箱面板共用）：点开房间
+ * 直接落在最新一条；往上翻之后来了新消息不抢滚动位置，而是给一枚「N 条新消息 ↓」
+ * 按钮；滑到顶部再按 `before` 补一页老历史，插进顶部时视口钉在原地。线程底部有
+ * 发言框，消息以用户身份（`you`）发出去 —— 智能体回话时的 `@you` 就是叫你。
  */
 
 interface Props {
@@ -57,8 +66,29 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
   const r = m.rooms;
   const [selected, setSelected] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
-  const { thread, loading, error, setError, loadRoom, reload: reloadThread } =
-    useRoomThread(state, selected);
+  const {
+    thread,
+    loading,
+    loadingOlder,
+    sending,
+    revokingSeq,
+    hasOlder,
+    reachedOldest,
+    error,
+    setError,
+    loadRoom,
+    loadOlder,
+    sendMessage,
+    revokeMessage,
+    reload: reloadThread,
+  } = useRoomThread(state, selected);
+  const { scrollRef, onScroll, pendingNew, jumpToLatest } = useThreadScroll({
+    room: selected,
+    thread,
+    hasOlder,
+    loadingOlder,
+    onLoadOlder: loadOlder,
+  });
 
   const messages = state?.messages ?? [];
   const read = state?.read ?? {};
@@ -87,6 +117,11 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
         window.setTimeout(() => setCopied(null), 1500);
       })
       .catch((err) => setError(String(err)));
+  };
+
+  const recall = (message: ChatRoomMessage) => {
+    if (!window.confirm(r.revokeConfirm)) return;
+    void revokeMessage(message.seq);
   };
 
   const header = (
@@ -164,14 +199,18 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
     : [];
 
   return (
-    <>
+    <div className="chat-rooms-page">
       {header}
       <div className="section section-flush chat-rooms">
         <div className="chat-room-list" aria-label={m.tabRooms}>
           {rooms.map((room) => {
             const mentions = mentionsInRoom(messages, read, room.room);
             const latest = latestByRoom.get(room.room);
-            const preview = latest ? latest.text.replace(/\s+/g, " ").trim() : "";
+            const preview = latest
+              ? latest.revoked
+                ? r.revoked
+                : latest.text.replace(/\s+/g, " ").trim()
+              : "";
             const active = room.room === selected;
             return (
               <button
@@ -205,7 +244,7 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                       <span
                         className={`chat-room-preview-author ${toneClass(latest.author)}`}
                       >
-                        {latest.author}
+                        {authorLabel(latest.author, r.selfName)}
                       </span>
                       <span className="chat-room-preview-text">{preview}</span>
                     </span>
@@ -266,9 +305,9 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                       <span
                         key={author}
                         className={`chat-member ${toneClass(author)}`}
-                        title={author}
+                        title={authorLabel(author, r.selfName)}
                       >
-                        {initialOf(author)}
+                        {initialOf(authorLabel(author, r.selfName))}
                       </span>
                     ))}
                     {memberAuthors.length > 4 && (
@@ -279,18 +318,32 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                   </span>
                 )}
               </div>
-              {loading && thread.length === 0 ? (
-                <p className="empty">{r.loading}</p>
-              ) : thread.length === 0 ? (
-                <div className="chat-placeholder chat-placeholder-inline">
-                  <span className="chat-placeholder-glyph" aria-hidden="true">
-                    #
-                  </span>
-                  <p className="empty">{r.emptyRoom}</p>
-                </div>
-              ) : (
-                <div className="chat-msgs">
-                  {thread.map((message, index) => {
+              <div className="chat-thread-body">
+                <div
+                  className="chat-thread-scroll"
+                  ref={scrollRef}
+                  onScroll={onScroll}
+                >
+                {loadingOlder && (
+                  <p className="chat-thread-note" role="status">
+                    {r.loadingOlder}
+                  </p>
+                )}
+                {reachedOldest && !loadingOlder && (
+                  <p className="chat-thread-note">{r.noMoreOlder}</p>
+                )}
+                {loading && thread.length === 0 ? (
+                  <p className="empty">{r.loading}</p>
+                ) : thread.length === 0 ? (
+                  <div className="chat-placeholder chat-placeholder-inline">
+                    <span className="chat-placeholder-glyph" aria-hidden="true">
+                      #
+                    </span>
+                    <p className="empty">{r.emptyRoom}</p>
+                  </div>
+                ) : (
+                  <div className="chat-msgs">
+                    {thread.map((message, index) => {
                     const unread =
                       message.seq > roomReadOf(read, message.room);
                     const previous = index > 0 ? thread[index - 1] : null;
@@ -310,47 +363,88 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                           className="chat-msg"
                           data-unread={unread || undefined}
                           data-mentions={message.mentions_me || undefined}
+                          data-revoked={message.revoked || undefined}
                         >
                           <span
                             className={`chat-msg-avatar ${toneClass(message.author)}`}
                             aria-hidden="true"
                           >
-                            {initialOf(message.author)}
+                            {initialOf(authorLabel(message.author, r.selfName))}
                           </span>
                           <div className="chat-msg-main">
                             <div className="chat-msg-head">
                               <span className="chat-msg-author">
-                                {message.author}
+                                {authorLabel(message.author, r.selfName)}
                               </span>
-                              {message.mentions_me && (
+                              {!message.revoked && message.mentions_me && (
                                 <span className="chat-you">{r.youTag}</span>
                               )}
                               <span className="chat-msg-age mono">
                                 {formatAge(message.at_ms, now)}
                               </span>
-                              <button
-                                type="button"
-                                className="btn btn-tiny chat-msg-copy"
-                                onClick={() => copy(message)}
-                              >
-                                {copied === message.seq
-                                  ? r.copiedText
-                                  : r.copyText}
-                              </button>
+                              {canRevoke(message) && (
+                                <button
+                                  type="button"
+                                  className="btn btn-tiny chat-msg-revoke"
+                                  disabled={revokingSeq === message.seq}
+                                  onClick={() => recall(message)}
+                                >
+                                  {revokingSeq === message.seq
+                                    ? r.revoking
+                                    : r.revoke}
+                                </button>
+                              )}
+                              {!message.revoked && (
+                                <button
+                                  type="button"
+                                  className="btn btn-tiny chat-msg-copy"
+                                  onClick={() => copy(message)}
+                                >
+                                  {copied === message.seq
+                                    ? r.copiedText
+                                    : r.copyText}
+                                </button>
+                              )}
                             </div>
-                            <div className="chat-msg-body">{message.text}</div>
+                            {message.revoked ? (
+                              <div className="chat-msg-body chat-msg-revoked">
+                                {r.revoked}
+                              </div>
+                            ) : (
+                              <div className="chat-msg-body">{message.text}</div>
+                            )}
                           </div>
                         </article>
                       </Fragment>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                )}
                 </div>
-              )}
+                {pendingNew > 0 && (
+                  <button
+                    type="button"
+                    className="chat-jump"
+                    title={r.jumpLatest}
+                    aria-label={r.jumpLatest}
+                    onClick={jumpToLatest}
+                  >
+                    {r.jumpNew(pendingNew)}
+                  </button>
+                )}
+              </div>
+              <ChatComposer
+                r={r}
+                variant="settings"
+                sending={sending}
+                onSend={sendMessage}
+                onSent={jumpToLatest}
+              />
             </>
           )}
         </div>
       </div>
       {error && <p className="hook-warn">{error}</p>}
-    </>
+    </div>
   );
 }

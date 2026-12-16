@@ -1442,6 +1442,26 @@ export interface Messages {
     reload: string;
     copyText: string;
     copiedText: string;
+    /** 上滑到顶正在补更早一页。 */
+    loadingOlder: string;
+    /** 翻过历史并且已经到这间房最早一条了。 */
+    noMoreOlder: string;
+    /** 离开底部时来了新消息：跳回最新一条的按钮（数字是离开之后到的条数）。 */
+    jumpNew: (n: number) => string;
+    /** 跳转按钮的无障碍 / 悬停说明（按钮上只写条数 + 箭头，省地方）。 */
+    jumpLatest: string;
+    /** 界面以用户身份发言时显示的名字（作者名固定是 `you`，展示成「你 / You」）。 */
+    selfName: string;
+    composerPlaceholder: string;
+    composerHint: string;
+    send: string;
+    sending: string;
+    /** 撤回后的占位正文（房间列表预览也用它）。 */
+    revoked: string;
+    /** 自己那条消息上的撤回按钮。 */
+    revoke: string;
+    revoking: string;
+    revokeConfirm: string;
   };
 
   /** 「Call Me」配置页与「留言」阅读页（自部署收信服务器，见 docs/callme.md）。 */
@@ -1712,7 +1732,8 @@ export const MESSAGES: Record<Lang, Messages> = {
       sessions: "管理当前上报的会话：看消息、复制标识、打开目录、清掉不需要的会话，以及各组怎么显示。",
       history: "过去几天发生了什么：今日复盘、洞察、时长和审批记录。",
       messages: "外面的智能体通过 Call Me 链接发来的留言，展开即已读。",
-      rooms: "几个智能体共用的对话线程：看房间列表和对话，打开房间即已读；灯上只对 @you 计未读。",
+      rooms:
+        "几个智能体共用的对话线程：看房间列表和对话，打开房间即已读，也可以以你的身份发言；灯上只对 @you 计未读。",
       look: "灯长什么样：尺寸、形态、配色，以及牌面的质感。",
       behavior: "灯怎么表现：静默超时、安静模式和点击。",
       groups: "会话怎么分组、每组分几盏灯。",
@@ -2979,6 +3000,20 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       reload: "刷新",
       copyText: "复制",
       copiedText: "已复制",
+      loadingOlder: "正在加载更早的消息…",
+      noMoreOlder: "已经是最早的消息了",
+      jumpNew: (n) => `${n} 条新消息 ↓`,
+      jumpLatest: "跳到最新一条",
+      selfName: "你",
+      composerPlaceholder: "说点什么…",
+      composerHint: "Enter 发送，Shift+Enter 换行",
+      send: "发送",
+      sending: "发送中…",
+      revoked: "这条消息已撤回",
+      revoke: "撤回",
+      revoking: "撤回中…",
+      revokeConfirm:
+        "撤回后这条消息的正文会被清空、无法恢复，只留一行「这条消息已撤回」。继续？",
     },
 
     callme: {
@@ -3201,7 +3236,8 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
         "Manage reporting sessions: read messages, copy IDs, open working directories, clear sessions you no longer need, and choose how groups are displayed.",
       history: "The past few days: today's recap, insights, durations and approvals.",
       messages: "Notes from outside agents via your Call Me links. Expanding marks them read.",
-      rooms: "Shared threads for your agents: browse rooms and read the conversation. Opening a room marks it read; the lamp only counts unread @you mentions.",
+      rooms:
+        "Shared threads for your agents: browse rooms and read the conversation, or speak as yourself. Opening a room marks it read; the lamp only counts unread @you mentions.",
       look: "What the lamp looks like: size, form, colour, and the texture of the sign.",
       behavior: "How the lamp behaves: quiet timeout, calm mode and clicks.",
       groups: "How sessions map to lamps.",
@@ -4456,6 +4492,20 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       reload: "Refresh",
       copyText: "Copy",
       copiedText: "Copied",
+      loadingOlder: "Loading earlier messages…",
+      noMoreOlder: "You're at the beginning of this room.",
+      jumpNew: (n) => `${n} new message${n === 1 ? "" : "s"} ↓`,
+      jumpLatest: "Jump to the latest message",
+      selfName: "You",
+      composerPlaceholder: "Say something…",
+      composerHint: "Enter to send, Shift+Enter for a new line",
+      send: "Send",
+      sending: "Sending…",
+      revoked: "This message was recalled",
+      revoke: "Recall",
+      revoking: "Recalling…",
+      revokeConfirm:
+        "Recalling clears this message's text for good — only a recalled placeholder will remain. Continue?",
     },
 
     callme: {

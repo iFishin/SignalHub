@@ -15,10 +15,13 @@ import inboxMessagesSource from "../components/InboxMessages.tsx?raw";
 import lampMenuSource from "../components/LampMenu.tsx?raw";
 import appSource from "../App.tsx?raw";
 import chatRoomsSource from "../components/ChatRooms.tsx?raw";
+import chatComposerSource from "../components/ChatComposer.tsx?raw";
 import callMeMessagesSource from "../components/CallMeMessages.tsx?raw";
 import inboxRoomsSource from "../components/InboxRooms.tsx?raw";
 import inboxWindowSource from "../components/InboxWindow.tsx?raw";
 import useRoomThreadSource from "../lib/useRoomThread.ts?raw";
+import useThreadScrollSource from "../lib/useThreadScroll.ts?raw";
+import chatScrollSource from "../lib/chatScroll.ts?raw";
 import approvalBubbleSource from "../components/ApprovalBubble.tsx?raw";
 import settingsSource from "../lib/useSettings.ts?raw";
 
@@ -1227,7 +1230,9 @@ describe("留言与聊天室的卡片", () => {
     expect(avatar).not.toBe("");
     expect(avatar).toContain("border-radius: 50%");
     expect(chatRoomsSource).toContain("chat-msg-avatar");
-    expect(chatRoomsSource).toContain("initialOf(message.author)");
+    expect(chatRoomsSource).toContain(
+      "initialOf(authorLabel(message.author, r.selfName))",
+    );
     expect(chatRoomsSource).toContain("toneClass(message.author)");
   });
 
@@ -1522,6 +1527,138 @@ describe("收件箱面板的聊天室页签", () => {
 });
 
 /**
+ * 聊天室线程像聊天软件那样滚（2026-12-15）：点开落到底、离开底部来新消息给
+ * 「N 条新消息 ↓」、滚到顶补更早一页。这些行为靠「滚动 hook + 内部滚动容器
+ * + 分页契约」三处同时成立，任何一处掉队都不会报错，只会退回「整页滚、点进去
+ * 还得自己往下拉」的旧样子，所以在这里钉住它们。
+ */
+describe("聊天室线程滚动与历史分页", () => {
+  const ruleOf = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`${escaped}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? "";
+  };
+
+  it("两个入口共用同一支滚动 hook，都接了加载更早与跳转最新", () => {
+    expect(chatRoomsSource).toContain("useThreadScroll(");
+    expect(inboxRoomsSource).toContain("useThreadScroll(");
+    for (const source of [chatRoomsSource, inboxRoomsSource]) {
+      expect(source).toContain("onLoadOlder: loadOlder");
+      expect(source).toContain("pendingNew > 0");
+      expect(source).toContain("jumpToLatest");
+      expect(source).toContain("r.jumpNew(pendingNew)");
+      expect(source).toContain("r.jumpLatest");
+      expect(source).toContain("loadingOlder");
+      expect(source).toContain("reachedOldest");
+    }
+    // 跳转按钮的类名与 CSS 必须成对，不然按钮会裸成一行文字
+    expect(chatRoomsSource).toContain('className="chat-jump"');
+    expect(inboxRoomsSource).toContain('className="inbox-chat-jump"');
+  });
+
+  it("滚动 hook 用统一的判据，且在补历史时把视口钉回原位", () => {
+    expect(useThreadScrollSource).toContain("isNearBottom(");
+    expect(useThreadScrollSource).toContain("isNearTop(");
+    expect(useThreadScrollSource).toContain("scrollTopAfterPrepend(");
+    expect(useThreadScrollSource).toContain("countMessagesAfter(");
+    expect(useThreadScrollSource).toContain("setPendingNew");
+    expect(useThreadScrollSource).toContain("scrollTop = scroller.scrollHeight");
+    expect(useThreadScrollSource).toContain("prependRef");
+    expect(useThreadScrollSource).toContain("askingRef");
+    expect(chatScrollSource).toContain("THREAD_BOTTOM_SLACK");
+    expect(chatScrollSource).toContain("THREAD_TOP_SLACK");
+  });
+
+  it("线程自己的容器滚，整页 / 整块面板不再替它滚", () => {
+    expect(chatRoomsSource).toContain("chat-thread-scroll");
+    expect(chatRoomsSource).toContain("chat-thread-note");
+    expect(inboxRoomsSource).toContain("inbox-chat-scroll");
+    expect(inboxRoomsSource).toContain("inbox-chat-note");
+
+    const threadScroll = ruleOf(settingsCss, ".settings .chat-thread-scroll") ?? "";
+    expect(threadScroll).toContain("overflow-y: auto");
+    expect(threadScroll).toContain("min-height: 0");
+    // 设置页 `.page` 默认整页滚；聊天室得换成受约束的竖列，高度才传得下去
+    const pageScope = ruleOf(settingsCss, ".settings .page:has(> .chat-rooms-page)") ?? "";
+    expect(pageScope).toContain("overflow: hidden");
+    expect(settingsCss).toContain(".settings .chat-rooms-page");
+    expect(settingsCss).toContain(".settings .chat-jump");
+    expect(settingsCss).toContain("background: var(--fg)");
+
+    const inboxScroll = ruleOf(inboxCss, ".inbox-chat-scroll") ?? "";
+    expect(inboxScroll).toContain("overflow-y: auto");
+    expect(inboxScroll).toContain("min-height: 0");
+    expect(inboxCss).toContain(".inbox-chat {");
+    expect(inboxCss).toContain(".inbox-chat-jump");
+  });
+
+  it("线程分页走 before 游标，界面命令资源有 has_older", () => {
+    expect(chatRoomsSource).toContain("loadingOlder");
+    expect(inboxRoomsSource).toContain("hasOlder");
+    expect(useRoomThreadSource).toContain("loadOlder");
+    expect(useRoomThreadSource).toContain("before:");
+    expect(useRoomThreadSource).toContain("hasOlder");
+  });
+});
+
+/**
+ * 用户也能在界面里发言（2026-12-16）：设置页和收件箱的线程底部加同一个发言框，
+ * 以固定作者 `you` 走服务端的 `POST /v1/chat/rooms/{room}/messages`。这两处
+ * 掉一个，表现都是「设置页能发、面板不能发」或者「输入框在但消息不出现」。
+ */
+describe("聊天室以用户身份发言", () => {
+  const ruleOf = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`${escaped}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? "";
+  };
+
+  it("两个入口底部都有发言框，都回最新一条并替换成「你 / You」", () => {
+    expect(chatRoomsSource).toContain("<ChatComposer");
+    expect(chatRoomsSource).toContain('variant="settings"');
+    expect(inboxRoomsSource).toContain("<ChatComposer");
+    expect(inboxRoomsSource).toContain('variant="inbox"');
+    for (const source of [chatRoomsSource, inboxRoomsSource]) {
+      expect(source).toContain("onSend={sendMessage}");
+      expect(source).toContain("onSent={jumpToLatest}");
+      expect(source).toContain("authorLabel(");
+      expect(source).toContain("r.selfName");
+    }
+    expect(chatComposerSource).toContain("r.composerPlaceholder");
+    expect(chatComposerSource).toContain("r.composerHint");
+    expect(chatComposerSource).toContain("r.sending");
+    expect(chatComposerSource).toContain("event.nativeEvent.isComposing");
+    expect(chatComposerSource).toContain("event.shiftKey");
+    expect(chatComposerSource).toContain('setText("")');
+    expect(useRoomThreadSource).toContain('invoke("rooms_send_message"');
+    expect(useRoomThreadSource).toContain("sendMessage");
+  });
+
+  it("输入框与发送键在设置页和面板各有一整套样式", () => {
+    for (const cls of [
+      ".chat-thread-body",
+      ".chat-composer",
+      ".chat-composer-input",
+      ".chat-composer-send",
+    ]) {
+      expect(settingsCss).toContain(`.settings ${cls}`);
+    }
+    for (const cls of [
+      ".inbox-chat-body",
+      ".inbox-chat-composer",
+      ".inbox-chat-composer-input",
+      ".inbox-chat-composer-send",
+    ]) {
+      expect(inboxCss).toContain(cls);
+    }
+    // 发言框自己不能撑着容器长高：输入框限高，剩余高度留给线程滚动区
+    expect(ruleOf(settingsCss, ".settings .chat-composer") ?? "").toContain("flex: none");
+    expect(ruleOf(inboxCss, ".inbox-chat-composer") ?? "").toContain("flex: none");
+    expect(ruleOf(settingsCss, ".settings .chat-composer-input") ?? "").toContain(
+      "max-height:",
+    );
+  });
+});
+
+/**
  * 托盘面板里 Call Me 服务器不可用时的出路（2026-12-15）：之前开启过本机服务的
  * 人直接给「启用」；从没启用过的人送去设置页的 Call Me 服务器子页。
  */
@@ -1539,5 +1676,48 @@ describe("面板空态的本机服务一键启用", () => {
     expect(inboxMessagesSource).toContain("localOfflineEnable");
     expect(inboxRoomsSource).toContain("InboxServerEmpty");
     expect(inboxRoomsSource).toContain("localOfflineEnable");
+  });
+});
+
+/**
+ * 聊天室撤回自己的消息（2026-12-16）：设置页和收件箱都只对 `author === you`
+ * 且还没撤回的消息露撤回按钮，确认后走同一条 `rooms_revoke_message`；正文位置
+ * 换成灰色占位，回到已撤回状态不重新露按钮。
+ */
+describe("聊天室撤回自己的消息", () => {
+  const ruleOf = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`${escaped}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? "";
+  };
+
+  it("两个入口都只撤回自己的消息，确认后走同一命令并换成占位", () => {
+    for (const source of [chatRoomsSource, inboxRoomsSource]) {
+      expect(source).toContain("canRevoke(message)");
+      expect(source).toContain("r.revokeConfirm");
+      expect(source).toContain("revokeMessage(");
+      expect(source).toContain("r.revoked");
+      expect(source).toContain("revokingSeq === message.seq");
+      expect(source).toContain("r.revoking");
+      expect(source).toContain("data-revoked={message.revoked || undefined}");
+      // 撤回后的那条不再露 @你 标签
+      expect(source).toContain("!message.revoked && message.mentions_me");
+    }
+    expect(chatRoomsSource).toContain("chat-msg-revoke");
+    expect(chatRoomsSource).toContain("chat-msg-revoked");
+    expect(inboxRoomsSource).toContain("inbox-chat-revoke");
+    expect(inboxRoomsSource).toContain("inbox-chat-revoked");
+    expect(useRoomThreadSource).toContain('invoke("rooms_revoke_message"');
+    expect(useRoomThreadSource).toContain("revoked: true");
+    expect(useRoomThreadSource).toContain("mentions_me: false");
+  });
+
+  it("占位与撤回按钮在两套样式里都有定义，且不靠阴影渐变", () => {
+    expect(settingsCss).toContain(".settings .chat-msg-revoke");
+    expect(ruleOf(settingsCss, ".settings .chat-msg-revoked")).toContain("var(--muted)");
+    expect(ruleOf(inboxCss, ".inbox-chat-revoke")).toContain("font-size: 10px");
+    expect(ruleOf(inboxCss, ".inbox-chat-revoked")).toContain("#86868f");
+    for (const css of [settingsCss, inboxCss]) {
+      expect(css).not.toMatch(/chat-(msg|chat)-revoke[^}]*box-shadow/);
+    }
   });
 });

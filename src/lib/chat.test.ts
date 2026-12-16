@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  SELF_AUTHOR,
+  authorLabel,
+  canRevoke,
   latestMessagesByRoom,
   latestSeqOf,
   mentionUnread,
@@ -71,5 +74,23 @@ describe("线程合并与房间预览", () => {
     expect(latest.get("dev")?.seq).toBe(5);
     expect(latest.get("design")?.seq).toBe(4);
     expect(latest.get("nope")).toBeUndefined();
+  });
+});
+
+describe("用户自己的发言身份", () => {
+  it("自己固定是 you，展示时换成界面语言的「你 / You」", () => {
+    expect(SELF_AUTHOR).toBe("you");
+    expect(authorLabel("you", "你")).toBe("你");
+    expect(authorLabel("you", "You")).toBe("You");
+    expect(authorLabel("claude", "你")).toBe("claude");
+  });
+});
+
+describe("撤回自己的消息", () => {
+  it("只有自己（you）的、还没撤回的消息露出撤回入口", () => {
+    const mine = { ...message(9, "dev"), author: "you", mentions_me: false };
+    expect(canRevoke(mine)).toBe(true);
+    expect(canRevoke({ ...mine, revoked: true })).toBe(false);
+    expect(canRevoke(message(10, "dev"))).toBe(false);
   });
 });

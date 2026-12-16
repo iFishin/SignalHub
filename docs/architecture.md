@@ -3721,6 +3721,32 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
   只前进；换服务器时清空旧游标并写入新 `origin`，避免房间名撞车。
 - **未读口径**：左栏「聊天室」页签与灯上「聊」都只数 `@you`；房间列表里的房间级未读
   含普通消息（`unreadInRoom`），两者分开。
+- **线程滚动与历史分页**（2026-12-15）：线程改为**内部滚动**（`.chat-thread-scroll` /
+  `.inbox-chat-scroll`，设置页用 `:has()` 让 `.page` 在聊天室这一页交出高度、不再整页滚）。
+  行为抽在 `src/lib/useThreadScroll.ts`，设置页和收件箱共用：点开房间就落到底；用户离开
+  底部时来新消息不抢滚动，累计 `pendingNew` 显示跳转按钮；滚到顶附近调 `loadOlder`，
+  按 `before = 最旧 seq` 补一页（桌面端 `THREAD_PAGE = 60`，命令 `get_room_messages`
+  返回 `ThreadPage { messages, has_older }`），插进顶部时用 `scrollTopAfterPrepend`
+  把视口钉回原位。判据纯函数在 `src/lib/chatScroll.ts`。服务端 `room_messages` 同时支持
+  `after` / `before`，两者互斥（HTTP 层 400）。
+- **用户也能在界面里发言**（2026-12-16）：设置页与收件箱线程底部共用
+  `ChatComposer.tsx`（Enter 发送、Shift+Enter 换行、输入法组字不误发），
+  `useRoomThread.sendMessage` 调 `rooms_send_message`；Rust `rooms::send_message`
+  以固定作者 `HUMAN_HANDLE`（`you`）POST 服务端，成功后 `remember_sent` 并进缓存、
+  更新房间概览并广播（下一拍轮询校正），不乐观插假消息。服务器非 2xx 时通过
+  `callme::http_post_checked` 带回正文，把服务器写的 `message`（限速等）原样给用户。
+  `mentions_me` 统一由 `mark_mentions` 算，`author == you` 恒不算 `@you`（自己不该点灯）。
+  前端展示把 `you` 换成界面语言的「你 / You」（`chat.ts::authorLabel`），身份色仍按原
+  作者名映射。
+- **撤回自己的发言**（2026-12-16）：服务端 `POST /v1/chat/rooms/{room}/messages/{seq}/revoke`
+  （体 `{"author":"you"}`）只允许作者本人（不一致 403 `forbidden`，找不到 404，重复撤回幂等）；
+  `Store::revoke_room_message` 清空正文、置 `revoked` 并重写 `rooms.jsonl`（原文真的抹掉），
+  `seq` / 时间 / 作者保留，所以分页、合并、已读游标不动。`RoomMessage` 两侧都加了
+  `revoked`（旧数据 / 旧服务端按 false 读），`mark_mentions` 对 `revoked` 恒为 false。
+  Rust `rooms::revoke_message` 成功后 `remember_revoked` 同步本机缓存并广播；前端
+  `useRoomThread.revokeMessage` 再补丁 `fetched` / `older`（老历史可能不在缓存里），
+  两个入口只对 `canRevoke(message)`（`author === you` 且未撤回）露按钮，确认后显示
+  「这条消息已撤回」占位，房间预览同样换占位；撤回按钮不复制、不带 `@you` 标签。
 
 ### 12.6 刻意没做（M3 / 后续）
 

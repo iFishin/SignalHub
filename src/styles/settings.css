@@ -2775,13 +2775,45 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 
 /* ---- 聊天室（M2） --------------------------------------------------------- */
 
+/* 聊天室是「线程内部滚」的一页：不再让 `.page` 整页滚，而是把整页高度交给
+   `.chat-rooms-page`，再由它分给左栏目录和右栏线程 —— 唯一滚的是
+   `.chat-thread-scroll`（逻辑在 `useThreadScroll`）。这样线程头、跳转按钮
+   才不会被整页一起卷走。用 `:has()` 只改聊天室这一页，不动 `.page` 的默认
+   行为（其他长页仍靠整页滚）；不支持 `:has()` 的 WebView 只是退回整页滚。 */
+.settings .page:has(> .chat-rooms-page) {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.settings .page:has(> .chat-rooms-page) > .row-filter {
+  flex: none;
+}
+
+.settings .chat-rooms-page {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings .chat-rooms-page > .page-header {
+  flex: none;
+}
+
 /* 两栏：左边房间目录、右边线程。两栏共用同一套扁平卡片语言（`--card` 底、
    1px `--line` 边、8px 圆角、无阴影无渐变），用身份色把「谁 / 哪间房」认出来：
    房间是带 # 的色块，发言人是首字母圆头像，房间预览里作者名同色。 */
 .settings .chat-rooms {
   display: grid;
+  flex: 1 1 0;
   grid-template-columns: 224px minmax(0, 1fr);
-  align-items: start;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 0;
   margin-top: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -2791,8 +2823,28 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
   padding: 0 10px 4px 0;
   border-right: 1px solid var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.settings .chat-room-list::-webkit-scrollbar,
+.settings .chat-thread-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.settings .chat-room-list::-webkit-scrollbar-thumb,
+.settings .chat-thread-scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.settings .chat-room-list::-webkit-scrollbar-track,
+.settings .chat-thread-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .settings .chat-room-item {
@@ -2935,16 +2987,143 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 }
 
 .settings .chat-thread {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
   padding: 0 0 4px 16px;
+}
+
+.settings .chat-thread > .chat-placeholder {
+  flex: 1 1 auto;
+  justify-content: center;
 }
 
 .settings .chat-thread-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
   padding: 1px 2px 12px;
   border-bottom: 1px solid var(--line);
+}
+
+/* 滚动区 + 悬浮跳转按钮的外壳：`position: relative` 让「N 条新消息」贴在滚动区
+   底边（发言框上面），发言框长高时不会盖住它。 */
+.settings .chat-thread-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 线程主体是唯一的滚动区：`flex: 1` + `min-height: 0` 才能把高度收在页内
+   （少了 `min-height: 0`，内容会把 flex 子项撑高、滚动条又跑回整页去）。 */
+.settings .chat-thread-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* 补历史中 / 已经到头：一行居中弱提示，放在滚动内容最顶上，跟着历史滚走，
+   不占着标题下面一整条。 */
+.settings .chat-thread-note {
+  margin: 0;
+  padding: 8px 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* 「有 N 条新消息」跳转：悬浮在线程底部居中的实心胶囊（反色，仍是扁平无阴影
+   无渐变，沿用全局 `--fg` / `--bg` 不另起色）。离开底部才出现，点击回到底部。 */
+.settings .chat-jump {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fg);
+  color: var(--bg);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.settings .chat-jump:hover {
+  opacity: 0.86;
+}
+
+/* 发言框：以用户身份（`you`）往这间房说话。和详情区其余控件同一套扁平语言
+   （`--card` 底 + 1px `--line` + 8px 圆角、无阴影无渐变），发送键用反色实心
+   做本页唯一的主操作。 */
+.settings .chat-composer {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.settings .chat-composer-input {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 34px;
+  max-height: 120px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: none;
+  overflow-y: auto;
+}
+
+.settings .chat-composer-input::placeholder {
+  color: var(--muted);
+}
+
+.settings .chat-composer-send {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--fg);
+  color: var(--bg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.settings .chat-composer-send:hover:not(:disabled) {
+  opacity: 0.86;
+}
+
+.settings .chat-composer-send:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .settings .chat-thread-badge {
@@ -3123,15 +3302,27 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   white-space: nowrap;
 }
 
-.settings .chat-msg-copy {
+.settings .chat-msg-copy,
+.settings .chat-msg-revoke {
   flex: none;
   opacity: 0;
 }
 
 .settings .chat-msg:hover .chat-msg-copy,
+.settings .chat-msg:hover .chat-msg-revoke,
 .settings .chat-msg:focus-within .chat-msg-copy,
-.settings .chat-msg-copy:focus-visible {
+.settings .chat-msg:focus-within .chat-msg-revoke,
+.settings .chat-msg-copy:focus-visible,
+.settings .chat-msg-revoke:focus-visible {
   opacity: 1;
+}
+
+/* 撤回后的占位：和正文同一行高，只把颜色压到 muted，不加图标底色 —— 别让一行
+   「已撤回」比真消息还抢眼。 */
+.settings .chat-msg-revoked {
+  color: var(--muted);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* 正文是用户／智能体真写的话：比旧版大一档（13px / 1.65），保留换行、允许长串
@@ -3178,14 +3369,19 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   margin: 0;
 }
 
+/* 窄窗改单列：房间目录横排在上、线程占剩余高度（`minmax(0, 1fr)` 让线程仍能
+   在页内收住高度），横排目录自己限高滚动，不把线程挤没。 */
 @media (max-width: 520px) {
   .settings .chat-rooms {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .settings .chat-room-list {
     flex-direction: row;
     flex-wrap: wrap;
+    max-height: 28vh;
+    overflow-y: auto;
     padding: 0 0 10px;
     border-right: 0;
     border-bottom: 1px solid var(--line);

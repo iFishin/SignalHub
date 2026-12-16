@@ -84,6 +84,10 @@ impl Default for Limits {
 pub enum AcceptError {
     /// 令牌不存在或已吊销。**两种情况同码**，不给探测者区分。
     NotFound,
+    /// 按 seq 找的消息不存在（房间名不对、或已经被清理）。
+    MessageNotFound,
+    /// 越权操作（例如撤回别人发的言）。
+    Forbidden(String),
     BadRequest(String),
     TooLong,
     RateLimited { retry_after_secs: u64 },
@@ -219,6 +223,7 @@ impl Store {
             text: text.to_string(),
             at_ms: now,
             ip: ip.to_string(),
+            revoked: false,
         };
         self.next_room_seq += 1;
         self.append_room(&message)
@@ -229,12 +234,62 @@ impl Store {
         Ok(message)
     }
 
-    /// 按游标拉某个房间的发言。`after` 缺省 = 最近 `limit` 条（智能体刚进房间时
-    /// 有上下文可读）；给了就是「比它新」的那一页。
+    /// 撤回自己的一条发言：**清空正文**、置 `revoked`，`seq` / 时间 / 作者都留着。
+    /// 重复撤回同一条视为成功（幂等）；别人的话不能替你撤回。
+    ///
+    /// 正文会从 `rooms.jsonl` 里一起抹掉（重写文件），不只是界面藏起来 ——
+    /// 否则「撤回」只是自欺欺人。返回更新后的那条。
+    pub fn revoke_room_message(
+        &mut self,
+        room: &str,
+        seq: u64,
+        author: &str,
+    ) -> Result<crate::model::RoomMessage, AcceptError> {
+        let index = self
+            .rooms
+            .iter()
+            .position(|message| message.room == room && message.seq == seq)
+            .ok_or(AcceptError::MessageNotFound)?;
+        let author = author.trim();
+        if author.is_empty() {
+            return Err(AcceptError::BadRequest(
+                "author 不能为空：撤回要报上是谁（只能撤回自己的消息）".to_string(),
+            ));
+        }
+        if self.rooms[index].author != author {
+            return Err(AcceptError::Forbidden(
+                "只能撤回自己的消息（这条是别的作者发的）".to_string(),
+            ));
+        }
+        if self.rooms[index].revoked {
+            return Ok(self.rooms[index].clone());
+        }
+        let previous = self.rooms[index].clone();
+        self.rooms[index].text.clear();
+        self.rooms[index].revoked = true;
+        if let Err(err) = self.rewrite_rooms() {
+            // 文件没写成就不留半截状态：内存里也还原，免得下次轮询和盘上对不上。
+            self.rooms[index] = previous;
+            return Err(AcceptError::Storage(err.to_string()));
+        }
+        Ok(self.rooms[index].clone())
+    }
+
+    /// 按游标拉某个房间的发言。
+    ///
+    /// 三种窗口，返回都给**升序**的一页：
+    /// - `after` 给了：比它新的前 `limit` 条（往新翻页 / 游标轮询）；
+    /// - `before` 给了：比它早的**最近** `limit` 条（界面往上滑加载老历史）；
+    /// - 两个都没给：最近 `limit` 条（刚进房间时给上下文）。
+    ///
+    /// `after` 与 `before` 互斥，调用方（HTTP 层）先拦住同时给的两个；这里只按
+    /// 传进来的那一个算。`next_after` 只在「往后拉」时有意义，是这一页最后一条；
+    /// 往前翻老历史时不拿它当游标（界面用这一页最旧那条的 seq 继续 `before`）。
     pub fn room_messages(
         &self,
         room: &str,
         after: Option<u64>,
+        before: Option<u64>,
         limit: usize,
     ) -> (Vec<crate::model::RoomMessage>, u64) {
         let limit = limit.clamp(1, 200);
@@ -243,9 +298,13 @@ impl Store {
             .iter()
             .filter(|m| m.room == room)
             .filter(|m| after.is_none_or(|a| m.seq > a))
+            .filter(|m| before.is_none_or(|b| m.seq < b))
             .collect();
 
-        let page: Vec<crate::model::RoomMessage> = if after.is_none() {
+        let page: Vec<crate::model::RoomMessage> = if after.is_some() {
+            filtered.into_iter().take(limit).cloned().collect()
+        } else {
+            // 没给 after 都是「要最新的那一头」：给 before 时就是比它早的最近 limit 条。
             filtered
                 .iter()
                 .rev()
@@ -253,8 +312,6 @@ impl Store {
                 .rev()
                 .map(|m| (*m).clone())
                 .collect()
-        } else {
-            filtered.into_iter().take(limit).cloned().collect()
         };
 
         let next_after = page
@@ -1349,7 +1406,7 @@ mod tests {
         store.post_room("design", ip(1), now, said("human", "这边先别动")).unwrap();
         let third = store.post_room("dev", ip(2), now, said("codex", "补测试")).unwrap();
 
-        let (dev, _) = store.room_messages("dev", Some(0), 100);
+        let (dev, _) = store.room_messages("dev", Some(0), None, 100);
         assert_eq!(dev.len(), 2, "别的房间的话不该混进来");
         assert_eq!(dev[0].author, "claude");
         assert_eq!(dev[1].author, "codex");
@@ -1357,11 +1414,11 @@ mod tests {
         assert_eq!(dev[1].seq, third.seq);
         assert!(dev[1].seq > dev[0].seq);
 
-        let (design, _) = store.room_messages("design", Some(0), 100);
+        let (design, _) = store.room_messages("design", Some(0), None, 100);
         assert_eq!(design.len(), 1);
 
         // 游标：只拿比它新的
-        let (tail, next) = store.room_messages("dev", Some(dev[0].seq), 100);
+        let (tail, next) = store.room_messages("dev", Some(dev[0].seq), None, 100);
         assert_eq!(tail.len(), 1);
         assert_eq!(next, third.seq);
     }
@@ -1417,11 +1474,105 @@ mod tests {
                 .post_room("dev", ip(1), now, said("human", &format!("第 {i} 句")))
                 .unwrap();
         }
-        let (page, next) = store.room_messages("dev", None, 2);
+        let (page, next) = store.room_messages("dev", None, None, 2);
         assert_eq!(page.len(), 2, "没给游标时给最近这一页");
         assert_eq!(page[0].text, "第 3 句");
         assert_eq!(page[1].text, "第 4 句");
         assert_eq!(next, page[1].seq, "游标要指向这一页的最后一条");
+    }
+
+    #[test]
+    fn before_returns_the_older_page_right_before_the_cursor() {
+        let (_dir, mut store) = store("room-before");
+        let now = now_ms();
+        for i in 0..5 {
+            store
+                .post_room("dev", ip(1), now, said("human", &format!("第 {i} 句")))
+                .unwrap();
+            store
+                .post_room("other", ip(1), now, said("human", "别的房间"))
+                .unwrap();
+        }
+        // 最新两条是 #3 / #4（每发一句 dev 中间夹着 other，但 seq 升序仍然成立）
+        let (latest, _) = store.room_messages("dev", None, None, 2);
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[1].text, "第 4 句");
+        let cursor = latest[0].seq;
+
+        // before = 最新一页最旧那条的 seq：拿到紧挨着它前面的两条，仍是升序
+        let (older, _) = store.room_messages("dev", None, Some(cursor), 2);
+        assert_eq!(older.len(), 2);
+        assert_eq!(older[0].text, "第 1 句");
+        assert_eq!(older[1].text, "第 2 句");
+        assert!(older[1].seq < cursor);
+
+        // 再往前还有最后一条（第 0 句），翻到头后再 before 就是空，不会绕回最新
+        let (head, _) = store.room_messages("dev", None, Some(older[0].seq), 2);
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].text, "第 0 句");
+        let (none, _) = store.room_messages("dev", None, Some(head[0].seq), 2);
+        assert!(none.is_empty());
+
+        // before 和 after 同时过滤：比 after 新、比 before 早，两个条件都认
+        let (both, _) = store.room_messages("dev", Some(older[0].seq), Some(cursor), 10);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].text, "第 2 句");
+    }
+
+    #[test]
+    fn revoking_clears_text_keeps_seq_and_persists() {
+        let (dir, mut store) = store("room-revoke");
+        let now = now_ms();
+        let mine = store
+            .post_room("dev", ip(1), now, said("you", "说错话了"))
+            .unwrap();
+        let theirs = store
+            .post_room("dev", ip(1), now, said("claude", "回一句"))
+            .unwrap();
+
+        // 别人的话撤回不了；不存在的 seq 是 404 语义，空作者是坏请求
+        assert!(matches!(
+            store.revoke_room_message("dev", theirs.seq, "you"),
+            Err(AcceptError::Forbidden(_))
+        ));
+        assert!(matches!(
+            store.revoke_room_message("dev", 999, "you"),
+            Err(AcceptError::MessageNotFound)
+        ));
+        assert!(matches!(
+            store.revoke_room_message("dev", mine.seq, "  "),
+            Err(AcceptError::BadRequest(_))
+        ));
+        assert_eq!(
+            store.room_messages("dev", None, None, 10).0[0].text,
+            "说错话了",
+            "被拒绝的撤回不能动正文"
+        );
+
+        let revoked = store.revoke_room_message("dev", mine.seq, "you").unwrap();
+        assert!(revoked.revoked);
+        assert_eq!(revoked.text, "", "撤回要清空正文");
+        assert_eq!(revoked.seq, mine.seq, "seq 保留，游标和分页才不断档");
+        assert_eq!(revoked.author, "you");
+        assert_eq!(revoked.at_ms, mine.at_ms);
+        // 幂等：再撤一次还是成功，不改别的
+        assert!(store.revoke_room_message("dev", mine.seq, "you").unwrap().revoked);
+        // 房间里别人那条不受影响
+        let (page, _) = store.room_messages("dev", None, None, 10);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[1].text, "回一句");
+        assert_eq!(store.rooms_view()[0].total, 2, "撤回不删记录，条数不变");
+
+        // 重新打开：撤回状态和空正文都落盘了，正文真的被抹掉
+        let reopened = Store::open(dir.0.clone(), Limits::default()).unwrap();
+        let (page, _) = reopened.room_messages("dev", None, None, 10);
+        assert_eq!(page.len(), 2);
+        assert!(page[0].revoked);
+        assert_eq!(page[0].text, "");
+        assert_eq!(page[1].text, "回一句");
+        let raw = fs::read_to_string(dir.0.join("rooms.jsonl")).unwrap();
+        assert!(!raw.contains("说错话了"), "rooms.jsonl 里也不该留原文");
+        assert!(raw.contains("\"revoked\":true"));
     }
 
     /// 房间是对话不是归档：超过 `MAX_PER_ROOM` 就丢最旧的，**而且只丢这个房间的**。
@@ -1444,12 +1595,12 @@ mod tests {
         }
 
         // 一页最多 200（`room_messages` 夹紧），所以数两页
-        let (first, cursor) = store.room_messages("dev", Some(0), 200);
-        let (second, _) = store.room_messages("dev", Some(cursor), 200);
+        let (first, cursor) = store.room_messages("dev", Some(0), None, 200);
+        let (second, _) = store.room_messages("dev", Some(cursor), None, 200);
         assert_eq!(first.len() + second.len(), MAX_PER_ROOM, "每个房间留 {MAX_PER_ROOM} 条");
         assert_eq!(first[0].text, "#5", "丢的是最旧的");
         assert_eq!(second.last().unwrap().text, "#304");
-        let (quiet, _) = store.room_messages("quiet", Some(0), 10);
+        let (quiet, _) = store.room_messages("quiet", Some(0), None, 10);
         assert_eq!(quiet.len(), 1, "裁剪只动这个房间");
     }
 
@@ -1463,7 +1614,7 @@ mod tests {
                 .unwrap();
         }
         let mut store = Store::open(dir.0.clone(), Limits::default()).unwrap();
-        let (messages, _) = store.room_messages("dev", None, 10);
+        let (messages, _) = store.room_messages("dev", None, None, 10);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].author, "claude");
         // 重启后游标继续往后走，不会和盘上已有的撞号

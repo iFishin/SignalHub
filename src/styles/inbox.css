@@ -217,11 +217,13 @@ html[data-window="inbox"] body {
   padding: 4px 10px 10px;
 }
 
-.inbox-scroll::-webkit-scrollbar {
+.inbox-scroll::-webkit-scrollbar,
+.inbox-chat-scroll::-webkit-scrollbar {
   width: 6px;
 }
 
-.inbox-scroll::-webkit-scrollbar-thumb {
+.inbox-scroll::-webkit-scrollbar-thumb,
+.inbox-chat-scroll::-webkit-scrollbar-thumb {
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.16);
 }
@@ -998,12 +1000,134 @@ html[data-window="inbox"] body {
 
 /* ---- 线程 --------------------------------------------------------------- */
 
+/* 线程是面板内的固定竖列：标题栏钉在顶上，只有 `.inbox-chat-scroll` 滚
+   （逻辑在 `useThreadScroll`）。父容器 `.inbox-window` 是 `overflow: hidden`
+   的 flex 列，所以这里必须 `flex: 1` + `min-height: 0` 才能把高度收进窗口，
+   而不是像旧版那样整块面板跟着线程一起滚。 */
+.inbox-chat {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 10px 10px;
+  overflow: hidden;
+}
+
 .inbox-chat-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 4px 4px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* 滚动区 + 悬浮跳转按钮的外壳：跳转按钮相对它定位（发言框上方），
+   发言框长高时不会盖住按钮。 */
+.inbox-chat-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.inbox-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 发言框：深色 HUD 里的输入条。亮色发送键是本页唯一的主操作，选中 / 聚焦
+   沿用面板全局的亮色焦点环。 */
+.inbox-chat-composer {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inbox-chat-composer-input {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 32px;
+  max-height: 112px;
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #ececef;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+}
+
+.inbox-chat-composer-input::placeholder {
+  color: #86868f;
+}
+
+.inbox-chat-composer-send {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: #ececef;
+  color: #18181c;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.inbox-chat-composer-send:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+.inbox-chat-composer-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 补历史中 / 已经到头：滚动内容最顶上一行弱提示，跟着历史滚走。 */
+.inbox-chat-note {
+  margin: 0;
+  padding: 8px 4px 4px;
+  color: #8a8a93;
+  font-size: 11px;
+  text-align: center;
+}
+
+/* 「有 N 条新消息」跳转：浮在线程底部居中的亮色胶囊，是这个深色面板里对比
+   最高的一枚提示按钮（面板固定色，不引用主题变量）。 */
+.inbox-chat-jump {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: #ececef;
+  color: #18181c;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.inbox-chat-jump:hover {
+  background: #ffffff;
 }
 
 .inbox-chat-back {
@@ -1086,7 +1210,7 @@ html[data-window="inbox"] body {
 }
 
 .inbox-chat-empty {
-  padding: 40px 18px;
+  padding: 36px 4px;
 }
 
 .inbox-chat-empty .inbox-empty-hint {
@@ -1185,6 +1309,37 @@ html[data-window="inbox"] body {
   overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* 撤回占位：和正文同一行高，压到次要灰度，不可选中（没有内容可带走）。 */
+.inbox-chat-revoked {
+  color: #86868f;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 面板里自己的那条消息才有的撤回按钮：贴着头行右侧，小王字 + 细边，不用
+   阴影渐变，和 `.inbox-btn` 同一套深色 HUD 语言。 */
+.inbox-chat-revoke {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: transparent;
+  color: #9c9ca6;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.inbox-chat-revoke:hover:not(:disabled) {
+  color: #ececef;
+}
+
+.inbox-chat-revoke:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* ---- 拉伸把手 ----------------------------------------------------------- */

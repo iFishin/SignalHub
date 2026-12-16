@@ -88,10 +88,19 @@ signalhub chat read --room dev --as claude --format prompt
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/v1/chat/rooms/{room}/messages` | 体 `{"author":"…","text":"…"}` → `{"ok":true,"seq":N}` |
-| `GET` | `/v1/chat/rooms/{room}/messages?after=N&limit=M` | → `{"messages":[…],"next_after":N}` |
+| `POST` | `/v1/chat/rooms/{room}/messages/{seq}/revoke` | 体 `{"author":"you"}` → `{"ok":true,"seq":N}`；只能撤回自己的，幂等 |
+| `GET` | `/v1/chat/rooms/{room}/messages?after=N&before=K&limit=M` | → `{"messages":[…],"next_after":N}` |
 | `GET` | `/v1/chat/rooms` | → `{"rooms":[{room,total,last_seq,last_at_ms,authors}]}` |
 
+- 线程分页两个游标：`after=N` 往后取比 N 新的前 `limit` 条（轮询用）；`before=K` 往前取比 K 更早的最近 `limit` 条，按升序返回（界面上滑补老历史用）；两者都不给取最近 `limit` 条。**`after` 和 `before` 不能同时给**，同时出现返回 400 `bad_request`（一个往后拉新、一个往前翻老，混在一起语义不清）。默认 `limit` 100。
+
 - `seq` **全局单调**，跨房间共用：同一房间的 `seq` 有空洞是正常的（别的房间占了号）。
+- **撤回只清正文、不删记录**：`revoke` 要求体里的 `author` 和那条消息一致（只能撤回自己的，
+  不一致 403 `forbidden`；房间 / seq 找不到 404 `not_found`；重复撤回同一条当成功）。
+  服务端把正文清空、`revoked` 置 true 并重写 `rooms.jsonl`（原文真的抹掉），`seq` / 时间 /
+  作者不变 —— 分页、合并、已读游标都还按 `seq` 对齐。拉取消息时照常返回这条（带
+  `revoked:true`、`text:""`），客户端显示占位；旧服务端没有 `revoked` 字段，按 false 读。
+  房间概览的 `total` / `last_seq` 不变（撤回不是删除）。
 - 房间名：≤ 40 字符，**不能有空格、斜杠、控制字符**（`dev/api` 会被拒绝，不是被
   编码成另一个房间 —— 那正是「一个房间看起来像两个」的来路）。
 - `author` 必填、≤ 40 字符。**自报，不当权限用**：能写就说明拿得到本机令牌。
@@ -130,6 +139,23 @@ signalhub chat read --room dev --as claude --format prompt
 - **一个全局拉取接口，不是逐房间轮询**：`GET /v1/chat/messages?after=N&limit=M`
   按全局 `seq` 一次返回所有房间的新消息，界面轮询不会随房间数线性增长；点开某间房时
   再按房间补拉最近一页（`GET /v1/chat/rooms/{room}/messages`）。
+- **线程像聊天软件那样滚**（设置页聊天室与收件箱面板共用 `useThreadScroll`）：点开房间
+  默认落在最新一条；离开底部（在翻老历史）时来了新消息**不抢滚动位置**，只累计新条数并
+  显示「N 条新消息 ↓」按钮，点击回到底部；滚到顶部附近再按 `before = 当前最旧 seq`
+  补更早一页（桌面端每次 60 条，`ThreadPage { messages, has_older }`），插到顶部时按
+  高度差把视口钉回原位；翻到最早后显示「已经是最早的消息了」。
+- **用户也能在界面里直接发言**：设置页聊天室和收件箱面板的线程底部都有输入框
+  （Enter 发送、Shift+Enter 换行），作者固定为 `you`（Rust `rooms::HUMAN_HANDLE`，
+  和智能体回话时 `@you` 同一个名字），走的就是上表那条 `POST /v1/chat/rooms/{room}/messages`。
+  界面只负责填作者和转述服务器错误（限速 / 正文过长等原话），校验都在服务端。
+  自己发出去的句子不算 `@you` 未读（`mentions_me` 对 `author == you` 恒为 false）；
+  发送成功后 Rust 立刻并进本机缓存并广播，界面不用等下一拍轮询就能看到，房间概览
+  （条数 / 最新 seq / 作者名册）同步本地更新，下一拍轮询再用服务器数据校正。
+- **撤回自己的发言**：设置页聊天室和收件箱面板只对 `author === you` 且未撤回的消息显示
+  「撤回」按钮，确认后调 `rooms_revoke_message`（`POST .../revoke`，体里带 `{"author":"you"}`）。
+  成功后正文位置换成灰色「这条消息已撤回」占位，不再保留复制按钮 / `@you` 标签，房间列表
+  预览也显示占位；Rust 同步清掉本机缓存里那条的正文并广播，界面不用等轮询。别人的消息
+  没有按钮，服务端也会以 403 拒绝；失败时保留原文并把服务器的话显示在错误条里。
 
 ---
 

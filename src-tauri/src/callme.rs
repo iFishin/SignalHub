@@ -547,6 +547,42 @@ fn http_post(url: &str, token: &str, body: Option<&str>) -> Result<String, Strin
         .map_err(|err| short_error(&err.to_string()))
 }
 
+/// 发一条可能会被业务拒绝的写请求（聊天室发言等）：**非 2xx 也把状态码和正文
+/// 带回来**。`http_post` 把 4xx/5xx 变成只有状态码的 Err，正文拿不到；发言要
+/// 把服务器写好的 `{error, message, retry_after_secs}`（比如每小时限速还要等
+/// 几秒、正文太长）原样翻给用户，不能只剩一句 `HTTP 429`。
+pub(crate) fn http_post_checked(
+    url: &str,
+    token: &str,
+    body: &str,
+) -> Result<(u16, String), String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_per_call(Some(FETCH_TIMEOUT))
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut response = agent
+        .post(url)
+        .header(
+            "User-Agent",
+            &format!("signalhub-callme/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(body)
+        .map_err(|err| friendly(&err))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .lossy_utf8(true)
+        .read_to_string()
+        .map_err(|err| short_error(&err.to_string()))?;
+    Ok((status, text))
+}
+
 fn fetch_messages(base: &str, token: &str, after: Option<u64>) -> Result<Vec<MessageView>, String> {
     let url = match after {
         Some(after) => format!("{base}/v1/callme/messages?after={after}&limit={PAGE}"),
