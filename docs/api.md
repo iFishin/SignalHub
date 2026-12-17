@@ -382,7 +382,7 @@ signalhub status
 | `--group <name>` | 归属的组，默认 `default`。见 §2.7 |
 | `--message <text>` | 悬停提示文本 |
 | `--ttl <dur>` | 覆盖默认 TTL，如 `30s` `5m` `1h` |
-| `--json` | `status` / `watch` 输出原始 JSON |
+| `--json` | `status` / `watch` 输出原始 JSON；`chat send` 输出一行 `{"ok":true,"room":"…","seq":N}` |
 | `--never-fail` | 任何错误都以 0 退出（供 hook 使用） |
 | `--port <n>` | 覆盖端口自动发现 |
 | `--dry-run` | `install` / `uninstall` 只打印将要做的改动，不写文件 |

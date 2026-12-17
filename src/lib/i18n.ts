@@ -1263,6 +1263,8 @@ export interface Messages {
   /** 退出按钮的两段式确认：第一下翻到这句，第二下才真退出。 */
   quitConfirm: string;
   quitHint: string;
+  /** 页脚那句「没有保存按钮」的说明：设置是即改即存的。 */
+  autosaveNote: string;
 
   /** 「彻底卸载」：与「退出」不同 —— 它会删数据、摘 hook。 */
   uninstall: string;
@@ -2865,6 +2867,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     quit: "退出 SignalHub",
     quitConfirm: "再点一次退出",
     quitHint: "退出会停下所有灯与监控；托盘菜单里也有这一项。",
+    autosaveNote: "改动即时生效并自动保存",
 
     uninstall: "彻底卸载 SignalHub",
     uninstallHint: "不再使用了？这一项会摘掉所有智能体里的接入、关掉开机自启，并删除全部配置与历史数据。删除后无法恢复。",
@@ -4350,6 +4353,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
     quit: "Quit SignalHub",
     quitConfirm: "Click again to quit",
     quitHint: "Quitting stops every lamp and monitoring; the tray menu has this too.",
+    autosaveNote: "Changes take effect and are saved automatically",
 
     uninstall: "Uninstall SignalHub completely",
     uninstallHint: "Done with SignalHub? This removes every agent integration, turns off launch at login, and deletes all local settings and history. This cannot be undone.",

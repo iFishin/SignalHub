@@ -2177,8 +2177,31 @@ fn chat_text(rest: &[String], flags: &Flags) -> Result<String, Failure> {
     Err(Failure::other(t().chat_needs_text))
 }
 
-/// `signalhub chat send --room dev --as claude "…"`
+/// `chat send` 的输出格式。`--format json` 与 `--json` 等价；`--format prompt`
+/// 是给 `chat read / wait` 的（发完一条没有「给模型看的段落」），当场报错而不是
+/// 悄悄印成一行人话。
+fn chat_send_format(flags: &Flags) -> Result<ChatFormat, Failure> {
+    let format = ChatFormat::parse(flags.format.as_deref())?;
+    if format == ChatFormat::Prompt {
+        return Err(Failure::other(t().chat_send_bad_format));
+    }
+    Ok(format)
+}
+
+/// 发送成功后打到 stdout 的那一行。JSON 是**稳定形状**而不是原样转发服务端：
+/// `ok` + `room` + `seq`，脚本和智能体拿 `seq` 当下次 `--after`，不依赖服务端
+/// 以后加不加别的字段。
+fn chat_sent_line(flags: &Flags, format: ChatFormat, room: &str, seq: u64) -> String {
+    if flags.json || format == ChatFormat::Json {
+        json!({ "ok": true, "room": room, "seq": seq }).to_string()
+    } else {
+        fill(t().chat_sent, &[room, &seq.to_string()])
+    }
+}
+
+/// `signalhub chat send --room dev --as claude "…" [--json]`
 fn chat_send(rest: &[String], flags: &Flags) -> Result<(), Failure> {
+    let format = chat_send_format(flags)?;
     let endpoint = ChatEndpoint::discover(flags)?;
     let room = chat_room(flags)?;
     let author = chat_author(flags)?;
@@ -2194,13 +2217,8 @@ fn chat_send(rest: &[String], flags: &Flags) -> Result<(), Failure> {
         &endpoint.base
     );
     let parsed = expect_chat_success(status, &raw)?;
-
-    if flags.json {
-        println!("{}", raw.trim());
-        return Ok(());
-    }
-    let seq = parsed["seq"].as_u64().unwrap_or(0).to_string();
-    println!("{}", fill(t().chat_sent, &[&room, &seq]));
+    let seq = parsed["seq"].as_u64().unwrap_or(0);
+    println!("{}", chat_sent_line(flags, format, &room, seq));
     Ok(())
 }
 
@@ -3524,6 +3542,57 @@ mod tests {
         assert_eq!(flags.after, Some(12));
         assert_eq!(flags.limit, Some(5));
         assert_eq!(flags.format.as_deref(), Some("prompt"));
+    }
+
+    /// `chat send --json` 只打一行 JSON，形状是稳定的 `ok / room / seq`；
+    /// `--format json` 等价，`--format prompt` 要当场拒绝而不是静默当成人读输出。
+    #[test]
+    fn chat_send_json_output_is_one_line_with_room_and_seq() {
+        let (flags, _) = parse(&[
+            "chat", "send", "--room", "dev", "--as", "claude", "--json", "hi",
+        ])
+        .unwrap();
+        assert!(flags.json, "--json 要收进 flags");
+        let format = chat_send_format(&flags).unwrap();
+        assert_eq!(format, ChatFormat::Text);
+        let line = chat_sent_line(&flags, format, "dev", 82);
+        assert!(!line.contains('\n'), "JSON 输出必须是一行: {line}");
+        let parsed: Value = serde_json::from_str(&line).unwrap_or_else(|err| {
+            panic!("stdout 必须是合法 JSON（{err}）：{line}");
+        });
+        assert_eq!(parsed["ok"], Value::Bool(true));
+        assert_eq!(parsed["room"], Value::String("dev".into()));
+        assert_eq!(parsed["seq"], Value::from(82u64));
+
+        // --format json 不配 --json 也走同一条 JSON 输出
+        let (flags, _) = parse(&[
+            "chat", "send", "--room", "dev", "--as", "claude", "--format", "json", "hi",
+        ])
+        .unwrap();
+        let format = chat_send_format(&flags).unwrap();
+        assert_eq!(format, ChatFormat::Json);
+        assert_eq!(
+            chat_sent_line(&flags, format, "dev", 82),
+            chat_sent_line(&parse(&["--json"]).unwrap().0, ChatFormat::Text, "dev", 82)
+        );
+
+        // prompt 是 read / wait 的段落，send 上不能悄悄照收
+        let (flags, _) = parse(&[
+            "chat", "send", "--room", "dev", "--as", "claude", "--format", "prompt", "hi",
+        ])
+        .unwrap();
+        let err = chat_send_format(&flags).unwrap_err();
+        assert_says_one_of(
+            &err.message,
+            cli_text::ZH.chat_send_bad_format,
+            cli_text::EN.chat_send_bad_format,
+        );
+        assert!(err.message.contains("prompt") || err.message.contains("json"));
+
+        // 不带 --json：还是那行「已发到 ...（#82）」，两种语言都认
+        let (flags, _) = parse(&["chat", "send", "--room", "dev", "--as", "claude", "hi"]).unwrap();
+        let line = chat_sent_line(&flags, ChatFormat::Text, "dev", 82);
+        assert!(line.contains("dev") && line.contains("#82"), "{line}");
     }
 
     /// 取值写错要报错，而不是悄悄退回 `text` —— 后者会让「我要 prompt，它却印了

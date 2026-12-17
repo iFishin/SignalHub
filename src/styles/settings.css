@@ -212,10 +212,16 @@ html[data-window="settings"] #root {
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
+  /* 页签再多也不许横向晃：`overflow-y: auto` 会把 `overflow-x` 一并算成 auto。 */
+  overflow-x: hidden;
   /* 给焦点环留出 3px：`overflow: auto` 会把超出内容盒的 outline 裁掉，
      而这套面板刚补上键盘焦点环（见文件顶部那条规则）。负 margin 让这段
-     视觉宽度仍是原来的 140px，不往右栏多占一个像素。 */
-  padding: 3px 3px 3px 0;
+     视觉宽度仍是原来的 140px，不往右栏多占一个像素。
+
+     右侧 8px 是滚动条让位：macOS 的滚动条是悬浮的，自定义成 6px 之后仍不占
+     内容宽度，滚起来时那根细条会压在页签文字 / 未读点上。多出的 5px 让内容
+     在滚动条左边收住（hover 底也因此窄 5px，视觉上就是一条右边距）。 */
+  padding: 3px 8px 3px 0;
   margin: -3px -3px -3px 0;
 }
 
@@ -265,7 +271,9 @@ html[data-window="settings"] #root {
   align-items: center;
   gap: 5px;
   width: 100%;
-  padding: 0 10px 1px;
+  /* 组标题也是按钮：18px 的纯文字行太矮，抬到 24px（WCAG 2.2 最小目标） */
+  min-height: 24px;
+  padding: 0 10px;
   border: 0;
   border-radius: 0;
   -webkit-appearance: none;
@@ -377,6 +385,15 @@ html[data-window="settings"] #root {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  /* 设置页主体不横向滚：`overflow-y: auto` 会把 `overflow-x` 一并算成 auto，
+     任何个子项多出 1px 就长出一条横向滚动条。真需要横滚的组件（`.hooklog`、
+     `.hook-body` 等）自己带 `overflow-x: auto`，不靠这层。 */
+  overflow-x: hidden;
+  /* 竖向滚动条同样是悬浮的：自定义 6px 后不占内容宽度，压在贴右缘的按钮 / 文字上。
+     右侧留 10px（6px 条 + 4px 呼吸）让正文避开它；`box-sizing: border-box` 保证
+     这 10px 从既有宽度里出，而不是把 `.page` 自己撑宽。 */
+  box-sizing: border-box;
+  padding-right: 10px;
   /* 正文 12.5px 下 1.5 偏紧：设置页里多的是两三行的说明，1.6 读起来才不挤。 */
   line-height: 1.6;
   animation: page-in 140ms ease-out;
@@ -432,8 +449,13 @@ html[data-window="settings"] #root {
 }
 
 .settings .row-filter-close {
+  display: inline-flex;
   flex: none;
-  padding: 0 2px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -455,9 +477,22 @@ html[data-window="settings"] #root {
 }
 
 .footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+
+/* 页脚右侧那句「改动即时生效并自动保存」：设置是即改即存的，没有确认按钮，
+   这句常驻只负责让人放心。和说明文字同一档灰度，不抢左边退出按钮。 */
+.footer-note {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .section {
@@ -561,7 +596,12 @@ html[data-window="settings"] #root {
 /* 「这一行改过」的信号 + 一键还原。默认值是 `DEFAULTS` 那一份（见 resetFor），
    所以它和导出 / 导入、以及 Rust 的 Default 永远一致。 */
 .settings .row-reset {
-  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -592,7 +632,13 @@ html[data-window="settings"] #root {
   font-size: 11px;
   line-height: 1.45;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 短说明仍然一行；长说明允许折到两行（最多两行，超出的省略，完整原文在 title 里）。
+     两列并排的开关行只有半行宽，单行截断会把说明的后半句 —— 常常正是「做什么」——
+     直接藏掉（例如「…还没人处理，再推一次手机」）。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
 }
 
 .settings .row-hint::before {
@@ -623,7 +669,8 @@ html[data-window="settings"] #root {
   gap: 6px;
   width: 100%;
   margin-top: 16px;
-  padding: 2px 0;
+  /* 整行可点：上下各 4px 让高度过 24px（纯文字 22px 太矮） */
+  padding: 4px 0;
   border: 0;
   background: transparent;
   font: inherit;
@@ -757,6 +804,14 @@ html[data-window="settings"] #root {
     border-color 140ms ease;
 }
 
+/* 开关画出来是 34×20，命中区向外扩到 44×26：不用把视觉做大，也够 24px 的最小目标
+   （WCAG 2.2）。伪元素属于按钮本身，点它等于点开关。 */
+.switch::before {
+  content: "";
+  position: absolute;
+  inset: -3px -5px;
+}
+
 .switch .knob {
   position: absolute;
   top: 2px;
@@ -830,6 +885,14 @@ html[data-window="settings"] #root {
   color: var(--muted);
   font-size: 12.5px;
   overflow-wrap: anywhere;
+}
+
+/* 说明句里用 `**…**` 标出的短语（切段见 `lib/richText.ts`）。强调只靠字重和前景色
+   一档，不加底色、不加边框 —— 说明段落读起来仍是一整句话，不是几个标签。 */
+.settings .hint strong,
+.settings .row-hint strong {
+  color: var(--fg);
+  font-weight: 600;
 }
 
 /* 「让智能体自己接上报」：长尾智能体的第一条路，和给老手的「打开配置文件」在视觉上
@@ -2203,6 +2266,11 @@ input[type="color"].style-swatch::-webkit-color-swatch {
 /* 节标题、说明、seg / chip 排、列表、表格……不是行的东西照旧占一整行。 */
 .settings .dense > * {
   flex: 0 0 100%;
+  /* `flex-basis: 100%` 在 content-box 下是**内容宽**：带水平 padding / border 的
+     直接子项（`.seg` 的 1px 边框、`.setup-prompt` 的 12px 左内边距 + 2px 左边线、
+     `.steps` 的 20px 左内边距）会多出那几像素，把 `.page` 撑出横向滚动条。
+     这里统一按 border-box 算，100% 就是整行宽（0.6.17 修）。 */
+  box-sizing: border-box;
   /* 长代码块 / 表格要能自己截断，而不是把父容器的宽度顶开 */
   min-width: 0;
 }
@@ -2218,6 +2286,13 @@ input[type="color"].style-swatch::-webkit-color-swatch {
      一超就把开关挤到第二行，那一行会比同伴高一截（英文标签最容易踩到）。
      不许换行之后由说明自己截断（它本来就有 `min-width: 0` 和省略号）。 */
   flex-wrap: nowrap;
+}
+
+/* 带说明的开关行不并排：半行宽里「标签 + 一句说明 + 开关」本来就不够，挤成两行
+   小字还未必读得全（「预设规则」那三条就是）。有说明的照旧占整行，说明回到
+   「一行读完」；没有说明的开关行仍然两两并排，密度不变。 */
+.settings .dense > .row:has(.switch):not(:has(.seg, .chips, .slider, .select)):has(.row-hint) {
+  flex: 0 0 100%;
 }
 
 /* 不许换行之后，空间不够时该让说明先缩（它有省略号），标签不能缩 ——
@@ -2825,6 +2900,7 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   gap: 6px;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 0 10px 4px 0;
   border-right: 1px solid var(--line);
   scrollbar-width: thin;
@@ -3025,7 +3101,9 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  overflow-x: hidden;
+  /* 滚动条是悬浮的（6px）：右侧多留几像素，消息卡片的小尾巴与滚动条别贴在一起。 */
+  padding-right: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }

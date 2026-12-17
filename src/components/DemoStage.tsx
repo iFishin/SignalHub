@@ -17,6 +17,7 @@ import {
   type DemoScenarioId,
 } from "../lib/demo";
 import { useLang, useMessages } from "../lib/i18n";
+import { RichText } from "./RichText";
 import { skins } from "../lib/presets";
 import { demoPanelFrame } from "../lib/demoPanel";
 import { lampVars } from "../lib/lampStyle";
@@ -253,7 +254,9 @@ export function DemoStage({ compact = false }: Props) {
           </span>
           <h2>{info.title}</h2>
         </div>
-        <p>{info.body}</p>
+        <p>
+          <RichText text={info.body} />
+        </p>
       </div>
 
       <div className="demo-controls">

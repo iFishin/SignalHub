@@ -42,6 +42,8 @@ import {
   MAX_HOOK_HEADERS,
 } from "../lib/hookHeaders";
 import { useLang, useMessages, type Lang, type Messages } from "../lib/i18n";
+import { plainRich } from "../lib/richText";
+import { RichText } from "./RichText";
 import { useSettings, updateSettings, DEFAULTS, HTTP_PRESETS, EDGE_SLOTS, CORNER_SLOTS, SLOT_IDS, type Settings, type Shape, type Palette, type SignRadius, type SignBorder, type SignTint, type SignText, type SignFont, type SignGap, type SignEmphasis, type SignCorner, type SignLights, type SlotId, type EdgeLight, type SignOutline, type Effect, type LightTrigger, type LightScale, type LightAlpha, type LightColor, type HttpPreset, type Hook, type Device, type Machine, type MachineHealth, type StateStyle, type GroupMeta, type SignLabel, type StageDetail, type StageLayout, type StageScale } from "../lib/useSettings";
 import {
   useToggles,
@@ -1070,7 +1072,7 @@ function Row({
   const m = useMessages();
   const labelId = useId();
   return (
-    <div className="row" title={title ?? hint}>
+    <div className="row" title={title ?? (hint ? plainRich(hint) : undefined)}>
       <span className="row-label" id={labelId}>
         {label}
         {/* ↺ 紧跟在名字后面，而不是压在右边控件的后面：控件的位置于是不会因为
@@ -1092,8 +1094,8 @@ function Row({
           CSS 截断 —— 所以行的 `title` 兜底用 hint 本身：截掉的那半句在悬停里
           还读得到，不用为了「说明要放得下」把每一项都写成小作文。 */}
       {hint && (
-        <p className="row-hint" title={hint}>
-          {hint}
+        <p className="row-hint" title={plainRich(hint)}>
+          <RichText text={hint} />
         </p>
       )}
       <RowLabel.Provider value={labelId}>{children}</RowLabel.Provider>
@@ -2276,6 +2278,13 @@ export function SettingsPanel({ snapshot }: Props) {
 
     setRowHits(hits);
   }, [rowQuery, tab, lookSub, connectSub, callmeSub, systemSub]);
+  // 子页切换（外观的基础 / 质感 / 边框光、接入的三个子页、系统的四段）不重挂内容
+  // —— 未提交的草稿要留住 —— 但滚动位置还停在上一页的半截，切完像「从中间开始读」。
+  // 换子页回到顶部；切左边页签本来就靠 `key={tab}` 重挂，也会回到顶部。
+  useEffect(() => {
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }, [lookSub, connectSub, callmeSub, systemSub]);
+
   useEffect(() => {
     try {
       localStorage.setItem("signalhub.settings.tab", tab);
@@ -3900,7 +3909,7 @@ export function SettingsPanel({ snapshot }: Props) {
                 **放在静默超时之后、窗口交互之前**：上一轮「外观里无法设置和查看」
                 的教训是藏太深，这一节不能沉到页尾。 */}
             <div className="section-title">{m.lightBehavior}</div>
-            <p className="hint">{m.lightBehaviorHint}</p>
+            <p className="hint"><RichText text={m.lightBehaviorHint} /></p>
             {SLOT_IDS.map((id) => (
               <Row
                 key={id}
@@ -4087,7 +4096,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     透明度 / 显示哪几段。换肤会覆盖六个灯位的触发条件 —— 这句写在
                     文案里，不让它变成一次静默覆盖。 */}
                 <div className="section-title">{m.skinTitle}</div>
-                <p className="hint">{m.skinHint}</p>
+                <p className="hint"><RichText text={m.skinHint} /></p>
                 <div className="seg">
                   {skinChoices.map((skin) => (
                     <button
@@ -4887,7 +4896,7 @@ export function SettingsPanel({ snapshot }: Props) {
                   ))}
                 </div>
               </div>
-              <p className="hint">{m.groupByHint}</p>
+              <p className="hint"><RichText text={m.groupByHint} /></p>
 
               {/* 和上面那一行挨着，但不是同一件事：上面定「有哪些组」，这一行定
                   「这些组摆成几盏灯」。两句提示里都各写了半句，免得被读成重复项。 */}
@@ -5244,7 +5253,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     会把「点哪个按钮」淹没掉（原来这一页有两倍于可视区的内容）。 */}
                 <div className="section dense">
                   <div className="section-title">{m.agentsTitle}</div>
-                  <p className="hint">{m.agentsHint}</p>
+                  <p className="hint"><RichText text={m.agentsHint} /></p>
                   {sortedAgents.map((agent) => {
                     const busy = busyAgent === agent.id;
                     const written = agentChanges[agent.id];
@@ -5442,14 +5451,14 @@ export function SettingsPanel({ snapshot }: Props) {
                     **不摆支持清单**：别家的接法是一段提示词，清单发一版就过期。 */}
                 <div className="section dense">
                   <div className="section-title">{m.approveSectionTitle}</div>
-                  <p className="hint">{m.approveSectionHint}</p>
+                  <p className="hint"><RichText text={m.approveSectionHint} /></p>
                   <div className="row">
                     <span>{m.approveTools}</span>
                     {/* 拨这一下会**改写 Claude Code 的配置**（如果它接入着），
                         所以收尾要重取列表与回执 —— 见 `toggleApprovalGate`。 */}
                     <Switch on={settings.approve_tools} onChange={toggleApprovalGate} />
                   </div>
-                  <p className="hint">{m.approveToolsHint}</p>
+                  <p className="hint"><RichText text={m.approveToolsHint} /></p>
 
                   {/* 和上面那个开关**排成同一行**的控件，不走 `.setup-prompt`
                       那套「标题 + 说明 + 大按钮」的版式 —— 那一页上还有一段接入
@@ -5459,7 +5468,7 @@ export function SettingsPanel({ snapshot }: Props) {
                     <span>{m.approvalPromptTitle}</span>
                     {approvalPromptButton()}
                   </div>
-                  <p className="hint">{m.approvalPromptHint}</p>
+                  <p className="hint"><RichText text={m.approvalPromptHint} /></p>
                 </div>
 
                 {/* ---- 自定义智能体 ----
@@ -5480,7 +5489,7 @@ export function SettingsPanel({ snapshot }: Props) {
                        agent，人只做复制 + 粘贴。放在这一节最前面：手写 JSON 退成第二条路。 */}
                   <div className="setup-prompt">
                     <div className="setup-prompt-title">{m.setupPromptTitle}</div>
-                    <p className="hint">{m.setupPromptHint}</p>
+                    <p className="hint"><RichText text={m.setupPromptHint} /></p>
                     <div className="row">{setupPromptButton()}</div>
                   </div>
 
@@ -7800,6 +7809,9 @@ export function SettingsPanel({ snapshot }: Props) {
           </button>
           {quitArmed && <span className="muted-text">{m.quitHint}</span>}
         </label>
+        {/* 没有保存按钮：每改一项就写盘。这句常驻在页脚右侧，省得有人改完还在找
+            「确定」；退出按钮留在左边，和前面那条状态栏的灰色说明保持一个气质。 */}
+        <span className="footer-note">{m.autosaveNote}</span>
       </div>
     </div>
   );

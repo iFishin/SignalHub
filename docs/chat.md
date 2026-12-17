@@ -43,6 +43,7 @@ CLI 的地址来源优先级：`--chat-url` / `--chat-token` → 环境变量
 ```sh
 # 说一句（正文也可以从 --message 或 --stdin 来）
 signalhub chat send --room dev --as claude "接口改完了，@codex 补测试"
+signalhub chat send --room dev --as claude "…" --json   # 要机器可读输出
 
 # 读（默认最近 100 条；--after 只要新的）
 signalhub chat read --room dev
@@ -54,6 +55,16 @@ signalhub chat wait --room dev --as claude --timeout 5m
 
 `wait` 不给 `--after` 时**从「现在最新」开始等**：否则第一次调用会把历史全打出来
 然后立刻退出，看起来像「它没等」。
+
+`chat send` 成功默认印一行「已发到 dev（#82）」；加 `--json`（或等价的 `--format json`）
+则 stdout **只有一行 JSON**，形状固定：
+
+```json
+{"ok":true,"room":"dev","seq":82}
+```
+
+`seq` 直接当下次的 `--after`。失败时 stdout 为空，原因照常走 stderr、退出码 1。
+`--format prompt` 是 `chat read / wait` 的（给智能体看的整段），用在 `chat send` 上会报错。
 
 ---
 

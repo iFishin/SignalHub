@@ -1313,8 +1313,8 @@ describe("留言板与设置页的减字改动", () => {
     expect(start, "找不到 Row 组件").toBeGreaterThan(-1);
     const row = settingsPanelSource.slice(start, start + 2600);
     expect(row.indexOf("row-hint")).toBeLessThan(row.indexOf("RowLabel.Provider"));
-    // 截断的那半句得能悬停读到
-    expect(row).toContain("title={title ?? hint}");
+    // 截断的那半句得能悬停读到（title 用去掉 `**` 的纯文本，别把星号带进提示里）
+    expect(row).toContain("title={title ?? (hint ? plainRich(hint) : undefined)}");
   });
 
   it("密排只收窄控件，宽控件自己占整行", () => {
@@ -1325,6 +1325,9 @@ describe("留言板与设置页的减字改动", () => {
     // 不是行的一律整行：少了它，节标题会被塞进半格
     const full = /\.settings \.dense > \*\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
     expect(full).toContain("flex: 0 0 100%");
+    // 100% 是内容宽：不带 border-box，带 padding / 边框的子项（.seg / .setup-prompt /
+    // .steps）会多出那几像素，整页长出横向滚动条
+    expect(full).toContain("box-sizing: border-box");
 
     // 并排只给「只有一枚开关」的行；落单时靠 flex-grow 撑满，不留半格空洞
     const narrow =
@@ -1718,6 +1721,38 @@ describe("聊天室撤回自己的消息", () => {
     expect(ruleOf(inboxCss, ".inbox-chat-revoked")).toContain("#86868f");
     for (const css of [settingsCss, inboxCss]) {
       expect(css).not.toMatch(/chat-(msg|chat)-revoke[^}]*box-shadow/);
+    }
+  });
+});
+
+/**
+ * 滚动条与溢出：macOS 的滚动条是悬浮的，自定义成 6px 后不占内容宽度；设置页右栏
+ * 曾经因此出现「竖滚动条压在贴右缘的按钮 / 文字上」，同时密排的 flex-basis: 100%
+ * 把带 padding 的子项顶宽，长出横向滚动条。这里钉住三处修复，别让它们悄悄退回。
+ */
+describe("设置页滚动条不压内容、不横向滚", () => {
+  it("右栏与左栏滚动区都禁横向滚，并给悬浮滚动条留出右边距", () => {
+    // `.page` 有多条规则（滚动条配色、正文、降级动效），取那条带 overflow-y 的正文规则
+    const page =
+      [...settingsCss.matchAll(/\.settings \.page\s*\{[^}]*\}/g)]
+        .map((m) => m[0])
+        .find((rule) => rule.includes("overflow-y: auto")) ?? "";
+    expect(page, "找不到 .settings .page 正文规则").not.toBe("");
+    expect(page).toContain("overflow-x: hidden");
+    expect(page).toContain("padding-right: 10px");
+    expect(page).toContain("box-sizing: border-box");
+
+    const rail = /\.settings \.rail-nav\s*\{[^}]*\}/.exec(settingsCss)?.[0] ?? "";
+    expect(rail, "找不到 .settings .rail-nav").not.toBe("");
+    expect(rail).toContain("overflow-x: hidden");
+    expect(rail).toContain("padding: 3px 8px 3px 0");
+  });
+
+  it("聊天室两个内部滚动区同样不横向滚", () => {
+    for (const cls of [".chat-room-list", ".chat-thread-scroll"]) {
+      const rule = new RegExp(`\\.settings \\${cls}\\s*\\{[^}]*\\}`).exec(settingsCss)?.[0] ?? "";
+      expect(rule, `找不到 ${cls}`).not.toBe("");
+      expect(rule, cls).toContain("overflow-x: hidden");
     }
   });
 });

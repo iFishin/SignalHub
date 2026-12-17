@@ -206,6 +206,8 @@ pub struct CliText {
     pub seconds: &'static str,
     /// `{}` 收到的值
     pub chat_bad_format: &'static str,
+    /// chat send 给了 --format prompt（那是 read / wait 的）
+    pub chat_send_bad_format: &'static str,
     pub chat_needs_text: &'static str,
     /// `{}` 房间、`{}` seq
     pub chat_sent: &'static str,
@@ -371,6 +373,7 @@ pub const ZH: CliText = CliText {
     chat_retry_after: "{} 秒后再试",
     seconds: "{} 秒",
     chat_bad_format: "chat 的 --format 只认 text / prompt / json，收到 {}",
+    chat_send_bad_format: "chat send 只支持 --json 或 --format json / text；prompt 是给 chat read / wait 的",
     chat_needs_text: "没给要说的内容：直接接在命令后面，或者用 --stdin 从管道读",
     chat_sent: "已发到 {}（#{}）",
     chat_empty: "（这个房间还没有人说话）",
@@ -436,7 +439,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   --group <name>    归属的组，默认 default。多分组时灯上每组一块牌
   --message <text>  悬停提示文本
   --ttl <时长>      覆盖默认过期时间，如 30s / 5m / 1h / 90（裸数字按秒）
-  --json            status 输出原始 JSON
+  --json            status 输出原始 JSON；chat send 输出 JSON（ok / room / seq）
   --dry-run         install / uninstall 只打印将要做的改动，不写文件
   --interval <时长>  watch 的轮询间隔，默认 500ms
   --until <状态>     watch 等到聚合变成该状态就退出 0（如 --until done）
@@ -514,8 +517,12 @@ ask 的选项:
   也要起着（否则 chat 会告诉你它连不上）。
 
     signalhub chat send --room dev --as claude \"接口改完了，@codex 补测试\"
+    signalhub chat send --room dev --as claude \"…\" --json   # 一行 JSON：ok / room / seq
     signalhub chat read --room dev --format prompt    # 拼给智能体看的一段
     signalhub chat wait --room dev --as claude         # 阻塞等下一句，超时退出 1
+
+  chat send 默认印一行「已发到 dev（#82）」；加 --json（或 --format json）则
+  stdout 只打一行 JSON：ok / room / seq，脚本拿 seq 当下次 --after。
 
   --format prompt 会带三样东西：你是谁 / 最近的记录 / 一条可以直接跑的命令。
   少一样智能体就不会照做（只给记录，它会把话打在自己终端里）。
@@ -662,6 +669,7 @@ pub const EN: CliText = CliText {
     chat_retry_after: "retry in {}s",
     seconds: "{}s",
     chat_bad_format: "chat --format accepts text / prompt / json, got {}",
+    chat_send_bad_format: "chat send accepts --json or --format json / text; prompt is for chat read / wait",
     chat_needs_text: "Nothing to say: put the text after the command, or pipe it with --stdin",
     chat_sent: "Sent to {} (#{})",
     chat_empty: "(nobody has said anything in this room yet)",
@@ -730,7 +738,7 @@ Options:
   --group <name>    Group to file this under; default default. One sign per group
   --message <text>  Tooltip text
   --ttl <dur>       Override the default expiry, e.g. 30s / 5m / 1h / 90 (bare = seconds)
-  --json            status prints raw JSON
+  --json            status prints raw JSON; chat send prints JSON (ok / room / seq)
   --dry-run         install / uninstall only print what they would change
   --interval <dur>  watch polling interval, default 500ms
   --until <state>   watch exits 0 once the aggregate becomes that state
@@ -817,8 +825,13 @@ Rooms (signalhub chat):
   running (chat tells you when it cannot connect).
 
     signalhub chat send --room dev --as claude \"API done, @codex add tests\"
+    signalhub chat send --room dev --as claude \"…\" --json   # one JSON line: ok / room / seq
     signalhub chat read --room dev --format prompt    # a block for the agent
     signalhub chat wait --room dev --as claude        # block for the next line
+
+  chat send prints one line (sent to dev (#82)) by default; with --json (or
+  --format json) stdout is a single JSON line: ok / room / seq. Scripts can use
+  seq as the next --after.
 
   --format prompt carries three things: who you are, the recent log, and a
   command that can be run as-is. Without the command the agent just prints into
@@ -1088,6 +1101,7 @@ mod tests {
             ("chat_retry_after", t.chat_retry_after),
             ("seconds", t.seconds),
             ("chat_bad_format", t.chat_bad_format),
+            ("chat_send_bad_format", t.chat_send_bad_format),
             ("chat_needs_text", t.chat_needs_text),
             ("chat_sent", t.chat_sent),
             ("chat_empty", t.chat_empty),
