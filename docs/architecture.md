@@ -852,6 +852,8 @@ pub struct QuietHours { pub enabled: bool, pub start: u8, pub end: u8 }
 
 同样有两条防漏译的测试：一条逐字段比「两边都非空、占位符个数相同、英文那份里没有 CJK」，一条把 `--help` 在两种语言下都过一遍，检查子命令和选项一个不漏。
 
+**报错尽量给「原因 + 下一步」**：参数不合法列合法值并带示例（`--danger` 列全集、错 `--format` 指出正确子命令）、连不上指向「设置 → 连接 → Call Me → 启动本机服务」、`chat wait` 超时提示加大 `--timeout` / 用 `chat read`、`add-agent` 缺项一次报全。新增报错时先问一句「用户读完知道下一步敲什么吗」，只有「失败」没有动作的文案算半成品。（2026-12-18 补：未知命令本地拦下 + 近似建议、`SignalHub 没有在运行` 带动作、`add-agent` 列全缺项、`chat wait` 超时提示；顺手修掉英文 `chat_wait_timeout` 占位符顺序说反的旧错。）
+
 **原生界面必须单独处理。** 托盘菜单、灯上的右键菜单、通知的动作按钮、设置窗的标题都不经过 webview，前端换不了，所以语言一变就得重建。这几件事收在 `lib.rs` 的 `apply_lang` 一个函数里 —— 漏掉一处的表现是界面上混着两种语言，而那只有肉眼能发现。两个细节：
 
 - 托盘菜单是启动时建好就一直挂着的，换语言只能整个换掉（`TrayIcon::set_menu`）。菜单项的 **id 不变**，所以事件分派不用动。
@@ -3379,7 +3381,7 @@ SignalHub/
 
 **关于 `notify.rs`：** 状态变化的通知出口被抽成一个 `Notifier = Arc<dyn Fn(&Snapshot)>`，而不是让各处直接持有 `AppHandle`。原因是 `AppHandle` 在单测里造不出来——有了这层间接，`server.rs` 可以用一个只记数的闭包当通知器，起一个真实监听端口跑完整的 HTTP 层测试，覆盖鉴权、路由、状态码、聚合结果。这个抽象不是为未来预留的，它当场就换来了 16 个能跑的集成测试。
 
-**关于 CLI 的 crate 组织**：CLI 用 `#[path = "../config.rs"] mod config;` 直接包含源码，而不是 `use signalhub_lib::config`——后者会把整个 Tauri 拖进这个本该很小的二进制（实测 3.1MB 且不链接 Tauri）。同样的原因，它不校验状态名，只把状态字符串原样转发给服务端，避免出现两张别名表。将来若构建时间或体积成为问题，再抽成 cargo workspace 里的 `crates/signalhub-cli`。
+**关于 CLI 的 crate 组织**：CLI 用 `#[path = "../config.rs"] mod config;` 直接包含源码，而不是 `use signalhub_lib::config`——后者会把整个 Tauri 拖进这个本该很小的二进制（实测 3.1MB 且不链接 Tauri）。状态名也一样共用同一份源码：CLI 不抄别名表，而是问 `state.rs` 的 `Signal::parse` 认不认识（`state.rs` 原本就因为 config 校验被打进 CLI）。认识的（含别名）照旧原样转发给服务端，别名仍只有一份；不认识的**在本地拦下**，列可上报状态并给近似建议（`COMMAND_NAMES` / `WATCHABLE_STATES` 现推，不另起名单）—— 直接 POST 的话服务端只能回一行 axum 的 `Failed to deserialize … at line 1 column N`，既漏内部措辞也帮不了打错命令的人。将来若构建时间或体积成为问题，再抽成 cargo workspace 里的 `crates/signalhub-cli`。
 
 **state.rs 是关键**：它是纯逻辑、无 I/O、时间可注入（`apply(now, …)`），因此可以完整单测而不需要跑起 Tauri 或等待真实时间流逝。整个仓库的单测：`cargo test` 跑出 **lib 231 + CLI 161**，外加前端 `npm test` 的 11 条（CLI 通过 `#[path]` 复用了 config / hooks / state 三个模块，所以两边有一部分是同一批用例）。
 

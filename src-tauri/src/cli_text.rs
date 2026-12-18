@@ -36,9 +36,17 @@ pub struct CliText {
     /// 两个 `{}`：子命令名、收到的值
     pub only_hooks: &'static str,
     pub too_many_args: &'static str,
+    /// `{}` 收到的词（带引号）、`{}` 可上报状态列表
+    pub unknown_command: &'static str,
+    /// `{}` 建议（带引号）：拼在 unknown_command 后面
+    pub did_you_mean: &'static str,
+    /// `{}` 状态名（带引号）、`{}` 可上报状态列表：`stale` / `offline` 这类只能算不能报的
+    pub derived_state: &'static str,
 
     // ---- 找端点 ----
     pub app_not_running: &'static str,
+    /// 连不上 / 端口文件不存在时给用户的下一步（带动作，不只是陈述）
+    pub not_running_next: &'static str,
     /// `{}` 是 `app_not_running`
     pub no_port_file: &'static str,
     pub no_token_file: &'static str,
@@ -132,6 +140,8 @@ pub struct CliText {
     pub add_agent_replaced: &'static str,
     /// `{}` id：写完这一步之后该干什么
     pub add_agent_hint: &'static str,
+    /// `{}` 缺的必填选项列表：一次说全，别让人补一个再报一个
+    pub add_agent_needs: &'static str,
 
     // ---- run ----
     pub run_needs_command: &'static str,
@@ -255,8 +265,12 @@ pub const ZH: CliText = CliText {
     nothing: "（没给）",
     only_hooks: "{} 只支持 hooks，收到 {}",
     too_many_args: "多余的参数: {}",
+    unknown_command: "不认识的命令或状态 {}；可上报的状态: {}；其余子命令用 --help 看",
+    did_you_mean: "；是不是想敲 {}？",
+    derived_state: "{} 是聚合算出来的状态，不能上报；可上报的状态: {}",
 
     app_not_running: "SignalHub 没有在运行",
+    not_running_next: "SignalHub 没有在运行。先启动它（菜单栏托盘里的 SignalHub 图标）；若它其实在跑，确认 --port 与它监听的端口一致，或用 signalhub diagnose 排查",
     no_port_file: "{}（找不到 ~/.signalhub/port；如果确认它在跑，多半是这个文件被删了 —— 重启 app 会补写，运行中的 app 每分钟也会自查一次）",
     no_token_file: "{}（找不到 ~/.signalhub/token；同上，重启 app 或等它自查补写）",
     read_port_failed: "读取端口失败: {}",
@@ -323,6 +337,7 @@ pub const ZH: CliText = CliText {
     add_agent_unchanged: "已存在且内容相同，无需改动",
     add_agent_replaced: "已替换",
     add_agent_hint: "接下来执行 signalhub install hooks {}；切回 SignalHub 设置窗会自动刷新出这一行。",
+    add_agent_needs: "add-agent 缺少必填项: {}。例如: signalhub add-agent --id my-agent --name \"My Agent\" --family claude-code --config .my-agent/settings.json",
 
     run_needs_command: "run 需要一条命令，写在 -- 之后，例如 signalhub run --agent aider -- aider",
     run_report_failed: "上报失败（{}）；命令照跑",
@@ -378,7 +393,7 @@ pub const ZH: CliText = CliText {
     chat_sent: "已发到 {}（#{}）",
     chat_empty: "（这个房间还没有人说话）",
     chat_line: "#{} {}: {}",
-    chat_wait_timeout: "等了 {}，{} 里没有比 #{} 更新的消息",
+    chat_wait_timeout: "等了 {}，{} 里没有比 #{} 更新的消息。想等更久加大 --timeout（如 --timeout 30m）；想直接看现有新话用 chat read",
     chat_no_server: "聊天室挂在留言服务上，但地址或令牌没配：设置 → 连接 → Call Me 里填上，本机服务要先启动。",
     chat_unreachable: "连不上留言服务 {}（{}）。本机服务可能没起：设置 → 连接 → Call Me → 启动本机服务。",
     chat_prompt_head: "[signalhub chat] 房间 {} · 你是 {} · 这一页 {} 条，最新 #{}",
@@ -551,8 +566,12 @@ pub const EN: CliText = CliText {
     nothing: "(none)",
     only_hooks: "{} only supports hooks, got {}",
     too_many_args: "Unexpected extra arguments: {}",
+    unknown_command: "Unknown command or state {}; reportable states: {}; see --help for other subcommands",
+    did_you_mean: "; did you mean {}?",
+    derived_state: "{} is an aggregate-derived state and cannot be reported; reportable states: {}",
 
     app_not_running: "SignalHub is not running",
+    not_running_next: "SignalHub is not running. Start it first (SignalHub icon in the menu bar tray); if it is already running, check that --port matches the port it listens on, or run signalhub diagnose",
     no_port_file: "{} (no ~/.signalhub/port; if it is running, that file was probably deleted — restarting the app rewrites it, and a running app re-checks every minute)",
     no_token_file: "{} (no ~/.signalhub/token; same as above — restart the app, or wait for its own check)",
     read_port_failed: "Could not read the port: {}",
@@ -619,6 +638,7 @@ pub const EN: CliText = CliText {
     add_agent_unchanged: "already present, unchanged",
     add_agent_replaced: "replaced",
     add_agent_hint: "Next, run signalhub install hooks {}; switching back to SignalHub's settings refreshes the row.",
+    add_agent_needs: "add-agent is missing required options: {}. Example: signalhub add-agent --id my-agent --name \"My Agent\" --family claude-code --config .my-agent/settings.json",
 
     run_needs_command: "run needs a command, after --, e.g. signalhub run --agent aider -- aider",
     run_report_failed: "Report failed ({}); running the command anyway",
@@ -674,7 +694,7 @@ pub const EN: CliText = CliText {
     chat_sent: "Sent to {} (#{})",
     chat_empty: "(nobody has said anything in this room yet)",
     chat_line: "#{} {}: {}",
-    chat_wait_timeout: "Waited {}, nothing newer than #{} in {}",
+    chat_wait_timeout: "Waited {}, but {} has nothing newer than #{}. Raise --timeout (e.g. --timeout 30m) to wait longer, or use chat read to see existing messages",
     chat_no_server: "The chat rooms live on the Call Me server, but its URL or token is not set: fill both in Settings → Connectors → Call Me, and start the local service first.",
     chat_unreachable: "Cannot reach the Call Me server at {} ({}). The local service may be stopped: Settings → Connectors → Call Me → Start local service.",
     chat_prompt_head: "[signalhub chat] room {} · you are {} · {} messages on this page, latest #{}",
@@ -999,7 +1019,11 @@ mod tests {
             ("nothing", t.nothing),
             ("only_hooks", t.only_hooks),
             ("too_many_args", t.too_many_args),
+            ("unknown_command", t.unknown_command),
+            ("did_you_mean", t.did_you_mean),
+            ("derived_state", t.derived_state),
             ("app_not_running", t.app_not_running),
+            ("not_running_next", t.not_running_next),
             ("no_port_file", t.no_port_file),
             ("no_token_file", t.no_token_file),
             ("read_port_failed", t.read_port_failed),
@@ -1063,6 +1087,7 @@ mod tests {
             ("add_agent_unchanged", t.add_agent_unchanged),
             ("add_agent_replaced", t.add_agent_replaced),
             ("add_agent_hint", t.add_agent_hint),
+            ("add_agent_needs", t.add_agent_needs),
             ("run_needs_command", t.run_needs_command),
             ("run_report_failed", t.run_report_failed),
             ("run_spawn_failed", t.run_spawn_failed),

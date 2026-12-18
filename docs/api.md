@@ -407,7 +407,9 @@ signalhub status
 
 `ask` 的 10 / 11 是它**唯一的意义所在**：调用方靠这两个码决定继续还是停下。所以它不吃 `--never-fail`（那会把「拒绝」变成「成功」），而机器格式（`--format claude|json`）在任何失败路径下都打印 `{}` 并退出 0 —— 这条更硬的约束是「别弄坏调用方的解析」，原因写 stderr。详见 §4.17。
 
-CLI 自己不校验状态名，而是原样转发给服务端：别名表只有一份（`state::Signal::parse`），因此不可能出现 CLI 与服务端理解不一致的情况。写错状态名会拿到服务端的 400 和它的错误文本。
+CLI **不另抄一张别名表**，但会先问 `state::Signal::parse` 认不认识（`state.rs` 本来就作为共享源码打进 CLI）：认识的（含别名）照旧原样转发给服务端，所以别名仍只有一份；不认识的**在本地就拦下**，列可上报状态、并在有近似候选时补一句「是不是想敲 `status`？」。直接 POST 的话，服务端只能回一行 `Failed to deserialize … at line 1 column N`，既漏内部措辞、也帮不了打错命令的人；`stale` / `offline` 这类派生状态则单独说明「只能由服务端算，不能上报」。
+
+**连不上 app（退出码 3）时不只是陈述，而是给下一步**：提示从菜单栏托盘启动 SignalHub、确认 `--port` 与它监听的端口一致，或跑 `signalhub diagnose`。`add-agent` 缺必填项时一次列全（`--id / --name / --family / --config`）并带一条完整示例；`chat wait` 超时会提示加大 `--timeout` 或用 `chat read`。
 
 ### 3.3 `signalhub watch`
 

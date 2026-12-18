@@ -10,9 +10,12 @@
 //!    **不要在这个例外之外加任何 `println!`。**
 //! 2. **不能依赖智能体的 hook timeout。** 异步 hook 不受 timeout 约束，必须自己
 //!    限制连接与整体超时，否则一个卡住的请求会一直悬着。
-//! 3. **CLI 只做传输，不校验状态名。** 状态名与别名的权威定义在服务端
-//!    (`state::Signal::parse`)，这里原样转发，从而不可能出现两张别名表漂移。
-//!    状态名写错会拿到服务端的 400 和它的错误文本。
+//! 3. **CLI 不做状态名的第二张别名表。** 权威定义仍是 `state::Signal::parse`
+//!    —— 而那份源码本来就因为 `config.rs` 被打进了 CLI（同 `#[path]` 共用），
+//!    所以这里只是问它一句「认不认识」：认识的（含别名）照旧原样转发给服务端，
+//!    不认识的**在本地就拦下**，给一句带候选与近似建议的报错。直接 POST 的话
+//!    服务端只能回一行 axum 的 `Failed to deserialize … at line 1 column N`，
+//!    既漏内部措辞，也帮不了「本来想敲的是哪一个」。
 //!
 //! 另外 `hook` 模式隐含 `--never-fail`：上报客户端不该有能力弄坏它监控的对象。
 
@@ -448,6 +451,98 @@ fn parse_ttl(raw: &str) -> Result<u64, Failure> {
         .ok_or_else(|| Failure::other(fill(t().duration_too_big, &[&format!("{raw:?}")])))
 }
 
+/// 子命令名单，给「是不是想敲 X」当候选。多一个 / 少一个是文案问题，
+/// 不影响分派 —— 分派只看上面 `match` 的臂。
+const COMMAND_NAMES: &[&str] = &[
+    "hook",
+    "status",
+    "watch",
+    "run",
+    "ask",
+    "chat",
+    "clear",
+    "monitor",
+    "on",
+    "off",
+    "install",
+    "uninstall",
+    "diagnose",
+    "discover",
+    "add-agent",
+];
+
+/// 可上报的状态名，用来给报错列候选。**不在这里另起一份名单**：过一遍
+/// `WATCHABLE_STATES`（和 `--help` 同一个顺序），只留共享的 `state::Signal::parse`
+/// 认的那几个 —— `stale` / `offline` 这类派生状态被自动滤掉，服务端加状态时也跟上。
+fn reportable_states() -> Vec<&'static str> {
+    WATCHABLE_STATES
+        .iter()
+        .copied()
+        .filter(|name| state::Signal::parse(name).is_ok())
+        .collect()
+}
+
+/// 两个词的编辑距离（Levenshtein）。候选都是短命令 / 状态名，O(n·m) 足够。
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// 在子命令与状态名里找一个最接近的候选。距离超过 2、或超过词长一半就不猜：
+/// 胡乱指一个比不指更让人困惑（`login` 不该被指去某个八竿子打不着的词）。
+fn suggest_word(word: &str) -> Option<&'static str> {
+    let candidates = COMMAND_NAMES
+        .iter()
+        .copied()
+        .chain(state::Signal::ALL_NAMES.iter().copied());
+    let mut best: Option<(usize, &'static str)> = None;
+    for cand in candidates {
+        let d = edit_distance(word, cand);
+        if d == 0 {
+            continue;
+        }
+        let longest = word.chars().count().max(cand.chars().count());
+        if d > 2 || d * 2 > longest {
+            continue;
+        }
+        if best.is_none_or(|(best_d, _)| d < best_d) {
+            best = Some((d, cand));
+        }
+    }
+    best.map(|(_, cand)| cand)
+}
+
+/// 首位置参数既不在子命令表里、也不是可上报的状态名时，本地给出的报错。
+///
+/// 分两种情况：`stale` / `offline` 名字是对的、只是不能声称（派生状态）；
+/// 其余的列可上报状态、并在有近似候选时补一句「是不是想敲 X」。
+fn unknown_positional(word: &str) -> Failure {
+    let key = word.trim().to_ascii_lowercase().replace('-', "_");
+    let states = reportable_states().join(" ");
+    let quoted = format!("{key:?}");
+    if state::Signal::is_known_name(&key) {
+        return Failure::other(fill(t().derived_state, &[&quoted, &states]));
+    }
+    let base = fill(t().unknown_command, &[&format!("{word:?}"), &states]);
+    match suggest_word(&key) {
+        Some(hit) => Failure::other(format!(
+            "{base}{}",
+            fill(t().did_you_mean, &[&format!("{hit:?}")])
+        )),
+        None => Failure::other(base),
+    }
+}
+
 fn run(args: &[String]) -> Result<(), Failure> {
     // 用户把 --help 写进 hook 命令里是个真实的手滑，而 hook 的 stdout 一个字
     // 都不能有，所以这种情况下帮助信息改走 stderr。`ask` 同理：它也可能被装成
@@ -532,6 +627,11 @@ fn run(args: &[String]) -> Result<(), Failure> {
             if !rest.is_empty() {
                 return Err(Failure::other(fill(t().too_many_args, &[&rest.join(" ")])));
             }
+            // 认不认识，判据共用 `state::Signal::parse`（别名表仍然只有它一份）；
+            // 不认识的多半是打错的子命令或打错的状态名，本地报错比服务端的 400 好读。
+            if state::Signal::parse(state).is_err() {
+                return Err(unknown_positional(state));
+            }
             report(state, &flags)
         }
     }
@@ -610,9 +710,9 @@ impl Endpoint {
 fn classify(err: ureq::Error) -> Failure {
     match err {
         ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::ConnectionRefused => {
-            Failure::not_running(t().app_not_running)
+            Failure::not_running(t().not_running_next)
         }
-        ureq::Error::ConnectionFailed => Failure::not_running(t().app_not_running),
+        ureq::Error::ConnectionFailed => Failure::not_running(t().not_running_next),
         ureq::Error::Timeout(_) => {
             Failure::other(t().request_timeout)
         }
@@ -1483,16 +1583,37 @@ fn run_discover(flags: &Flags) -> Result<(), Failure> {
 /// 别把 config 指回我们的数据目录 —— 这些每条都该由程序保证，而不是靠一段
 /// 自然语言叮嘱一个会自由发挥的模型。
 fn add_agent(flags: &Flags) -> Result<(), Failure> {
-    let required = |value: &Option<String>, option: &str| {
-        value
-            .clone()
-            .ok_or_else(|| Failure::other(fill(t().missing_value, &[option])))
+    // 缺项**一次报全**：只说 `--id 缺少取值` 的话，用户补一个再撞下一个，
+    // 四个必填项要来回四趟。按选项顺序列出来，照抄就能补齐。
+    let missing: Vec<&str> = [
+        ("--id", flags.add_id.is_none()),
+        ("--name", flags.add_name.is_none()),
+        ("--family", flags.add_family.is_none()),
+        ("--config", flags.add_config.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(option, absent)| absent.then_some(option))
+    .collect();
+    if !missing.is_empty() {
+        return Err(Failure::other(fill(
+            t().add_agent_needs,
+            &[&missing.join(" / ")],
+        )));
+    }
+    let (Some(id), Some(name), Some(family), Some(config)) = (
+        flags.add_id.clone(),
+        flags.add_name.clone(),
+        flags.add_family.clone(),
+        flags.add_config.clone(),
+    ) else {
+        // 上面刚查过 missing 为空，这里走不到；写出来只是不 unwrap
+        return Err(Failure::other(fill(t().missing_value, &["--id"])));
     };
     let request = agents::AddRequest {
-        id: required(&flags.add_id, "--id")?,
-        name: required(&flags.add_name, "--name")?,
-        family: required(&flags.add_family, "--family")?,
-        config: required(&flags.add_config, "--config")?,
+        id,
+        name,
+        family,
+        config,
         marker: flags.add_marker.clone(),
         command: flags.add_command.clone(),
     };
@@ -3786,5 +3907,123 @@ mod tests {
         assert_eq!(format_ms(400), "400ms");
         assert_eq!(format_ms(12_000), "12s");
         assert_eq!(format_ms(300_000), "5m");
+    }
+
+    /// 未知的兜底位置参数要在**本地**报错（不 POST 给服务端换回一行 axum 的
+    /// `Failed to deserialize … at line 1 column N`），带候选状态和近似建议。
+    #[test]
+    fn an_unknown_word_is_rejected_locally_with_candidates_and_a_suggestion() {
+        // 差一个字母的 → 建议；离谁都远的 → 宁可不猜
+        assert_eq!(suggest_word("statu"), Some("status"));
+        assert_eq!(suggest_word("char"), Some("chat"));
+        assert_eq!(suggest_word("frobnicate"), None);
+        assert_eq!(suggest_word("login"), None, "不该硬凑一个不相干的候选");
+
+        let err = unknown_positional("statu");
+        let states = reportable_states().join(" ");
+        assert_says_one_of(
+            &err.message,
+            &format!(
+                "{}{}",
+                fill(cli_text::ZH.unknown_command, &["\"statu\"", &states]),
+                fill(cli_text::ZH.did_you_mean, &["\"status\""])
+            ),
+            &format!(
+                "{}{}",
+                fill(cli_text::EN.unknown_command, &["\"statu\"", &states]),
+                fill(cli_text::EN.did_you_mean, &["\"status\""])
+            ),
+        );
+        assert!(err.message.contains("status"), "{}", err.message);
+        assert!(err.message.contains("idle"), "可上报状态该列出来: {}", err.message);
+        assert!(!err.message.contains("Failed to deserialize"), "{}", err.message);
+        assert_eq!(err.code(), EXIT_ERROR);
+    }
+
+    #[test]
+    fn an_unknown_word_without_a_near_candidate_has_no_guess() {
+        let err = unknown_positional("frobnicate");
+        let states = reportable_states().join(" ");
+        assert_says_one_of(
+            &err.message,
+            &fill(cli_text::ZH.unknown_command, &["\"frobnicate\"", &states]),
+            &fill(cli_text::EN.unknown_command, &["\"frobnicate\"", &states]),
+        );
+        assert!(err.message.contains("frobnicate"));
+        assert!(err.message.contains("permission"), "{}", err.message);
+    }
+
+    /// `stale` / `offline` 名字是合法的，只是只能由服务端算、不能被上报 ——
+    /// 它们该拿到「派生状态」那句，而不是「不认识」。
+    #[test]
+    fn derived_states_are_known_but_cannot_be_reported() {
+        let states = reportable_states().join(" ");
+        for (word, canonical) in [("stale", "stale"), ("STALE", "stale"), ("offline", "offline")] {
+            let err = unknown_positional(word);
+            assert_says_one_of(
+                &err.message,
+                &fill(cli_text::ZH.derived_state, &[&format!("\"{canonical}\""), &states]),
+                &fill(cli_text::EN.derived_state, &[&format!("\"{canonical}\""), &states]),
+            );
+        }
+    }
+
+    /// 可上报状态列表从共享的 `state.rs` 现推：加一个可上报状态 / 改别名时这里
+    /// 自动跟上，不再需要在 CLI 抄第二份名单。
+    #[test]
+    fn reportable_states_come_from_the_shared_state_table() {
+        let states = reportable_states();
+        for expected in [
+            "idle", "thinking", "working", "done", "attention", "permission", "error", "off",
+        ] {
+            assert!(states.contains(&expected), "{expected} 该在可上报列表里: {states:?}");
+        }
+        for derived in ["stale", "offline"] {
+            assert!(!states.contains(&derived), "{derived} 是派生状态，不该列为可上报");
+        }
+    }
+
+    #[test]
+    fn not_running_tells_the_user_what_to_do_next() {
+        let err = classify(ureq::Error::ConnectionFailed);
+        assert_eq!(err.code(), EXIT_NOT_RUNNING);
+        assert_says_one_of(
+            &err.message,
+            cli_text::ZH.not_running_next,
+            cli_text::EN.not_running_next,
+        );
+        assert!(err.message.contains("--port"), "{}", err.message);
+        assert!(err.message.contains("diagnose"), "{}", err.message);
+    }
+
+    #[test]
+    fn add_agent_lists_every_missing_required_option_at_once() {
+        let (flags, _) = parse(&["add-agent"]).unwrap();
+        let err = add_agent(&flags).unwrap_err();
+        for option in ["--id", "--name", "--family", "--config"] {
+            assert!(err.message.contains(option), "缺了 {option}: {}", err.message);
+        }
+        // 只缺一个时就只报那一个
+        let (flags, _) = parse(&[
+            "add-agent", "--id", "x", "--name", "X", "--family", "claude-code",
+        ])
+        .unwrap();
+        let err = add_agent(&flags).unwrap_err();
+        // 只看「缺少必填项:」那一段 —— 示例行里四个选项都在，不能拿整句判有无
+        let head = err.message.split("例如").next().and_then(|part| part.split("Example").next()).unwrap_or("");
+        assert!(head.contains("--config"), "{}", err.message);
+        for option in ["--id", "--name", "--family"] {
+            assert!(!head.contains(option), "已给的 {option} 不该出现在缺项里: {}", err.message);
+        }
+    }
+
+    #[test]
+    fn wait_timeout_hints_at_the_flag_to_change() {
+        for text in [cli_text::ZH.chat_wait_timeout, cli_text::EN.chat_wait_timeout] {
+            assert!(
+                text.contains("--timeout") && text.contains("chat read"),
+                "超时提示该给出下一步: {text}"
+            );
+        }
     }
 }
