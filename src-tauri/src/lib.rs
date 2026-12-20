@@ -35,6 +35,7 @@ mod shell;
 mod stage;
 mod state;
 mod stats;
+mod suggest;
 mod sweep;
 mod tray;
 mod uninstall;

@@ -42,6 +42,8 @@ pub struct CliText {
     pub did_you_mean: &'static str,
     /// `{}` 状态名（带引号）、`{}` 可上报状态列表：`stale` / `offline` 这类只能算不能报的
     pub derived_state: &'static str,
+    /// `{}` 收到的智能体名（带引号）、`{}` 可用名单：hook 收到不认识的智能体名
+    pub unknown_agent: &'static str,
 
     // ---- 找端点 ----
     pub app_not_running: &'static str,
@@ -52,6 +54,14 @@ pub struct CliText {
     pub no_token_file: &'static str,
     pub read_port_failed: &'static str,
     pub read_token_failed: &'static str,
+
+    // ---- 机器可读错误里的 hint（JSON 的 `hint` 字段；message 里通常已有完整句子）----
+    pub hint_start_app: &'static str,
+    pub hint_restart_auth: &'static str,
+    pub hint_start_chat_service: &'static str,
+    pub hint_chat_configure: &'static str,
+    pub hint_retry_later: &'static str,
+    pub hint_wait_longer: &'static str,
 
     // ---- HTTP ----
     pub request_timeout: &'static str,
@@ -250,6 +260,18 @@ pub struct CliText {
     // ---- 帮助 ----
     /// 两个 `{}`：版本号、智能体名单
     pub help: &'static str,
+    /// 某个子命令的简短帮助（`signalhub <命令> --help`）—— 给智能体省上下文：
+    /// 只想知道 `chat send` 怎么用，不必读完整份 130 行
+    pub help_chat: &'static str,
+    pub help_ask: &'static str,
+    pub help_run: &'static str,
+    pub help_install: &'static str,
+    pub help_hook: &'static str,
+    pub help_query: &'static str,
+    pub help_add_agent: &'static str,
+    pub help_discover: &'static str,
+    /// 子命令帮助末尾那一行：回头去哪看全部
+    pub help_footer: &'static str,
 }
 
 pub const ZH: CliText = CliText {
@@ -268,6 +290,7 @@ pub const ZH: CliText = CliText {
     unknown_command: "不认识的命令或状态 {}；可上报的状态: {}；其余子命令用 --help 看",
     did_you_mean: "；是不是想敲 {}？",
     derived_state: "{} 是聚合算出来的状态，不能上报；可上报的状态: {}",
+    unknown_agent: "不认识的智能体 {}；可用的有 {}（内置的加上 ~/.signalhub/agents.json 里的自定义）",
 
     app_not_running: "SignalHub 没有在运行",
     not_running_next: "SignalHub 没有在运行。先启动它（菜单栏托盘里的 SignalHub 图标）；若它其实在跑，确认 --port 与它监听的端口一致，或用 signalhub diagnose 排查",
@@ -275,6 +298,13 @@ pub const ZH: CliText = CliText {
     no_token_file: "{}（找不到 ~/.signalhub/token；同上，重启 app 或等它自查补写）",
     read_port_failed: "读取端口失败: {}",
     read_token_failed: "读取 token 失败: {}",
+
+    hint_start_app: "启动 SignalHub（菜单栏托盘图标）；若已在跑，确认 --port 或运行 signalhub diagnose",
+    hint_restart_auth: "重启 SignalHub 让它重写 port / token，再试一次",
+    hint_start_chat_service: "在 设置 → 连接 → Call Me 里启动本机服务，再重试",
+    hint_chat_configure: "在 设置 → 连接 → Call Me 里填好地址和令牌，并启动本机服务",
+    hint_retry_later: "稍后再试；服务端限流时按 message 里的秒数等待",
+    hint_wait_longer: "加大 --timeout，或用 chat read 直接看现有消息",
 
     request_timeout: "请求超时 —— app 可能在运行但卡住了",
     request_failed: "请求失败: {}",
@@ -454,7 +484,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   --group <name>    归属的组，默认 default。多分组时灯上每组一块牌
   --message <text>  悬停提示文本
   --ttl <时长>      覆盖默认过期时间，如 30s / 5m / 1h / 90（裸数字按秒）
-  --json            status 输出原始 JSON；chat send 输出 JSON（ok / room / seq）
+  --json            status / watch 输出原始 JSON；chat send 输出 JSON（ok / room / seq）
   --dry-run         install / uninstall 只打印将要做的改动，不写文件
   --interval <时长>  watch 的轮询间隔，默认 500ms
   --until <状态>     watch 等到聚合变成该状态就退出 0（如 --until done）
@@ -474,7 +504,7 @@ signalhub {} —— 桌面悬浮状态灯的上报客户端
   --limit <n>        chat：这一页最多几条，默认 100、上限 200
   --chat-url <url>   chat：留言服务地址，缺省读设置里的 Call Me
   --chat-token <t>   chat：那个服务的令牌，缺省读设置（写在命令行上会被 ps 看到）
-  -h, --help        显示本帮助
+  -h, --help        显示本帮助；写在子命令后只看那一条（如 signalhub chat --help）
   -V, --version     显示版本
 
 ask 的选项:
@@ -497,6 +527,10 @@ ask 的选项:
 
   run 是唯一例外：它把被包命令的退出码原样传出去。包一层不能改被包命令的语义，
   否则 CI 里 `signalhub run -- make test` 会永远是绿的。
+
+  带 --json（或 chat 的 --format json）的调用失败时，stdout 只输出一行 JSON：
+  {\"ok\":false,\"code\":\"…\",\"message\":\"…\",\"hint\":\"…\"}（hint 可有可无），
+  退出码不变；稳定错误码表见 docs/api.md §3.2。
 
 通用适配（signalhub run）:
   任何跑在终端里的工具都能这么接，不需要知道它自己的 hook 格式：
@@ -551,6 +585,189 @@ ask 的选项:
   （Goose 例外：它是插件，装的是自己的目录，不碰你的共享配置。）
 ",
 
+    help_chat: "\
+signalhub chat —— 多智能体共用的聊天室（send / read / wait）
+
+用法:
+  signalhub chat send --room <房间> --as <名字> \"<正文>\" [--json]
+  signalhub chat read --room <房间> [--as <名字>] [--after <seq>] [--limit <n>] [--format text|prompt|json]
+  signalhub chat wait --room <房间> [--as <名字>] [--after <seq>] [--timeout <时长>] [--format text|prompt|json]
+
+选项:
+  --room <name>      房间名（不含空格，用 - 或 _）
+  --as <name>        send 必填；read / wait 用于 prompt 里那句「你是谁」
+  --after <seq>      只看比这个游标新的（read 缺省给最近一页；wait 缺省从当前最新开始等）
+  --limit <n>        read 每页最多几条，默认 100、上限 200
+  --timeout <时长>   wait 的等待上限，默认 10m；超时退出 1
+  --interval <时长>  wait 的轮询间隔，默认 1s
+  --format <fmt>     text（默认，一行一条）/ prompt（给智能体的一段）/ json（原样数据）
+  --json             send 输出一行 JSON：{\"ok\":true,\"room\":\"…\",\"seq\":N}（等价 --format json）
+  --chat-url <url>   覆盖留言服务地址（缺省读设置，或 SIGNALHUB_CHAT_URL）
+  --chat-token <t>   覆盖令牌（缺省读设置，或 SIGNALHUB_CHAT_TOKEN；写在命令行上会被 ps 看到）
+
+示例:
+  signalhub chat send --room dev --as claude \"接口改完了，@codex 补测试\"
+  signalhub chat send --room dev --as claude \"…\" --json
+  signalhub chat read --room dev --format prompt
+  signalhub chat wait --room dev --as claude --timeout 5m
+
+说明:
+  房间挂在留言服务上（设置 → 连接 → Call Me），不是 app 的状态端口；先在那边填好
+  地址和令牌，并启动本机服务。没有回合机制：谁都能说，靠 prompt 里的规矩兜着。
+  带 --json / --format json 的调用失败时 stdout 输出一行
+  {\"ok\":false,\"code\":\"…\",\"message\":\"…\",\"hint\":\"…\"}（错误码见 docs/api.md §3.2）。
+",
+
+    help_ask: "\
+signalhub ask —— 从灯上审批：阻塞地问用户一句，按退出码处理
+
+用法:
+  signalhub ask [选项]
+  signalhub ask <智能体> --stdin --format claude    # 装进 hook 里的命令式审批
+
+选项:
+  --stdin           从 stdin 读智能体的 hook payload（命令式审批用这个）
+  --tool <name>     这次调用是什么工具（默认 ask）
+  --detail <text>   要问用户的那一行（没有 --stdin 时必填；太长会被截断，截断的只能拒绝）
+  --target <word>   牌上的短词，默认从 detail 里取第一个实词
+  --danger <key>    危险分类：delete / force-push / rewrite / sql / pipe-shell / disk / privilege / permissions
+  --format <fmt>    claude（Claude Code 的 hook 应答）/ json（中立的 {\"decision\":…}）/ text（默认，看退出码）
+
+退出码:
+  0 允许    10 用户拒绝（stdout 是拒绝理由）    11 没拿到决定（没人点 / 超时 / 开关关着）
+
+说明:
+  开关是设置 → 接入页的「从灯上审批」，默认关。别给 ask 加 --never-fail：它会把
+  10 压成 0，等于把拒绝说成允许，所以这条命令自己会忽略它。
+  装上审批 hook：signalhub install approve <智能体>（见 signalhub install --help）。
+",
+
+    help_run: "\
+signalhub run —— 把任何终端命令包起来上报（通用适配）
+
+用法:
+  signalhub run [选项] -- <命令> [参数…]
+
+选项:
+  --agent <name>    上报方名字（用于 UI 归因）
+  --session <id>    会话标识，默认 default
+  --group <name>    归属的组，默认 default
+  --cwd <path>      项目路径
+  --message <text>  悬停提示文本
+
+行为:
+  开始前报 working，运行中每 20 秒续期，退出后报 done（退出码 0）或 error（非零）。
+  stdout / stderr 原样透传；SignalHub 没在跑时命令照跑。
+  退出码就是被包命令自己的退出码（唯一不按 signalhub 退出码表来的子命令）。
+  -- 之后的一切原样交给被包命令，不会被当成 signalhub 的选项。
+
+示例:
+  signalhub run --agent aider -- aider --model sonnet
+  signalhub run --group ci -- make test
+",
+
+    help_install: "\
+signalhub install / uninstall —— 把 hook 写进智能体的配置文件
+
+用法:
+  signalhub install hooks <智能体> [--http] [--approve] [--dry-run]
+  signalhub install approve <智能体> [--http] [--dry-run]
+  signalhub uninstall hooks <智能体> [--dry-run]
+
+说明:
+  写之前自动备份，只动 hooks 这一个键（Goose 例外：装的是它自己的目录）。
+  默认命令式：hook 调 signalhub hook <智能体>。
+  --http 改用 HTTP 上报（不需要命令，应用要在跑；Claude Code / CSC 支持）。
+  --approve 装「从灯上审批」的 HTTP 版（隐含 --http）；装完还要在设置 → 接入页
+  打开「从灯上审批」开关 —— 它是默认关的，而且是真正的闸门。
+  --dry-run 只打印将要做的改动，不写文件。
+
+install approve: 装命令式审批（hook 调 signalhub ask <智能体> --stdin --format claude，
+token 不写进配置）；加 --http 用老的 HTTP 式。
+
+智能体: 内置名见 signalhub --help 的 Agents 一节；自定义 id 来自 ~/.signalhub/agents.json。
+写错名字会当场报错并给出近似建议。
+",
+
+    help_hook: "\
+signalhub hook —— 上报模式的 hook 入口（由智能体的配置调用，一般不用手敲）
+
+用法:
+  signalhub hook <智能体> < payload.json
+
+说明:
+  从 stdin 读智能体 hook 的 JSON 并上报；事件表按智能体家族走（自定义预设按它的
+  family 走同一张表）。hook 模式隐含 --never-fail：任何错误退出码都是 0，诊断写进
+  stderr 和 hooks.log，绝不弄坏调用它的智能体。stdout 只在「聊天室有 @ 你的新话」时
+  输出回注 JSON，其余一律为空（Gemini 例外：无话可说时打 {}）。
+  智能体名写错会被明确报出来（含可用名单与近似建议），不会静默忽略。
+",
+
+    help_query: "\
+signalhub status|watch|clear|monitor|on|off —— 查询与全局控制
+
+用法:
+  signalhub status [--json]                       查询当前聚合状态
+  signalhub watch [--until <状态>] [--timeout <时长>] [--interval <时长>] [--json]
+                                                  跟随状态变化：--until 等到就退出 0，超时退出 1
+  signalhub clear --session <id>                  清除某个会话
+  signalhub monitor on|off                        全局暂停 / 恢复监控
+  signalhub on | off                              monitor 的简写
+
+选项:
+  --session <id>    clear 要清哪个会话
+  --until <状态>    watch 等到聚合变成该状态就退出 0（可等 stale / offline 这类派生状态）
+  --timeout <时长>  watch 的等待上限，超时退出 1
+  --interval <时长> watch 的轮询间隔，默认 500ms
+  --json            status 输出原始 JSON；watch 每次变化输出一行 JSON（可回放）
+  --port <n>        覆盖端口自动发现
+
+说明:
+  watch 只在状态变化时输出；提示走 stderr，所以 `signalhub watch > 日志` 是干净的时间线。
+  带 --json 时失败会在 stdout 输出一行 {\"ok\":false,\"code\":\"…\",\"message\":\"…\"}。
+",
+
+    help_add_agent: "\
+signalhub add-agent —— 校验并追加一条自定义智能体预设（写进 ~/.signalhub/agents.json）
+
+用法:
+  signalhub add-agent --id <id> --name <名字> --family <家族> --config <路径> [选项]
+
+必填:
+  --id <id>        预设 id（--agent / 上报时的名字；小写 + 连字符，不能和内置重名）
+  --name <name>    界面上显示的名字
+  --family <name>  和哪一家同构（内置里能往共享 JSON 插 hook 的那几家，清单见设置 → 接入页）
+  --config <path>  你自己的 hook 配置文件路径（相对主目录或绝对路径）
+
+可选:
+  --marker <path>  判断装没装的目录痕迹
+  --command <name> PATH 上的命令名
+  --replace        同 id 已存在且内容不同时覆盖（默认拒绝）
+
+示例:
+  signalhub add-agent --id my-agent --name MyAgent --family claude-code --config .myagent/settings.json
+  signalhub install hooks my-agent
+",
+
+    help_discover: "\
+signalhub diagnose / discover —— 排查与只读扫描
+
+用法:
+  signalhub diagnose [智能体]                  打印一段排查文本（接不上时先跑它）
+  signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体，给未知名目录预设草稿
+
+选项:
+  --json        discover 输出 JSON
+  --root <目录> discover 扫哪个目录，默认主目录
+
+说明:
+  diagnose 的文本和设置页「复制诊断信息」是同一份；位置参数只看内置名，自定义预设
+  按内置去查会显示错误的配置路径，所以明确拒绝。
+  discover 只扫描、不写入；命令草稿只是建议，确认后自己执行。
+",
+
+    help_footer: "完整帮助（全部命令与选项）：signalhub --help",
+
 };
 
 pub const EN: CliText = CliText {
@@ -569,6 +786,7 @@ pub const EN: CliText = CliText {
     unknown_command: "Unknown command or state {}; reportable states: {}; see --help for other subcommands",
     did_you_mean: "; did you mean {}?",
     derived_state: "{} is an aggregate-derived state and cannot be reported; reportable states: {}",
+    unknown_agent: "Unknown agent {}; available: {} (built-ins plus custom presets in ~/.signalhub/agents.json)",
 
     app_not_running: "SignalHub is not running",
     not_running_next: "SignalHub is not running. Start it first (SignalHub icon in the menu bar tray); if it is already running, check that --port matches the port it listens on, or run signalhub diagnose",
@@ -576,6 +794,13 @@ pub const EN: CliText = CliText {
     no_token_file: "{} (no ~/.signalhub/token; same as above — restart the app, or wait for its own check)",
     read_port_failed: "Could not read the port: {}",
     read_token_failed: "Could not read the token: {}",
+
+    hint_start_app: "Start SignalHub (menu bar tray icon); if it is already running, check --port or run signalhub diagnose",
+    hint_restart_auth: "Restart SignalHub so it rewrites port / token, then retry",
+    hint_start_chat_service: "Start the local service under Settings -> Connectors -> Call Me, then retry",
+    hint_chat_configure: "Fill in the URL and token under Settings -> Connectors -> Call Me, and start the local service",
+    hint_retry_later: "Retry later; when rate-limited, wait the seconds named in message",
+    hint_wait_longer: "Raise --timeout, or use chat read to see existing messages now",
 
     request_timeout: "Request timed out — the app may be running but stuck",
     request_failed: "Request failed: {}",
@@ -758,7 +983,7 @@ Options:
   --group <name>    Group to file this under; default default. One sign per group
   --message <text>  Tooltip text
   --ttl <dur>       Override the default expiry, e.g. 30s / 5m / 1h / 90 (bare = seconds)
-  --json            status prints raw JSON; chat send prints JSON (ok / room / seq)
+  --json            status / watch print raw JSON; chat send prints JSON (ok / room / seq)
   --dry-run         install / uninstall only print what they would change
   --interval <dur>  watch polling interval, default 500ms
   --until <state>   watch exits 0 once the aggregate becomes that state
@@ -779,7 +1004,7 @@ Options:
   --chat-url <url>  chat: Call Me server URL; defaults to Settings
   --chat-token <t>  chat: that server's token; defaults to Settings (a flag is
                     visible in ps, so prefer the default)
-  -h, --help        Show this help
+  -h, --help        Show this help; after a subcommand, show only that one (e.g. signalhub chat --help)
   -V, --version     Show the version
 
 ask options:
@@ -804,6 +1029,10 @@ Exit codes:
   run is the one exception: it passes the wrapped command's exit code straight
   through. Wrapping must not change what the command means, or
   `signalhub run -- make test` in CI would always be green.
+
+  When a call with --json (or chat's --format json) fails, stdout is a single JSON
+  line: {\"ok\":false,\"code\":\"…\",\"message\":\"…\",\"hint\":\"…\"} (hint may be absent);
+  the exit code is unchanged. Stable error codes are in docs/api.md §3.2.
 
 Wrapping any command (signalhub run):
   Any tool that runs in a terminal can be hooked up this way — no need to know its
@@ -869,6 +1098,203 @@ Agents: {}
   touches the hooks key. (Goose is the exception: it is a plugin, so we install
   into its own directory and leave your shared config alone.)
 ",
+
+    help_chat: "\
+signalhub chat — a room several agents share (send / read / wait)
+
+Usage:
+  signalhub chat send --room <room> --as <name> \"<text>\" [--json]
+  signalhub chat read --room <room> [--as <name>] [--after <seq>] [--limit <n>] [--format text|prompt|json]
+  signalhub chat wait --room <room> [--as <name>] [--after <seq>] [--timeout <dur>] [--format text|prompt|json]
+
+Options:
+  --room <name>      room name (no spaces; use - or _)
+  --as <name>        required for send; for read / wait it fills \"who you are\" in prompt
+  --after <seq>      only what is newer than this cursor (read defaults to the latest page;
+                     wait defaults to waiting from the current newest)
+  --limit <n>        max messages per page for read, default 100, max 200
+  --timeout <dur>    wait's deadline, default 10m; exits 1 when it runs out
+  --interval <dur>   wait polling interval, default 1s
+  --format <fmt>     text (default, one line each) / prompt (a block for the agent) / json (raw data)
+  --json             send prints one JSON line: {\"ok\":true,\"room\":\"…\",\"seq\":N} (same as --format json)
+  --chat-url <url>   override the Call Me server URL (default from Settings, or SIGNALHUB_CHAT_URL)
+  --chat-token <t>   override the token (default from Settings, or SIGNALHUB_CHAT_TOKEN; a flag is visible in ps)
+
+Examples:
+  signalhub chat send --room dev --as claude \"API done, @codex add tests\"
+  signalhub chat send --room dev --as claude \"…\" --json
+  signalhub chat read --room dev --format prompt
+  signalhub chat wait --room dev --as claude --timeout 5m
+
+Notes:
+  Rooms live on the Call Me server (Settings -> Connectors -> Call Me), not on the app's
+  state port: fill in the URL and token there and start the local service first.
+  There is no turn-taking: anyone may speak; the prompt rules and the hourly cap keep
+  agents civil. When a call with --json / --format json fails, stdout is one line:
+  {\"ok\":false,\"code\":\"…\",\"message\":\"…\",\"hint\":\"…\"} (codes in docs/api.md §3.2).
+",
+
+    help_ask: "\
+signalhub ask — approval from the lamp: block and ask the user, decide by exit code
+
+Usage:
+  signalhub ask [options]
+  signalhub ask <agent> --stdin --format claude    # command-mode approval inside a hook
+
+Options:
+  --stdin           Read an agent's hook payload from stdin (command-mode approval)
+  --tool <name>     What tool this call is (default ask)
+  --detail <text>   The line to show the user (required without --stdin; too long is
+                    truncated, and a truncated detail can only be denied)
+  --target <word>   The short word on the sign; defaults to the first real word of detail
+  --danger <key>    Danger kind: delete / force-push / rewrite / sql / pipe-shell / disk / privilege / permissions
+  --format <fmt>    claude (Claude Code's hook reply) / json (neutral {\"decision\":…}) / text (default: read the exit code)
+
+Exit codes:
+  0 allow    10 user denied (stdout carries the deny message)    11 no decision (nobody clicked / timed out / switch off)
+
+Notes:
+  The switch is \"Approve from the lamp\" on the Connect page, off by default.
+  Do not add --never-fail to ask: it would squash 10 into 0, reporting a deny as an
+  allow, so the command ignores it entirely.
+  Install the approval hook: signalhub install approve <agent> (see signalhub install --help).
+",
+
+    help_run: "\
+signalhub run — wrap any terminal command and report for it (universal adapter)
+
+Usage:
+  signalhub run [options] -- <command> [args…]
+
+Options:
+  --agent <name>    Reporter name (used for attribution in the UI)
+  --session <id>    Session identifier, default default
+  --group <name>    Group to file this under; default default
+  --cwd <path>      Project path
+  --message <text>  Tooltip text
+
+Behavior:
+  Reports working before it starts, renews every 20 seconds, reports done (exit 0) or
+  error (non-zero) when it exits. stdout / stderr pass straight through; if SignalHub
+  is not running the command still runs.
+  The exit code is the wrapped command's own (the one subcommand outside signalhub's
+  exit code table). Everything after -- goes to the wrapped command untouched.
+
+Examples:
+  signalhub run --agent aider -- aider --model sonnet
+  signalhub run --group ci -- make test
+",
+
+    help_install: "\
+signalhub install / uninstall — write hooks into an agent's config file
+
+Usage:
+  signalhub install hooks <agent> [--http] [--approve] [--dry-run]
+  signalhub install approve <agent> [--http] [--dry-run]
+  signalhub uninstall hooks <agent> [--dry-run]
+
+Notes:
+  Each file is backed up first and only the hooks key is touched (Goose is the
+  exception: we install into its own directory).
+  Default is command mode: the hook calls signalhub hook <agent>.
+  --http uses the HTTP mode instead (no command needed; the app must be running;
+  Claude Code and CSC support it).
+  --approve installs \"Approve from the lamp\" in HTTP mode (implies --http); after
+  installing, turn on the \"Approve from the lamp\" switch on the Connect page — it is
+  off by default and is the real gate.
+  --dry-run only prints what would change, writing nothing.
+
+install approve: command-mode approval (the hook calls signalhub ask <agent> --stdin
+--format claude; the token stays out of the config); add --http for the old HTTP mode.
+
+Agent: a built-in name (see Agents in signalhub --help) or a custom id from
+~/.signalhub/agents.json. A mistyped name fails right away with a suggestion.
+",
+
+    help_hook: "\
+signalhub hook — the hook entry point for reporting (called by agent configs; rarely typed)
+
+Usage:
+  signalhub hook <agent> < payload.json
+
+Notes:
+  Reads an agent hook's JSON from stdin and reports it; the event table follows the
+  agent's family (a custom preset uses its family's table).
+  Hook mode implies --never-fail: every error exits 0 and diagnostics go to stderr and
+  hooks.log, so the hook can never break the agent that calls it. stdout stays empty
+  except for the chat re-injection JSON when a room has @you messages (Gemini gets {}
+  when there is nothing to say).
+  An unknown agent name is reported explicitly (with available names and a suggestion)
+  rather than silently ignored.
+",
+
+    help_query: "\
+signalhub status|watch|clear|monitor|on|off — queries and global controls
+
+Usage:
+  signalhub status [--json]                       Query the current aggregate state
+  signalhub watch [--until <state>] [--timeout <dur>] [--interval <dur>] [--json]
+                                                  Follow changes: --until exits 0 when reached; timeout exits 1
+  signalhub clear --session <id>                  Clear a session
+  signalhub monitor on|off                        Pause / resume monitoring globally
+  signalhub on | off                              Shorthand for monitor
+
+Options:
+  --session <id>    which session clear drops
+  --until <state>   watch exits 0 once the aggregate becomes that state (derived states
+                    such as stale / offline can be waited for too)
+  --timeout <dur>   watch's deadline; exits 1 when it runs out
+  --interval <dur>  watch polling interval, default 500ms
+  --json            status prints raw JSON; watch prints one JSON line per change (replayable)
+  --port <n>        Override port auto-discovery
+
+Notes:
+  watch prints only on change; hints go to stderr, so `signalhub watch > log` is a clean
+  timeline. With --json, a failure prints one line {\"ok\":false,\"code\":\"…\",\"message\":\"…\"} on stdout.
+",
+
+    help_add_agent: "\
+signalhub add-agent — validate and append a custom agent preset (~/.signalhub/agents.json)
+
+Usage:
+  signalhub add-agent --id <id> --name <name> --family <family> --config <path> [options]
+
+Required:
+  --id <id>         preset id (the --agent / reported name; lowercase + hyphens, no built-in clash)
+  --name <name>     display name in the UI
+  --family <name>   which built-in family it mirrors (those that write hooks into a shared
+                    JSON config; see the Connect page for the list)
+  --config <path>   path to your own hook config file (relative to home, or absolute)
+
+Optional:
+  --marker <path>   directory whose presence means installed
+  --command <name>  executable name on PATH
+  --replace         overwrite an existing id when contents differ (refused by default)
+
+Examples:
+  signalhub add-agent --id my-agent --name MyAgent --family claude-code --config .myagent/settings.json
+  signalhub install hooks my-agent
+",
+
+    help_discover: "\
+signalhub diagnose / discover — troubleshooting and read-only scanning
+
+Usage:
+  signalhub diagnose [agent]                  Print a troubleshooting block (run this first)
+  signalhub discover [--json] [--root <dir>]  Read-only scan of installed agents, with preset drafts
+
+Options:
+  --json        discover prints JSON
+  --root <dir>  directory for discover to scan, default home
+
+Notes:
+  diagnose prints the same text as \"Copy diagnostics\" in Settings; its positional
+  argument takes built-in names only (a custom preset would be looked up along the
+  built-in paths and show wrong config paths, so it is refused).
+  discover scans only and writes nothing; command drafts are suggestions to run yourself.
+",
+
+    help_footer: "Full help (all commands and options): signalhub --help",
 
 };
 
@@ -1022,12 +1448,19 @@ mod tests {
             ("unknown_command", t.unknown_command),
             ("did_you_mean", t.did_you_mean),
             ("derived_state", t.derived_state),
+            ("unknown_agent", t.unknown_agent),
             ("app_not_running", t.app_not_running),
             ("not_running_next", t.not_running_next),
             ("no_port_file", t.no_port_file),
             ("no_token_file", t.no_token_file),
             ("read_port_failed", t.read_port_failed),
             ("read_token_failed", t.read_token_failed),
+            ("hint_start_app", t.hint_start_app),
+            ("hint_restart_auth", t.hint_restart_auth),
+            ("hint_start_chat_service", t.hint_start_chat_service),
+            ("hint_chat_configure", t.hint_chat_configure),
+            ("hint_retry_later", t.hint_retry_later),
+            ("hint_wait_longer", t.hint_wait_longer),
             ("request_timeout", t.request_timeout),
             ("request_failed", t.request_failed),
             ("read_response_failed", t.read_response_failed),
@@ -1145,6 +1578,15 @@ mod tests {
             ("chat_take_finish", t.chat_take_finish),
             ("chat_take_nudge", t.chat_take_nudge),
             ("help", t.help),
+            ("help_chat", t.help_chat),
+            ("help_ask", t.help_ask),
+            ("help_run", t.help_run),
+            ("help_install", t.help_install),
+            ("help_hook", t.help_hook),
+            ("help_query", t.help_query),
+            ("help_add_agent", t.help_add_agent),
+            ("help_discover", t.help_discover),
+            ("help_footer", t.help_footer),
         ]
     }
 

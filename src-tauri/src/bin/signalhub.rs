@@ -128,6 +128,11 @@ mod chatwatch;
 #[path = "../mention.rs"]
 mod mention;
 
+// 「是不是想敲 X？」的近似匹配。与 lib.rs 同源（`hooks::Preset::parse` 也用它），
+// 阈值只有一份 —— CLI 这里用于子命令 / 状态名 / 选项名 / 智能体名四类建议。
+#[path = "../suggest.rs"]
+mod suggest;
+
 use cli_text::{fill, text as cli_text_for, CliText};
 use config::Lang;
 
@@ -156,6 +161,9 @@ const EXIT_NOT_RUNNING: u8 = 3;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let never_fail = never_fail(&args);
+    // 机器可读输出模式要在解析之前判断：参数解析本身失败时（未知选项 / 坏取值）
+    // 也得按同一种形状报出去。判据在 `machine_errors`。
+    let machine = machine_errors(&args);
 
     let code = match run(&args) {
         Ok(()) => EXIT_OK,
@@ -163,7 +171,12 @@ fn main() -> ExitCode {
             // 空 message = 这是 `run` 传出来的被包命令退出码，不是我们的错误 ——
             // 被包命令自己的输出已经说明了一切，不该再补一句「signalhub: 」
             if !failure.message.is_empty() {
-                eprintln!("signalhub: {}", failure.message);
+                if machine {
+                    // stdout 一行 JSON；stderr 不再重复一遍人话，免得两边拼出两套说法
+                    println!("{}", failure.json_line());
+                } else {
+                    eprintln!("signalhub: {}", failure.message);
+                }
             }
             failure.code()
         }
@@ -192,6 +205,12 @@ fn never_fail(args: &[String]) -> bool {
 #[derive(Debug)]
 struct Failure {
     message: String,
+    /// 稳定的机器可读错误码（snake_case；表在 docs/api.md §3.2）。
+    /// `other` 兜底给 `"error"`；参数、连接、服务端等主要路径各有明确的值。
+    code: &'static str,
+    /// 机器可读输出里的下一步（`hint` 字段）。人读的 message 里通常已有完整句子，
+    /// hint 是更短的一条动作；没有下一步时为空。
+    hint: Option<&'static str>,
     not_running: bool,
     /// 服务端**明确拒绝**了这次请求（401 / 403）。
     ///
@@ -213,21 +232,76 @@ struct Failure {
 
 impl Failure {
     fn other(message: impl Into<String>) -> Self {
-        Self { message: message.into(), not_running: false, rejected: false, passthrough: None }
+        Self::coded("error", message)
+    }
+
+    /// 带稳定错误码的失败。`code` 必须与 docs/api.md §3.2 的表里某一项一致 ——
+    /// 那是给脚本和智能体分支判断用的契约，别随手造一个只出现一次的名字。
+    fn coded(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code,
+            hint: None,
+            not_running: false,
+            rejected: false,
+            passthrough: None,
+        }
     }
 
     fn not_running(message: impl Into<String>) -> Self {
-        Self { message: message.into(), not_running: true, rejected: false, passthrough: None }
+        Self {
+            message: message.into(),
+            code: "not_running",
+            hint: None,
+            not_running: true,
+            rejected: false,
+            passthrough: None,
+        }
     }
 
     /// 认证被拒：请求**确定没被处理**，重读一次端点值得。
     fn rejected(message: impl Into<String>) -> Self {
-        Self { message: message.into(), not_running: false, rejected: true, passthrough: None }
+        Self {
+            message: message.into(),
+            code: "unauthorized",
+            hint: None,
+            not_running: false,
+            rejected: true,
+            passthrough: None,
+        }
     }
 
     /// 把退出码原样传出去（见字段注释）。
     fn passthrough(code: u8) -> Self {
-        Self { message: String::new(), not_running: false, rejected: false, passthrough: Some(code) }
+        Self {
+            message: String::new(),
+            code: "error",
+            hint: None,
+            not_running: false,
+            rejected: false,
+            passthrough: Some(code),
+        }
+    }
+
+    /// 补一条机器可读的下一步（JSON 的 `hint` 字段）。人读输出不看它。
+    fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    /// 失败时 stdout 上的那一行 JSON：`{"ok":false,"code":"…","message":"…"}`，
+    /// 有下一步时多一个 `"hint"`。**一行**（不 pretty-print）—— 调用方按行读，
+    /// 和 `chat send --json` 的成功形状（`ok / room / seq`）对齐。
+    fn json_line(&self) -> String {
+        let mut body = json!({
+            "ok": false,
+            "code": self.code,
+            "message": self.message,
+        });
+        if let Some(hint) = self.hint {
+            body["hint"] = json!(hint);
+        }
+        body.to_string()
     }
 
     fn code(&self) -> u8 {
@@ -320,7 +394,7 @@ fn take_value(args: &[String], index: &mut usize, name: &str) -> Result<String, 
     *index += 1;
     args.get(*index)
         .cloned()
-        .ok_or_else(|| Failure::other(fill(t().missing_value, &[name])))
+        .ok_or_else(|| Failure::coded("missing_value", fill(t().missing_value, &[name])))
 }
 
 impl Flags {
@@ -349,7 +423,10 @@ impl Flags {
                 "--port" => {
                     let raw = take_value(args, &mut index, "--port")?;
                     flags.port = Some(raw.parse().map_err(|_| {
-                        Failure::other(fill(t().port_not_number, &[&format!("{raw:?}")]))
+                        Failure::coded(
+                            "invalid_argument",
+                            fill(t().port_not_number, &[&format!("{raw:?}")]),
+                        )
                     })?);
                 }
                 "--json" => flags.json = true,
@@ -391,13 +468,19 @@ impl Flags {
                 "--after" => {
                     let raw = take_value(args, &mut index, "--after")?;
                     flags.after = Some(raw.trim().parse().map_err(|_| {
-                        Failure::other(fill(t().bad_number, &[&format!("--after {raw:?}")]))
+                        Failure::coded(
+                            "invalid_argument",
+                            fill(t().bad_number, &[&format!("--after {raw:?}")]),
+                        )
                     })?);
                 }
                 "--limit" => {
                     let raw = take_value(args, &mut index, "--limit")?;
                     flags.limit = Some(raw.trim().parse().map_err(|_| {
-                        Failure::other(fill(t().bad_number, &[&format!("--limit {raw:?}")]))
+                        Failure::coded(
+                            "invalid_argument",
+                            fill(t().bad_number, &[&format!("--limit {raw:?}")]),
+                        )
                     })?);
                 }
                 "--chat-url" => {
@@ -415,7 +498,7 @@ impl Flags {
                     break;
                 }
                 other if other.starts_with("--") => {
-                    return Err(Failure::other(fill(t().unknown_option, &[other])));
+                    return Err(unknown_option(other));
                 }
                 other => positional.push(other.to_string()),
             }
@@ -445,10 +528,12 @@ fn parse_ttl(raw: &str) -> Result<u64, Failure> {
     let value: u64 = digits
         .trim()
         .parse()
-        .map_err(|_| Failure::other(fill(t().bad_duration, &[&format!("{raw:?}")])))?;
-    value
-        .checked_mul(per_unit)
-        .ok_or_else(|| Failure::other(fill(t().duration_too_big, &[&format!("{raw:?}")])))
+        .map_err(|_| {
+            Failure::coded("invalid_argument", fill(t().bad_duration, &[&format!("{raw:?}")]))
+        })?;
+    value.checked_mul(per_unit).ok_or_else(|| {
+        Failure::coded("invalid_argument", fill(t().duration_too_big, &[&format!("{raw:?}")]))
+    })
 }
 
 /// 子命令名单，给「是不是想敲 X」当候选。多一个 / 少一个是文案问题，
@@ -471,6 +556,126 @@ const COMMAND_NAMES: &[&str] = &[
     "add-agent",
 ];
 
+/// 全部长选项：(名字, 是否带取值)。
+///
+/// 和 `Flags::parse` 的 match 臂必须同步（加选项时两边都改）。它服务于三件
+/// 「正式解析之前」就要知道的事：未知选项的近似建议候选、`--help` 该打印哪一条
+/// 子命令帮助、以及失败时要不要输出 JSON 信封（`machine_errors`）。放在一张表里，
+/// 免得三处各抄一份名单、然后某天只改了一处。
+const LONG_OPTIONS: &[(&str, bool)] = &[
+    ("--session", true),
+    ("--agent", true),
+    ("--source", true),
+    ("--cwd", true),
+    ("--group", true),
+    ("--message", true),
+    ("--ttl", true),
+    ("--port", true),
+    ("--json", false),
+    ("--root", true),
+    ("--dry-run", false),
+    ("--http", false),
+    ("--approve", false),
+    ("--interval", true),
+    ("--timeout", true),
+    ("--until", true),
+    ("--id", true),
+    ("--name", true),
+    ("--family", true),
+    ("--config", true),
+    ("--marker", true),
+    ("--command", true),
+    ("--replace", false),
+    ("--stdin", false),
+    ("--tool", true),
+    ("--detail", true),
+    ("--target", true),
+    ("--danger", true),
+    ("--format", true),
+    ("--room", true),
+    ("--as", true),
+    ("--after", true),
+    ("--limit", true),
+    ("--chat-url", true),
+    ("--chat-token", true),
+    ("--never-fail", false),
+    ("--help", false),
+    ("--version", false),
+];
+
+/// 在正式解析之前从原始参数里扫出来的东西。
+#[derive(Debug, Default)]
+struct Scan<'a> {
+    /// 第一个位置参数（子命令或状态名）
+    command: Option<&'a str>,
+    /// 第二个位置参数（chat 的 send/read/wait、install 的 hooks/approve……）
+    subcommand: Option<&'a str>,
+    json_flag: bool,
+    format_json: bool,
+}
+
+/// 像 `Flags::parse` 那样走一遍参数，但**遇到坏参数不报错**，只回答「这条命令是
+/// 什么、要不要 JSON」。`--` 之后不是我们的参数，停。
+fn scan_args(args: &[String]) -> Scan<'_> {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut json_flag = false;
+    let mut format_json = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            break;
+        }
+        let Some(&(_, takes_value)) = LONG_OPTIONS.iter().find(|(name, _)| *name == arg) else {
+            // 未知的 --xxx 或单横线词（-h / -V）：当不了命令名，跳过（parse 会去报错）
+            if !arg.starts_with('-') {
+                positional.push(arg);
+            }
+            index += 1;
+            continue;
+        };
+        if arg == "--json" {
+            json_flag = true;
+        } else if arg == "--format"
+            && args.get(index + 1).is_some_and(|value| value.trim() == "json")
+        {
+            format_json = true;
+        }
+        if takes_value {
+            index += 1; // 跳过取值，哪怕它长得像命令
+        }
+        index += 1;
+    }
+    Scan {
+        command: positional.first().copied(),
+        subcommand: positional.get(1).copied(),
+        json_flag,
+        format_json,
+    }
+}
+
+/// 这次调用失败时要不要输出机器可读的 `{"ok":false,...}`（stdout 一行）。
+///
+/// 只有在**成功时本来就会输出 JSON** 的路径上才成立，否则等于把错误信封塞给
+/// 不认识它的调用方：
+/// - `status` / `watch` / `discover`：带 `--json`
+/// - `chat send`：带 `--json` 或 `--format json`
+/// - `chat read` / `chat wait`：带 `--format json`（`--json` 对它们不生效）
+///
+/// `ask` / `hook` 有各自的 stdout 协议（hook 的 stdout 更不能多一个字节），
+/// `run` 要透传被包命令的输出 —— 一律不套信封。
+fn machine_errors(args: &[String]) -> bool {
+    let scan = scan_args(args);
+    match scan.command {
+        Some("status" | "watch" | "discover") => scan.json_flag,
+        Some("chat") => match scan.subcommand {
+            Some("read" | "wait") => scan.format_json,
+            _ => scan.json_flag || scan.format_json,
+        },
+        _ => false,
+    }
+}
+
 /// 可上报的状态名，用来给报错列候选。**不在这里另起一份名单**：过一遍
 /// `WATCHABLE_STATES`（和 `--help` 同一个顺序），只留共享的 `state::Signal::parse`
 /// 认的那几个 —— `stale` / `offline` 这类派生状态被自动滤掉，服务端加状态时也跟上。
@@ -482,44 +687,37 @@ fn reportable_states() -> Vec<&'static str> {
         .collect()
 }
 
-/// 两个词的编辑距离（Levenshtein）。候选都是短命令 / 状态名，O(n·m) 足够。
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
+/// 在子命令与状态名里找一个最接近的候选。阈值在 `suggest::nearest`（共用一份）：
+/// 距离超过 2、或达到词长一半就不猜 —— 胡乱指一个比不指更让人困惑。
+fn suggest_word(word: &str) -> Option<&'static str> {
+    suggest::nearest(
+        word,
+        COMMAND_NAMES
+            .iter()
+            .copied()
+            .chain(state::Signal::ALL_NAMES.iter().copied()),
+    )
 }
 
-/// 在子命令与状态名里找一个最接近的候选。距离超过 2、或超过词长一半就不猜：
-/// 胡乱指一个比不指更让人困惑（`login` 不该被指去某个八竿子打不着的词）。
-fn suggest_word(word: &str) -> Option<&'static str> {
-    let candidates = COMMAND_NAMES
-        .iter()
-        .copied()
-        .chain(state::Signal::ALL_NAMES.iter().copied());
-    let mut best: Option<(usize, &'static str)> = None;
-    for cand in candidates {
-        let d = edit_distance(word, cand);
-        if d == 0 {
-            continue;
+/// 未知 `--选项` 的报错：先给原话，有近似候选时补一句「是不是想敲 X」。
+///
+/// 比的是**去掉前导 `--` 的词干**：连前缀一起比的话，6 个字符里 2 个固定相同会
+/// 把阈值撑松，`--nope` 就会被指去 `--name`。命中后再把 `--` 补回去展示。
+fn unknown_option(word: &str) -> Failure {
+    let base = fill(t().unknown_option, &[word]);
+    let stem = word.trim_start_matches('-');
+    let hit = suggest::nearest(
+        stem,
+        LONG_OPTIONS.iter().map(|(name, _)| name.trim_start_matches('-')),
+    );
+    let message = match hit {
+        Some(hit) => {
+            let quoted = format!("--{hit}");
+            format!("{base}{}", fill(t().did_you_mean, &[&format!("{quoted:?}")]))
         }
-        let longest = word.chars().count().max(cand.chars().count());
-        if d > 2 || d * 2 > longest {
-            continue;
-        }
-        if best.is_none_or(|(best_d, _)| d < best_d) {
-            best = Some((d, cand));
-        }
-    }
-    best.map(|(_, cand)| cand)
+        None => base,
+    };
+    Failure::coded("unknown_option", message)
 }
 
 /// 首位置参数既不在子命令表里、也不是可上报的状态名时，本地给出的报错。
@@ -531,29 +729,34 @@ fn unknown_positional(word: &str) -> Failure {
     let states = reportable_states().join(" ");
     let quoted = format!("{key:?}");
     if state::Signal::is_known_name(&key) {
-        return Failure::other(fill(t().derived_state, &[&quoted, &states]));
+        return Failure::coded("derived_state", fill(t().derived_state, &[&quoted, &states]));
     }
     let base = fill(t().unknown_command, &[&format!("{word:?}"), &states]);
-    match suggest_word(&key) {
-        Some(hit) => Failure::other(format!(
-            "{base}{}",
-            fill(t().did_you_mean, &[&format!("{hit:?}")])
-        )),
-        None => Failure::other(base),
-    }
+    let message = match suggest_word(&key) {
+        Some(hit) => format!("{base}{}", fill(t().did_you_mean, &[&format!("{hit:?}")])),
+        None => base,
+    };
+    Failure::coded("unknown_command", message)
 }
 
 fn run(args: &[String]) -> Result<(), Failure> {
     // 用户把 --help 写进 hook 命令里是个真实的手滑，而 hook 的 stdout 一个字
     // 都不能有，所以这种情况下帮助信息改走 stderr。`ask` 同理：它也可能被装成
     // 一条 hook（`--format claude` 时 stdout 必须是那条 JSON）。
-    let stdout_is_machine = args.first().is_some_and(|arg| arg == "hook" || arg == "ask");
+    let scan = scan_args(args);
+    let stdout_is_machine = matches!(scan.command, Some("hook" | "ask"));
 
     if args.is_empty() || args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        // `signalhub chat --help` / `signalhub chat send --help` 只打印这一条
+        // 子命令的简短帮助（选项写在子命令前也认）；没有对应主题时退回完整帮助。
+        let body = scan
+            .command
+            .and_then(scoped_help)
+            .unwrap_or_else(help);
         if stdout_is_machine {
-            eprint!("{}", help());
+            eprint!("{}", body);
         } else {
-            print!("{}", help());
+            print!("{}", body);
         }
         return Ok(());
     }
@@ -568,12 +771,12 @@ fn run(args: &[String]) -> Result<(), Failure> {
     let (flags, positional) = Flags::parse(args)?;
     let (command, rest) = positional
         .split_first()
-        .ok_or_else(|| Failure::other(t().no_command))?;
+        .ok_or_else(|| Failure::coded("missing_command", t().no_command))?;
 
     match command.as_str() {
         "hook" => {
             let agent = rest.first().ok_or_else(|| {
-                Failure::other(t().hook_needs_agent)
+                Failure::coded("missing_argument", t().hook_needs_agent)
             })?;
             hook(agent, &flags)
         }
@@ -585,20 +788,20 @@ fn run(args: &[String]) -> Result<(), Failure> {
             Some("send") => chat_send(&rest[1..], &flags),
             Some("read") => chat_read(&flags),
             Some("wait") => chat_wait(&flags),
-            other => Err(Failure::other(fill(
-                t().chat_needs_sub,
-                &[other.unwrap_or(t().nothing)],
-            ))),
+            other => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().chat_needs_sub, &[other.unwrap_or(t().nothing)]),
+            )),
         },
         "clear" => clear(&flags),
         "monitor" => match rest.first().map(String::as_str) {
             Some("on") => monitor(true, &flags),
             Some("off") => monitor(false, &flags),
             // 没给值时别把 `None` 打给用户看 —— 那是 Rust 的 Debug 输出
-            other => Err(Failure::other(fill(
-                t().monitor_needs_on_off,
-                &[other.unwrap_or(t().nothing)],
-            ))),
+            other => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().monitor_needs_on_off, &[other.unwrap_or(t().nothing)]),
+            )),
         },
         // signalhub on / off 是 monitor 的简写
         "on" => monitor(true, &flags),
@@ -606,17 +809,17 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "install" => match rest.first().map(String::as_str) {
             Some("hooks") => install_hooks(required_agent(rest, "install hooks")?, &flags),
             Some("approve") => install_approve(required_agent(rest, "install approve")?, &flags),
-            other => Err(Failure::other(fill(
-                t().only_hooks,
-                &["install", other.unwrap_or(t().nothing)],
-            ))),
+            other => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().only_hooks, &["install", other.unwrap_or(t().nothing)]),
+            )),
         },
         "uninstall" => match rest.first().map(String::as_str) {
             Some("hooks") => uninstall_hooks(required_agent(rest, "uninstall hooks")?, &flags),
-            other => Err(Failure::other(fill(
-                t().only_hooks,
-                &["uninstall", other.unwrap_or(t().nothing)],
-            ))),
+            other => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().only_hooks, &["uninstall", other.unwrap_or(t().nothing)]),
+            )),
         },
         // `rest` 是**子命令之后**的位置参数，所以 `diagnose opencode` 里智能体在
         // `rest[0]`（不像 `install hooks <agent>` 那样在第 1 位）
@@ -625,7 +828,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "add-agent" => add_agent(&flags),
         state => {
             if !rest.is_empty() {
-                return Err(Failure::other(fill(t().too_many_args, &[&rest.join(" ")])));
+                return Err(Failure::coded(
+                    "unexpected_argument",
+                    fill(t().too_many_args, &[&rest.join(" ")]),
+                ));
             }
             // 认不认识，判据共用 `state::Signal::parse`（别名表仍然只有它一份）；
             // 不认识的多半是打错的子命令或打错的状态名，本地报错比服务端的 400 好读。
@@ -683,16 +889,22 @@ impl Endpoint {
         let port = match flags.port {
             Some(port) => port,
             None => config::read_port().map_err(|err| match err.kind() {
-                std::io::ErrorKind::NotFound => Failure::not_running(fill(t().no_port_file, &[t().app_not_running])),
-                _ => Failure::other(fill(t().read_port_failed, &[&err.to_string()])),
+                std::io::ErrorKind::NotFound => Failure::not_running(fill(
+                    t().no_port_file,
+                    &[t().app_not_running],
+                ))
+                .with_hint(t().hint_start_app),
+                _ => Failure::coded("io_error", fill(t().read_port_failed, &[&err.to_string()])),
             })?,
         };
 
         let token = config::read_token().map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotFound => {
-                Failure::not_running(fill(t().no_token_file, &[t().app_not_running]))
-            }
-            _ => Failure::other(fill(t().read_token_failed, &[&err.to_string()])),
+            std::io::ErrorKind::NotFound => Failure::not_running(fill(
+                t().no_token_file,
+                &[t().app_not_running],
+            ))
+            .with_hint(t().hint_start_app),
+            _ => Failure::coded("io_error", fill(t().read_token_failed, &[&err.to_string()])),
         })?;
 
         Ok(Self { base: format!("http://127.0.0.1:{port}/v1"), token })
@@ -710,13 +922,13 @@ impl Endpoint {
 fn classify(err: ureq::Error) -> Failure {
     match err {
         ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::ConnectionRefused => {
-            Failure::not_running(t().not_running_next)
+            Failure::not_running(t().not_running_next).with_hint(t().hint_start_app)
         }
-        ureq::Error::ConnectionFailed => Failure::not_running(t().not_running_next),
-        ureq::Error::Timeout(_) => {
-            Failure::other(t().request_timeout)
+        ureq::Error::ConnectionFailed => {
+            Failure::not_running(t().not_running_next).with_hint(t().hint_start_app)
         }
-        other => Failure::other(fill(t().request_failed, &[&other.to_string()])),
+        ureq::Error::Timeout(_) => Failure::coded("timeout", t().request_timeout),
+        other => Failure::coded("unreachable", fill(t().request_failed, &[&other.to_string()])),
     }
 }
 
@@ -728,7 +940,9 @@ macro_rules! read_response {
         let text = response
             .body_mut()
             .read_to_string()
-            .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+            .map_err(|err| {
+                Failure::coded("io_error", fill(t().read_response_failed, &[&err.to_string()]))
+            })?;
         (status, text)
     }};
 }
@@ -748,8 +962,8 @@ fn expect_success(status: u16, body: &str) -> Result<Value, Failure> {
     // 401 / 403 是**处理之前**就拒了：盘上的 port/token 那一对多半是旧的。
     // 其余非 2xx 不当作「确定没进去」—— 见 `Failure::rejected` 的注释。
     Err(match status {
-        401 | 403 => Failure::rejected(message),
-        _ => Failure::other(message),
+        401 | 403 => Failure::rejected(message).with_hint(t().hint_restart_auth),
+        _ => Failure::coded("server_error", message),
     })
 }
 
@@ -839,7 +1053,10 @@ fn parse_source(raw: &str) -> Result<String, Failure> {
     let value = raw.trim().to_ascii_lowercase();
     match value.as_str() {
         "agent" | "system" | "custom" => Ok(value),
-        other => Err(Failure::other(fill(t().unknown_source, &[&format!("{other:?}")]))),
+        other => Err(Failure::coded(
+            "invalid_argument",
+            fill(t().unknown_source, &[&format!("{other:?}")]),
+        )),
     }
 }
 
@@ -922,7 +1139,10 @@ impl AskFormat {
             Some("json") => Ok(Self::Json),
             // 拼错了**当场报错**：静默退回 text 会让装成 hook 的那条命令打印人话，
             // 而对方的 stdout 解析器只会把会话弄坏。
-            Some(other) => Err(Failure::other(fill(t().ask_bad_format, &[other]))),
+            Some(other) => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().ask_bad_format, &[other]),
+            )),
         }
     }
 
@@ -986,7 +1206,10 @@ fn ask(flags: &Flags) -> Result<(), Failure> {
                 Err(err) => {
                     return ask_failure(
                         format,
-                        Failure::other(fill(t().read_response_failed, &[&err.to_string()])),
+                        Failure::coded(
+                            "io_error",
+                            fill(t().read_response_failed, &[&err.to_string()]),
+                        ),
                     )
                 }
             }
@@ -1075,9 +1298,13 @@ fn ask_body(flags: &Flags, agent: &str) -> Result<Option<Value>, Failure> {
         let mut input = String::new();
         std::io::stdin()
             .read_to_string(&mut input)
-            .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
+            .map_err(|err| {
+                Failure::coded("io_error", fill(t().read_stdin_failed, &[&err.to_string()]))
+            })?;
         let payload: Value = serde_json::from_str(&input)
-            .map_err(|err| Failure::other(fill(t().stdin_not_json, &[&err.to_string()])))?;
+            .map_err(|err| {
+                Failure::coded("invalid_input", fill(t().stdin_not_json, &[&err.to_string()]))
+            })?;
         return Ok(ask_body_from(&payload, agent));
     }
 
@@ -1087,7 +1314,7 @@ fn ask_body(flags: &Flags, agent: &str) -> Result<Option<Value>, Failure> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
     else {
-        return Err(Failure::other(t().ask_needs_detail));
+        return Err(Failure::coded("missing_argument", t().ask_needs_detail));
     };
     let mut body = json!({
         "session": flags.session.clone().unwrap_or_else(|| format!("ask-{}", std::process::id())),
@@ -1101,10 +1328,10 @@ fn ask_body(flags: &Flags, agent: &str) -> Result<Option<Value>, Failure> {
         // 拼错的键当场报错：服务端会静默丢掉认不出的键，而「红横幅少了一条」
         // 是没人会去查的事故。
         if hookmap::danger_key(danger).is_none() {
-            return Err(Failure::other(fill(
-                t().ask_bad_danger,
-                &[danger, DANGER_KEYS],
-            )));
+            return Err(Failure::coded(
+                "invalid_argument",
+                fill(t().ask_bad_danger, &[danger, DANGER_KEYS]),
+            ));
         }
         body["danger"] = json!(danger);
     }
@@ -1217,7 +1444,7 @@ const RUN_TTL_MS: u64 = 60_000;
 /// 4. **起不来要如实报错**：命令名写错是调用方的错，那时报 `error` 并返回非零。
 fn run_command(flags: &Flags) -> Result<(), Failure> {
     let Some((program, args)) = flags.command.split_first() else {
-        return Err(Failure::other(t().run_needs_command));
+        return Err(Failure::coded("missing_argument", t().run_needs_command));
     };
 
     // 端点只解析一次。**读不到就直接不报**（见第 3 条），而不是让整个命令失败。
@@ -1247,10 +1474,13 @@ fn run_command(flags: &Flags) -> Result<(), Failure> {
         Ok(child) => child,
         Err(err) => {
             report("error");
-            return Err(Failure::other(fill(
-                t().run_spawn_failed,
-                &[&format!("{program:?}"), &err.to_string()],
-            )));
+            return Err(Failure::coded(
+                "run_failed",
+                fill(
+                    t().run_spawn_failed,
+                    &[&format!("{program:?}"), &err.to_string()],
+                ),
+            ));
         }
     };
 
@@ -1266,14 +1496,17 @@ fn run_command(flags: &Flags) -> Result<(), Failure> {
         match rx.recv_timeout(RUN_HEARTBEAT) {
             Ok(Ok(status)) => break status,
             Ok(Err(err)) => {
-                return Err(Failure::other(fill(
-                    t().run_wait_failed,
-                    &[&format!("{program:?}"), &err.to_string()],
-                )));
+                return Err(Failure::coded(
+                    "run_failed",
+                    fill(
+                        t().run_wait_failed,
+                        &[&format!("{program:?}"), &err.to_string()],
+                    ),
+                ));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => report("working"),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(Failure::other(t().run_wait_thread_died));
+                return Err(Failure::coded("run_failed", t().run_wait_thread_died));
             }
         }
     };
@@ -1376,10 +1609,13 @@ fn watch(flags: &Flags) -> Result<(), Failure> {
     let until = match &flags.until {
         Some(until) if WATCHABLE_STATES.contains(&until.as_str()) => Some(until.clone()),
         Some(until) => {
-            return Err(Failure::other(fill(
-                t().until_unknown,
-                &[&format!("{until:?}"), &WATCHABLE_STATES.join(" ")],
-            )));
+            return Err(Failure::coded(
+                "invalid_argument",
+                fill(
+                    t().until_unknown,
+                    &[&format!("{until:?}"), &WATCHABLE_STATES.join(" ")],
+                ),
+            ));
         }
         None => None,
     };
@@ -1424,10 +1660,13 @@ fn watch(flags: &Flags) -> Result<(), Failure> {
         }
 
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(Failure::other(fill(
-                t().watch_timeout,
-                &[&aggregate, until.as_deref().unwrap_or("?")],
-            )));
+            return Err(Failure::coded(
+                "timeout",
+                fill(
+                    t().watch_timeout,
+                    &[&aggregate, until.as_deref().unwrap_or("?")],
+                ),
+            ));
         }
 
         std::thread::sleep(interval);
@@ -1495,7 +1734,7 @@ fn format_ms(ms: u64) -> String {
 
 fn required_agent<'a>(rest: &'a [String], what: &str) -> Result<&'a str, Failure> {
     rest.get(1).map(String::as_str).ok_or_else(|| {
-        Failure::other(fill(t().agent_needed, &[what, what]))
+        Failure::coded("missing_argument", fill(t().agent_needed, &[what, what]))
     })
 }
 
@@ -1512,12 +1751,12 @@ fn run_diagnose(agent: Option<&str>) -> Result<(), Failure> {
             // **自定义预设没有单独一档**，而且是刻意的：诊断里每一行都按内置那家
             // 的路径去查，拿它来查自定义的会把 `.claude/settings.json` 摆出来 ——
             // 那比报错更容易误导。所以明确拒绝，并指到真正有那些信息的地方。
-            let preset = hooks::Preset::parse(name).map_err(Failure::other)?;
+            let preset = preset_or_fail(name)?;
             if preset.is_custom() {
-                return Err(Failure::other(fill(
-                    t().diagnose_no_custom,
-                    &[preset.name()],
-                )));
+                return Err(Failure::coded(
+                    "invalid_argument",
+                    fill(t().diagnose_no_custom, &[preset.name()]),
+                ));
             }
             Some(preset.family())
         }
@@ -1535,7 +1774,7 @@ fn run_discover(flags: &Flags) -> Result<(), Failure> {
 
     let root = match flags.discover_root.as_deref() {
         Some(raw) => PathBuf::from(raw),
-        None => config::home_dir().ok_or_else(|| Failure::other(t().home_dir_missing.to_string()))?,
+        None => config::home_dir().ok_or_else(|| Failure::coded("io_error", t().home_dir_missing.to_string()))?,
     };
     let report = discover::scan(&root);
 
@@ -1595,10 +1834,10 @@ fn add_agent(flags: &Flags) -> Result<(), Failure> {
     .filter_map(|(option, absent)| absent.then_some(option))
     .collect();
     if !missing.is_empty() {
-        return Err(Failure::other(fill(
-            t().add_agent_needs,
-            &[&missing.join(" / ")],
-        )));
+        return Err(Failure::coded(
+            "missing_argument",
+            fill(t().add_agent_needs, &[&missing.join(" / ")]),
+        ));
     }
     let (Some(id), Some(name), Some(family), Some(config)) = (
         flags.add_id.clone(),
@@ -1607,7 +1846,7 @@ fn add_agent(flags: &Flags) -> Result<(), Failure> {
         flags.add_config.clone(),
     ) else {
         // 上面刚查过 missing 为空，这里走不到；写出来只是不 unwrap
-        return Err(Failure::other(fill(t().missing_value, &["--id"])));
+        return Err(Failure::coded("missing_value", fill(t().missing_value, &["--id"])));
     };
     let request = agents::AddRequest {
         id,
@@ -1617,7 +1856,8 @@ fn add_agent(flags: &Flags) -> Result<(), Failure> {
         marker: flags.add_marker.clone(),
         command: flags.add_command.clone(),
     };
-    let result = agents::add(request, flags.replace).map_err(Failure::other)?;
+    let result = agents::add(request, flags.replace)
+        .map_err(|msg| Failure::coded("add_agent_failed", msg))?;
     let outcome = match result.outcome {
         agents::WriteOutcome::Added => t().add_agent_added,
         agents::WriteOutcome::Unchanged => t().add_agent_unchanged,
@@ -1631,39 +1871,59 @@ fn add_agent(flags: &Flags) -> Result<(), Failure> {
     Ok(())
 }
 
+/// `Preset::parse` 只在一件事上失败：名字既不是内置、也不在 `agents.json` 里。
+/// 进 `Failure` 时统一打 `unknown_agent` 码（报错文案本身已带近似建议）。
+fn preset_or_fail(raw: &str) -> Result<hooks::Preset, Failure> {
+    hooks::Preset::parse(raw).map_err(|msg| Failure::coded("unknown_agent", msg))
+}
+
+/// 装 HTTP 式 hook 前读端口：读不到就是 app 没起来 —— 退出码仍是 1（既有行为），
+/// 但错误码是 `not_running`，并带「启动 app」的 hint。
+fn read_port_for_install() -> Result<u16, Failure> {
+    config::read_port().map_err(|err| {
+        Failure::coded("not_running", fill(t().http_needs_port, &[&err.to_string()]))
+            .with_hint(t().hint_start_app)
+    })
+}
+
+fn read_token_for_install() -> Result<String, Failure> {
+    config::read_token().map_err(|err| {
+        Failure::coded("not_running", fill(t().approve_needs_token, &[&err.to_string()]))
+            .with_hint(t().hint_start_app)
+    })
+}
+
 fn install_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
     // 内置的和 `~/.signalhub/agents.json` 里自己加的都认 —— 界面上能一键接入的，
     // 终端里也得能，否则「一键」只在图形界面里成立。
-    let preset = hooks::Preset::parse(raw).map_err(Failure::other)?;
+    let preset = preset_or_fail(raw)?;
     let agent = preset.family();
 
     // 自定义预设只走命令式：`--http` / `--approve` 都建立在「这一家的文档写清了
     // 它能回什么」之上，而用户自己加的那一条没人验证过。宁可在这里拒绝，也不要
     // 写一条「装上了却永远不亮」的 hook。
     if preset.is_custom() && (flags.approve || flags.http) {
-        return Err(Failure::other(t().custom_command_only.to_string()));
+        return Err(Failure::coded("invalid_argument", t().custom_command_only));
     }
 
     let report = if flags.approve {
         // 端口和 token 都取**此刻**的真实值：写进用户配置文件的东西不能来自一份
         // 可能过期的快照（token 是每台机器一份的秘密，从文件里读，不从参数收）
-        let port = config::read_port()
-            .map_err(|err| Failure::other(fill(t().http_needs_port, &[&err.to_string()])))?;
-        let token = config::read_token()
-            .map_err(|err| Failure::other(fill(t().approve_needs_token, &[&err.to_string()])))?;
-        hooks::install_approve(agent, port, &token, flags.dry_run).map_err(Failure::other)?
+        let port = read_port_for_install()?;
+        let token = read_token_for_install()?;
+        hooks::install_approve(agent, port, &token, flags.dry_run)
+            .map_err(|msg| Failure::coded("install_failed", msg))?
     } else if flags.http {
         // 端口取**此刻**服务真正在用的那个：写进用户配置文件的东西不能来自一份
         // 可能过期的快照，而读不到端口就说明应用还没起来 —— 那时 URL 一定是错的
-        let port = config::read_port().map_err(|err| {
-            Failure::other(fill(t().http_needs_port, &[&err.to_string()]))
-        })?;
+        let port = read_port_for_install()?;
         // `install_keeping_approval`：如果「从灯上审批」开着，`PermissionRequest`
         // 那条要一起保留 —— 否则「改用 HTTP」会把已经装好的审批悄悄摘掉。
         hooks::install_keeping_approval(agent, Some(port), flags.dry_run)
-            .map_err(Failure::other)?
+            .map_err(|msg| Failure::coded("install_failed", msg))?
     } else {
-        hooks::install_preset(&preset, flags.dry_run).map_err(Failure::other)?
+        hooks::install_preset(&preset, flags.dry_run)
+            .map_err(|msg| Failure::coded("install_failed", msg))?
     };
 
     println!(
@@ -1741,33 +2001,28 @@ fn print_install_tail(report: &hooks::Report, name: &str) {
 /// `~/.signalhub/token` 里，不写进别人的配置。加 `--http` 是老的 HTTP 式
 /// （配置里会有那对 Bearer 头）。
 fn install_approve(raw: &str, flags: &Flags) -> Result<(), Failure> {
-    let preset = hooks::Preset::parse(raw).map_err(Failure::other)?;
+    let preset = preset_or_fail(raw)?;
     let agent = preset.family();
     // 自定义预设没法用：审批要建立在这家的文档写清了「hook 能回什么」之上，
     // 而用户自己加的那一条没人验证过（和 `--http` / `--approve` 同一条理由）。
     if preset.is_custom() {
-        return Err(Failure::other(t().custom_command_only.to_string()));
+        return Err(Failure::coded("invalid_argument", t().custom_command_only));
     }
 
     let report = if flags.http {
-        let port = config::read_port()
-            .map_err(|err| Failure::other(fill(t().http_needs_port, &[&err.to_string()])))?;
-        let token = config::read_token()
-            .map_err(|err| Failure::other(fill(t().approve_needs_token, &[&err.to_string()])))?;
+        let port = read_port_for_install()?;
+        let token = read_token_for_install()?;
         hooks::install_approve(agent, port, &token, flags.dry_run)
     } else {
         // **不动用户选的上报方式**：原来是 HTTP 式上报，就把 port 传进去；
         // 否则审批开关一打开，所有上报 hook 会悄悄从 HTTP 变回命令式。
         let http_port = match hooks::installed_http(agent) {
-            Some(true) => Some(
-                config::read_port()
-                    .map_err(|err| Failure::other(fill(t().http_needs_port, &[&err.to_string()])))?,
-            ),
+            Some(true) => Some(read_port_for_install()?),
             _ => None,
         };
         hooks::install_approve_command(agent, http_port, flags.dry_run)
     }
-    .map_err(Failure::other)?;
+    .map_err(|msg| Failure::coded("install_failed", msg))?;
 
     println!(
         "{}",
@@ -1796,8 +2051,9 @@ fn install_approve(raw: &str, flags: &Flags) -> Result<(), Failure> {
 }
 
 fn uninstall_hooks(raw: &str, flags: &Flags) -> Result<(), Failure> {
-    let preset = hooks::Preset::parse(raw).map_err(Failure::other)?;
-    let report = hooks::uninstall_preset(&preset, flags.dry_run).map_err(Failure::other)?;
+    let preset = preset_or_fail(raw)?;
+    let report = hooks::uninstall_preset(&preset, flags.dry_run)
+        .map_err(|msg| Failure::coded("install_failed", msg))?;
 
     println!(
         "{}",
@@ -1936,16 +2192,38 @@ fn verb_text(text: &CliText, verb: Verb) -> &'static str {
 }
 
 /// hook 路径上**只允许一处 `println!`**：见下面 `hook()` 的说明和文件头约束 1。
+/// `hook <智能体>` 的名字既不是内置、也不在 `agents.json` 里时报的错。
+///
+/// 调用方负责再记一行 hooks.log —— 那才是 hook 路径上真正的故障记录。
+/// `hook` 隐含 `--never-fail`，所以退出码仍是 0；stderr 那一句给调试的人看。
+fn unknown_agent(agent: &str) -> Failure {
+    let names = agents::known_ids();
+    let normalized = agents::normalize_id(agent);
+    let base = fill(
+        t().unknown_agent,
+        &[&format!("{normalized:?}"), &names.join(" / ")],
+    );
+    let message = match suggest::nearest(&normalized, names.iter().map(String::as_str)) {
+        Some(hit) => format!("{base}{}", fill(t().did_you_mean, &[&format!("{hit:?}")])),
+        None => base,
+    };
+    Failure::coded("unknown_agent", message)
+}
+
 fn hook(agent: &str, flags: &Flags) -> Result<(), Failure> {
     // **自定义预设在这里合流。** 映射表按**家族**走（`my-agent` 是 Claude Code
     // 的同构克隆，就用 `claude-code` 那张表），而上报里的 `agent` 字段仍然是
     // 用户给的名字 —— 灯上要显示的是他那个智能体，不是「claude-code」。
     //
-    // 认不出来就退回原样：内置的那几家本来就在表里，而一个既不是内置、也不在
-    // `agents.json` 里的名字会一路走到 `map_event` 的 `_ => None`，日志里留一行
-    // 「ignored」—— 比在这里静默失败好查。
-    let family = agents::family_of(agent);
-    let map_key = family.map(hooks::cli_name).unwrap_or(agent);
+    // 两个都不认识的（多半是手写 hook 命令时把名字敲错了）**必须在这里报出来**：
+    // 以前会一路走到 `map_event` 的 `_ => None`，hooks.log 只留一行 ignored ——
+    // 灯永远不亮，却没有任何地方说得清为什么。
+    let Some(family) = agents::family_of(agent) else {
+        let failure = unknown_agent(agent);
+        log_hook(agent, "?", "-", &failure.message);
+        return Err(failure);
+    };
+    let map_key = hooks::cli_name(family);
 
     // 整个流程先算、最后**只打一次** stdout。
     //
@@ -1974,13 +2252,18 @@ fn hook_inner(agent: &str, map_key: &str, flags: &Flags) -> Result<Option<String
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
-        .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
+        .map_err(|err| {
+            Failure::coded("io_error", fill(t().read_stdin_failed, &[&err.to_string()]))
+        })?;
 
     let payload: Value = match serde_json::from_str(&input) {
         Ok(payload) => payload,
         Err(err) => {
             log_hook(agent, "?", "-", &fill(t().stdin_not_json, &[&err.to_string()]));
-            return Err(Failure::other(fill(t().stdin_not_json, &[&err.to_string()])));
+            return Err(Failure::coded(
+                "invalid_input",
+                fill(t().stdin_not_json, &[&err.to_string()]),
+            ));
         }
     };
 
@@ -2140,7 +2423,8 @@ impl ChatEndpoint {
         // 两个都要有才算配好：只配一半照样连不上，而那时给的 401 会让人去查令牌，
         // 掩盖真正的原因（地址压根没填）。
         if base.is_empty() || token.is_empty() {
-            return Err(Failure::other(t().chat_no_server));
+            return Err(Failure::coded("chat_unconfigured", t().chat_no_server)
+                .with_hint(t().hint_chat_configure));
         }
         Ok(Self { base, token })
     }
@@ -2179,10 +2463,10 @@ impl ChatFormat {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
             "prompt" => Ok(Self::Prompt),
-            other => Err(Failure::other(fill(
-                t().chat_bad_format,
-                &[&format!("{other:?}")],
-            ))),
+            other => Err(Failure::coded(
+                "invalid_argument",
+                fill(t().chat_bad_format, &[&format!("{other:?}")]),
+            )),
         }
     }
 }
@@ -2199,12 +2483,18 @@ fn chat_unreachable(base: &str, err: ureq::Error) -> Failure {
                     | std::io::ErrorKind::ConnectionAborted
             ) =>
         {
-            Failure::other(fill(t().chat_unreachable, &[base, &io.to_string()]))
+            Failure::coded("unreachable", fill(t().chat_unreachable, &[base, &io.to_string()]))
+                .with_hint(t().hint_start_chat_service)
         }
-        ureq::Error::ConnectionFailed => {
-            Failure::other(fill(t().chat_unreachable, &[base, t().request_failed]))
+        ureq::Error::ConnectionFailed => Failure::coded(
+            "unreachable",
+            fill(t().chat_unreachable, &[base, t().request_failed]),
+        )
+        .with_hint(t().hint_start_chat_service),
+        other @ ureq::Error::Timeout(_) => {
+            Failure::coded("timeout", fill(t().request_failed, &[&other.to_string()]))
         }
-        other => Failure::other(fill(t().request_failed, &[&other.to_string()])),
+        other => Failure::coded("unreachable", fill(t().request_failed, &[&other.to_string()])),
     }
 }
 
@@ -2216,7 +2506,9 @@ macro_rules! chat_response {
         let text = response
             .body_mut()
             .read_to_string()
-            .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+            .map_err(|err| {
+                Failure::coded("io_error", fill(t().read_response_failed, &[&err.to_string()]))
+            })?;
         (status, text)
     }};
 }
@@ -2241,8 +2533,11 @@ fn expect_chat_success(status: u16, body: &str) -> Result<Value, Failure> {
     let detail = format!("{detail}{wait}");
     let message = fill(t().server_error, &[&status.to_string(), &detail]);
     Err(match status {
-        401 | 403 => Failure::rejected(message),
-        _ => Failure::other(message),
+        401 | 403 => Failure::rejected(message).with_hint(t().hint_restart_auth),
+        // 聊天室按房间 / 按 IP 限速（429 + retry_after_secs）。给独立错误码，
+        // 智能体才知道该退避，而不是当成「服务端坏了」直接报错收工
+        429 => Failure::coded("rate_limited", message).with_hint(t().hint_retry_later),
+        _ => Failure::coded("server_error", message),
     })
 }
 
@@ -2253,7 +2548,7 @@ fn chat_room(flags: &Flags) -> Result<String, Failure> {
         .map(str::trim)
         .filter(|room| !room.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| Failure::other(t().chat_needs_room))
+        .ok_or_else(|| Failure::coded("missing_argument", t().chat_needs_room))
 }
 
 fn chat_author(flags: &Flags) -> Result<String, Failure> {
@@ -2263,16 +2558,16 @@ fn chat_author(flags: &Flags) -> Result<String, Failure> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| Failure::other(t().chat_needs_author))
+        .ok_or_else(|| Failure::coded("missing_argument", t().chat_needs_author))
 }
 
 fn read_stdin_text() -> Result<String, Failure> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
-        .map_err(|err| Failure::other(fill(t().read_stdin_failed, &[&err.to_string()])))?;
+        .map_err(|err| Failure::coded("io_error", fill(t().read_stdin_failed, &[&err.to_string()])))?;
     if input.trim().is_empty() {
-        return Err(Failure::other(t().chat_needs_text));
+        return Err(Failure::coded("missing_argument", t().chat_needs_text));
     }
     Ok(input)
 }
@@ -2295,7 +2590,7 @@ fn chat_text(rest: &[String], flags: &Flags) -> Result<String, Failure> {
     if flags.stdin {
         return read_stdin_text();
     }
-    Err(Failure::other(t().chat_needs_text))
+    Err(Failure::coded("missing_argument", t().chat_needs_text))
 }
 
 /// `chat send` 的输出格式。`--format json` 与 `--json` 等价；`--format prompt`
@@ -2304,7 +2599,7 @@ fn chat_text(rest: &[String], flags: &Flags) -> Result<String, Failure> {
 fn chat_send_format(flags: &Flags) -> Result<ChatFormat, Failure> {
     let format = ChatFormat::parse(flags.format.as_deref())?;
     if format == ChatFormat::Prompt {
-        return Err(Failure::other(t().chat_send_bad_format));
+        return Err(Failure::coded("invalid_argument", t().chat_send_bad_format));
     }
     Ok(format)
 }
@@ -2362,7 +2657,9 @@ fn chat_read(flags: &Flags) -> Result<(), Failure> {
     );
     expect_chat_success(status, &raw)?;
     let page: chat::RoomPage = serde_json::from_str(&raw)
-        .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+        .map_err(|err| {
+            Failure::coded("invalid_response", fill(t().read_response_failed, &[&err.to_string()]))
+        })?;
 
     render_messages(flags, &endpoint, &room, format, &page)
 }
@@ -2400,7 +2697,9 @@ fn chat_wait(flags: &Flags) -> Result<(), Failure> {
         );
         expect_chat_success(status, &raw)?;
         let page: chat::RoomPage = serde_json::from_str(&raw)
-            .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+            .map_err(|err| {
+                Failure::coded("invalid_response", fill(t().read_response_failed, &[&err.to_string()]))
+            })?;
 
         if !page.messages.is_empty() {
             return render_messages(flags, &endpoint, &room, format, &page);
@@ -2410,10 +2709,11 @@ fn chat_wait(flags: &Flags) -> Result<(), Failure> {
         if now >= deadline {
             let secs = (timeout_ms / 1000).max(1).to_string();
             let waited = fill(t().seconds, &[&secs]);
-            return Err(Failure::other(fill(
-                t().chat_wait_timeout,
-                &[&waited, &room, &start.to_string()],
-            )));
+            return Err(Failure::coded(
+                "timeout",
+                fill(t().chat_wait_timeout, &[&waited, &room, &start.to_string()]),
+            )
+            .with_hint(t().hint_wait_longer));
         }
         std::thread::sleep(interval.min(deadline - now));
     }
@@ -2428,7 +2728,9 @@ fn chat_latest_seq(endpoint: &ChatEndpoint, room: &str) -> Result<u64, Failure> 
     );
     expect_chat_success(status, &raw)?;
     let page: chat::RoomPage = serde_json::from_str(&raw)
-        .map_err(|err| Failure::other(fill(t().read_response_failed, &[&err.to_string()])))?;
+        .map_err(|err| {
+            Failure::coded("invalid_response", fill(t().read_response_failed, &[&err.to_string()]))
+        })?;
     Ok(page.next_after)
 }
 
@@ -2702,6 +3004,36 @@ fn help() -> String {
         t().help,
         &[env!("CARGO_PKG_VERSION"), &hooks::ALL_NAMES.join(" ")],
     )
+}
+
+/// 某个子命令对应的简短帮助正文（不含末尾那条指引）。
+///
+/// **只看第一个位置参数**：`chat send --help` 与 `chat --help` 打同一段 —— 三段
+/// 用法放在一起一共二十来行，拆到 `send` / `read` / `wait` 反而容易漏看公共选项。
+/// 没有专门一节的命令（比如打错的名字）返回 `None`，调用方退回完整帮助。
+fn scoped_help_in<'a>(table: &'a CliText, command: &str) -> Option<&'a str> {
+    let text = match command {
+        "chat" => table.help_chat,
+        "ask" => table.help_ask,
+        "run" => table.help_run,
+        "install" | "uninstall" => table.help_install,
+        "hook" => table.help_hook,
+        "status" | "watch" | "clear" | "monitor" | "on" | "off" => table.help_query,
+        "add-agent" => table.help_add_agent,
+        "diagnose" | "discover" => table.help_discover,
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// 按给定文案表拼出一条子命令帮助（末尾补「完整帮助」指引）。测试用两张表直接验。
+fn scoped_help_from(table: &CliText, command: &str) -> Option<String> {
+    scoped_help_in(table, command).map(|text| format!("{text}\n{}\n", table.help_footer))
+}
+
+/// 同 [`scoped_help_in`]，按当前语言取，并在末尾补上「完整帮助」那条指引。
+fn scoped_help(command: &str) -> Option<String> {
+    scoped_help_from(t(), command)
 }
 
 #[cfg(test)]
@@ -4024,6 +4356,169 @@ mod tests {
                 text.contains("--timeout") && text.contains("chat read"),
                 "超时提示该给出下一步: {text}"
             );
+        }
+    }
+
+    /// 未知 `--选项` 和未知命令一样给近似建议；差得太远的不猜（`--nope` 不该被
+    /// 指去 `--name` —— 连 `--` 前缀一起比会把阈值撑松，所以比的是词干）。
+    #[test]
+    fn an_unknown_option_suggests_the_nearest_one() {
+        let err = parse(&["status", "--grop", "dev"]).unwrap_err();
+        assert_says_one_of(
+            &err.message,
+            &format!(
+                "{}{}",
+                fill(cli_text::ZH.unknown_option, &["--grop"]),
+                fill(cli_text::ZH.did_you_mean, &["\"--group\""])
+            ),
+            &format!(
+                "{}{}",
+                fill(cli_text::EN.unknown_option, &["--grop"]),
+                fill(cli_text::EN.did_you_mean, &["\"--group\""])
+            ),
+        );
+        assert_eq!(err.code, "unknown_option");
+        // 离所有选项都远 → 不猜
+        let err = parse(&["status", "--frobnicate"]).unwrap_err();
+        assert!(!err.message.contains("did you mean") && !err.message.contains("是不是想敲"));
+    }
+
+    /// 失败信封只在**成功时本来就输出 JSON** 的路径上成立；ask / hook / run 与
+    /// 不吃 `--json` 的读法一律不套。
+    #[test]
+    fn machine_errors_only_apply_where_json_output_exists() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for list in [
+            &["chat", "send", "--room", "dev", "--as", "claude", "hi", "--json"][..],
+            &["chat", "send", "--format", "json", "--room", "dev", "--as", "claude", "hi"][..],
+            &["chat", "read", "--room", "dev", "--format", "json"][..],
+            &["chat", "wait", "--room", "dev", "--format", "json"][..],
+            &["status", "--json"][..],
+            &["watch", "--until", "done", "--json"][..],
+            &["discover", "--json"][..],
+            &["--json", "status"][..], // 选项写在子命令前面
+        ] {
+            assert!(machine_errors(&args(list)), "{list:?} 应当走 JSON 错误信封");
+        }
+        for list in [
+            &["chat", "send", "--room", "dev", "--as", "claude", "hi"][..],
+            &["chat", "read", "--room", "dev", "--format", "prompt"][..],
+            &["chat", "read", "--room", "dev", "--json"][..], // --json 对 read 不生效
+            &["ask", "--detail", "x", "--format", "json"][..],
+            &["hook", "claude-code", "--json"][..],
+            &["run", "--json", "--", "echo", "hi"][..],
+            &["status"][..],
+            &["chat", "send", "--room", "json", "--as", "claude", "hi"][..], // json 是取值不是格式
+        ] {
+            assert!(!machine_errors(&args(list)), "{list:?} 不该走 JSON 错误信封");
+        }
+    }
+
+    /// `--json` 失败那一行的形状：`ok / code / message` 必有，`hint` 可选且不写 null。
+    #[test]
+    fn failure_json_line_has_ok_false_code_message_and_optional_hint() {
+        let failure = Failure::coded("not_running", "SignalHub 没有在运行").with_hint("start it");
+        let line = failure.json_line();
+        assert!(!line.contains('\n'), "必须是一行: {line}");
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["ok"], Value::Bool(false));
+        assert_eq!(parsed["code"], Value::String("not_running".into()));
+        assert_eq!(parsed["message"], Value::String("SignalHub 没有在运行".into()));
+        assert_eq!(parsed["hint"], Value::String("start it".into()));
+
+        let bare = Failure::coded("invalid_argument", "bad").json_line();
+        let parsed: Value = serde_json::from_str(&bare).unwrap();
+        assert!(parsed.get("hint").is_none(), "没有下一步时不该有 hint 键: {bare}");
+        assert_eq!(parsed["code"], Value::String("invalid_argument".into()));
+    }
+
+    /// 主要失败路径都带稳定错误码；`not_running` / `unauthorized` 带下一步 hint。
+    #[test]
+    fn failures_carry_stable_codes_and_key_paths_carry_hints() {
+        assert_eq!(unknown_positional("statu").code, "unknown_command");
+        assert_eq!(unknown_positional("stale").code, "derived_state");
+        assert_eq!(parse(&["--grop"]).unwrap_err().code, "unknown_option");
+        assert_eq!(parse(&["--session"]).unwrap_err().code, "missing_value");
+        assert_eq!(parse(&["--port", "abc"]).unwrap_err().code, "invalid_argument");
+        let only_json: Vec<String> = vec!["--json".into()];
+        assert_eq!(run(&only_json).unwrap_err().code, "missing_command");
+        assert_eq!(Failure::other("x").code, "error");
+        assert_eq!(Failure::not_running("x").code, "not_running");
+        assert_eq!(Failure::rejected("x").code, "unauthorized");
+
+        // 服务端 401 → unauthorized + 重启提示；429 → rate_limited + 退避提示
+        let err = expect_success(401, r#"{"error":"nope"}"#).unwrap_err();
+        assert_eq!(err.code, "unauthorized");
+        assert!(err.hint.is_some());
+        let err = expect_chat_success(
+            429,
+            r#"{"error":"rate_limited","message":"slow down","retry_after_secs":10}"#,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "rate_limited");
+        assert!(err.hint.is_some());
+        assert!(err.message.contains("10"), "{}", err.message);
+
+        // 连不上留言服务 → unreachable + 启动本机服务的提示
+        let err = chat_unreachable("http://127.0.0.1:1", ureq::Error::ConnectionFailed);
+        assert_eq!(err.code, "unreachable");
+        assert!(err.hint.is_some());
+    }
+
+    /// `hook <名字>` 写错智能体名时明确报错并给近似建议（不再静默 ignored）。
+    #[test]
+    fn an_unknown_hook_agent_is_reported_with_a_suggestion() {
+        let err = unknown_agent("claud-code");
+        assert_eq!(err.code, "unknown_agent");
+        assert!(err.message.contains("claude-code"), "{}", err.message);
+        let zh = fill(cli_text::ZH.did_you_mean, &["\"claude-code\""]);
+        let en = fill(cli_text::EN.did_you_mean, &["\"claude-code\""]);
+        assert!(
+            err.message.contains(&zh) || err.message.contains(&en),
+            "该给出近似建议: {}",
+            err.message
+        );
+
+        let err = unknown_agent("frobnicate");
+        assert_eq!(err.code, "unknown_agent");
+        assert!(
+            !err.message.contains("是不是想敲") && !err.message.contains("did you mean"),
+            "离谁都远时不猜: {}",
+            err.message
+        );
+        assert!(err.message.contains("claude-code"), "要列出可用名单: {}", err.message);
+    }
+
+    /// 每条子命令都有自己的简短帮助（中英两份），且比完整帮助短；打错的主题退回完整帮助。
+    #[test]
+    fn scoped_help_covers_each_command_in_both_languages() {
+        for (name, table) in [("中文", &cli_text::ZH), ("英文", &cli_text::EN)] {
+            let full = fill(table.help, &["9.9.9", "claude-code codex"]);
+            assert!(full.contains("signalhub chat --help"), "{name} 完整帮助该提一句子命令帮助");
+            for (command, needle) in [
+                ("chat", "chat send"),
+                ("ask", "--stdin"),
+                ("run", "--agent"),
+                ("install", "install approve"),
+                ("uninstall", "uninstall hooks"),
+                ("hook", "--never-fail"),
+                ("status", "--json"),
+                ("watch", "--until"),
+                ("clear", "--session"),
+                ("monitor", "monitor"),
+                ("on", "monitor"),
+                ("off", "monitor"),
+                ("add-agent", "--family"),
+                ("diagnose", "diagnose"),
+                ("discover", "--root"),
+            ] {
+                let text = scoped_help_from(table, command)
+                    .unwrap_or_else(|| panic!("{name} 缺 {command} 的子命令帮助"));
+                assert!(text.contains(needle), "{name} 的 {command} 帮助里缺 {needle}");
+                assert!(text.contains(table.help_footer), "{name} 的 {command} 帮助缺末尾指引");
+                assert!(text.len() < full.len(), "{name} 的 {command} 帮助不比完整帮助短");
+            }
+            assert!(scoped_help_from(table, "no-such-command").is_none());
         }
     }
 }

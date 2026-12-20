@@ -1804,11 +1804,20 @@ impl Preset {
         }
         match crate::agents::find(&id) {
             Some(custom) => Ok(Preset::Custom(custom)),
-            None => Err(format!(
-                "不认识的智能体 {id:?}；内置的有 {}，\
-                 也可以用 ~/.signalhub/agents.json 自己加一条（见 docs/api.md §4.18）",
-                ALL_NAMES.join(" / ")
-            )),
+            None => {
+                let known = crate::agents::known_ids();
+                let suggestion =
+                    crate::suggest::nearest(&id, known.iter().map(String::as_str));
+                let mut message = format!(
+                    "不认识的智能体 {id:?}；内置的有 {}，\
+                     也可以用 ~/.signalhub/agents.json 自己加一条（见 docs/api.md §4.18）",
+                    ALL_NAMES.join(" / ")
+                );
+                if let Some(hit) = suggestion {
+                    message.push_str(&format!("；是不是想写 {hit:?}？"));
+                }
+                Err(message)
+            }
         }
     }
 
@@ -4424,5 +4433,11 @@ mod tests {
         let err = Preset::parse("definitely-not-an-agent").unwrap_err();
         // 报错要指出**还有一条路**：这个功能的意义就是让用户自己加一条
         assert!(err.contains("agents.json"), "{err}");
+        // 离谁都远的名字不瞎猜
+        assert!(!err.contains("是不是想写"), "{err}");
+
+        // 差一个字母的名字给建议：手打 hook 命令时最常见就是把 claude-code 少写一截
+        let err = Preset::parse("claud-code").unwrap_err();
+        assert!(err.contains("是不是想写 \"claude-code\""), "{err}");
     }
 }

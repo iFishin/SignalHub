@@ -125,6 +125,17 @@ pub fn find(id: &str) -> Option<CustomAgent> {
     load().find(&id).cloned()
 }
 
+/// 所有认识的智能体名：内置的在前（顺序同 `hooks::ALL_NAMES`），自定义的在后
+/// （从 `~/.signalhub/agents.json` 现读）。
+///
+/// 给「不认识的智能体 X」报错当候选清单 / 近似建议的来源 —— CLI 与 app 共用这
+/// 一份，别在报错文案里手抄名单。
+pub fn known_ids() -> Vec<String> {
+    let mut ids: Vec<String> = hooks::ALL_NAMES.iter().map(|name| name.to_string()).collect();
+    ids.extend(load().agents.into_iter().map(|agent| agent.id));
+    ids
+}
+
 /// 这个 id 属于哪一家的**格式**：内置的按内置算，自定义的看它的 `family`。
 ///
 /// CLI 的 `signalhub hook <id>` 拿它决定用哪张映射表 —— 内置与自定义在这里合流，

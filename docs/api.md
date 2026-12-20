@@ -351,6 +351,7 @@ signalhub install hooks <agent>              写入智能体 hook 配置
 signalhub install approve <agent> [--http]   写入审批那条（默认命令式，§4.17）
 signalhub uninstall hooks <agent>            移除本工具写进去的 hook
 signalhub ask [选项]                         问一句「这个可以吗」，按退出码处理（§4.17）
+signalhub chat send|read|wait [选项]         多智能体共用的聊天室（详见 `signalhub chat --help`）
 signalhub diagnose [智能体]                  打印一段排查文本（接不上时先跑它）
 signalhub discover [--json] [--root <目录>]  只读扫描本机装了哪些智能体（§4.19）
 signalhub add-agent [选项]                   校验并追加一条自定义预设（§4.18）
@@ -382,7 +383,7 @@ signalhub status
 | `--group <name>` | 归属的组，默认 `default`。见 §2.7 |
 | `--message <text>` | 悬停提示文本 |
 | `--ttl <dur>` | 覆盖默认 TTL，如 `30s` `5m` `1h` |
-| `--json` | `status` / `watch` 输出原始 JSON；`chat send` 输出一行 `{"ok":true,"room":"…","seq":N}` |
+| `--json` | `status` / `watch` 输出原始 JSON；`chat send` 输出一行 `{"ok":true,"room":"…","seq":N}`。失败时输出一行 `{"ok":false,"code":"…","message":"…","hint":"…"}`（见 §3.2） |
 | `--never-fail` | 任何错误都以 0 退出（供 hook 使用） |
 | `--port <n>` | 覆盖端口自动发现 |
 | `--dry-run` | `install` / `uninstall` 只打印将要做的改动，不写文件 |
@@ -410,6 +411,51 @@ signalhub status
 CLI **不另抄一张别名表**，但会先问 `state::Signal::parse` 认不认识（`state.rs` 本来就作为共享源码打进 CLI）：认识的（含别名）照旧原样转发给服务端，所以别名仍只有一份；不认识的**在本地就拦下**，列可上报状态、并在有近似候选时补一句「是不是想敲 `status`？」。直接 POST 的话，服务端只能回一行 `Failed to deserialize … at line 1 column N`，既漏内部措辞、也帮不了打错命令的人；`stale` / `offline` 这类派生状态则单独说明「只能由服务端算，不能上报」。
 
 **连不上 app（退出码 3）时不只是陈述，而是给下一步**：提示从菜单栏托盘启动 SignalHub、确认 `--port` 与它监听的端口一致，或跑 `signalhub diagnose`。`add-agent` 缺必填项时一次列全（`--id / --name / --family / --config`）并带一条完整示例；`chat wait` 超时会提示加大 `--timeout` 或用 `chat read`。
+
+**子命令级帮助**：每个子命令都有自己的一条简短帮助，`signalhub chat --help`、`signalhub chat send --help`（第二个位置参数不影响）只打印该条，末尾指回 `signalhub --help`；完整帮助一百三十多行，`chat` 那条三十行出头。`hook` / `ask` 的 `--help` 仍走 stderr（它们的 stdout 归各自的协议）。没有专门一节的未知主题退回完整帮助。帮助正文在 `cli_text.rs` 里字段 `help_chat` / `help_ask` / `help_run` / `help_install` / `help_hook` / `help_query` / `help_add_agent` / `help_discover`，中英各一份。
+
+**拼错的选项也给建议**：未知 `--选项` 会列原话，并在有近似候选时补「是不是想敲 `--group`？」（比去掉前导 `--` 的词干，阈值同子命令建议：编辑距离 ≤2 且严格小于较长词的一半；`--nope` 不会被指去 `--name`）。
+
+**hook 的智能体名写错不再静默**：`signalhub hook claud-code` 以前一路走到 `map_event` 的 `_ => None`，只在 `hooks.log` 留一行 `ignored`；现在明确记一行完整原因（含可用名单与「是不是想敲 `"claude-code"`？」）到 `hooks.log`，并写 stderr。退出码仍是 0（hook 隐含 `--never-fail`）。`install hooks` / `install approve` / `diagnose` 的「不认识的智能体」也带同样的近似建议。近似匹配只有一份：`src-tauri/src/suggest.rs`（CLI 的 `#[path]` 与 lib 共用）。
+
+**机器可读的错误（`--json`）**：带 `--json`（或 chat 的 `--format json`）的调用，失败时 stdout 只输出一行：
+
+```json
+{"ok":false,"code":"not_running","message":"…","hint":"…"}
+```
+
+- `ok` 恒为 `false`；`code` 是下表的稳定值；`message` 是人话（与 stderr 那句相同）；`hint` 只在有明确下一步时出现（不给 `null`）。
+- 退出码语义不变（`1` / `3`；`--never-fail` 时仍 `0`）。失败时 stderr 不再重复打一遍人话。
+- 只对「成功时本来就输出 JSON」的路径生效：`status --json`、`watch --json`、`discover --json`、`chat send --json / --format json`、`chat read|wait --format json`。`ask` / `hook` 有自己的 stdout 协议（hook 的 stdout 不能多一个字节），`run` 透传被包命令的输出 —— 这三条一律不套信封，失败仍只写 stderr。参数解析失败（未知选项、缺取值）时按原始参数里的 `--json` / `--format json` 判断，所以也走同一形状。
+- `hint` 是短动作，随界面语言切换：`not_running` → 启动 SignalHub / 查 `--port` / `diagnose`；`unauthorized` → 重启 SignalHub 让它重写 port / token；`chat_unconfigured` → 去设置 → 连接 → Call Me 填地址令牌；`unreachable`（聊天室）→ 启动本机服务；`rate_limited` → 按 `message` 里的秒数稍后再试；`timeout`（`chat wait`）→ 加大 `--timeout` 或用 `chat read`。
+
+| `code` | 含义 | 典型触发 |
+|---|---|---|
+| `missing_command` | 一个子命令 / 状态都没给（空参数打印帮助，不算错误） | `signalhub --json` |
+| `missing_argument` | 缺必填的选项或位置参数 | `chat send` 没给 `--room` / `--as` / 正文；`hook` 没给智能体名；`add-agent` 缺必填项 |
+| `missing_value` | 选项后面缺取值 | `signalhub --session` |
+| `unknown_command` | 首位置参数不是已知子命令、也不是可上报状态 | `signalhub statu` |
+| `unknown_option` | 未知 `--xxx` | `signalhub status --grop` |
+| `derived_state` | 状态名合法，但它是聚合派生状态，不能上报 | `signalhub stale` |
+| `invalid_argument` | 取值格式或可选项不对 | `--port abc`、`--format promt`、`--until workng`、`chat frob` |
+| `unexpected_argument` | 多余的位置参数 | `signalhub done extra` |
+| `unknown_agent` | 不认识的智能体名 | `hook claud-code`、`install hooks claud-code` |
+| `not_running` | SignalHub 没在运行 / `port`、`token` 文件不在 / 装 HTTP hook 时读不到它们（后者退出码仍是 1） | `status --json`（app 没开） |
+| `unreachable` | 连不上对端：聊天室留言服务没起、或其它非超时的传输错误 | `chat send` 连不上 Call Me |
+| `unauthorized` | 服务端 401 / 403（`port` / `token` 过期，退出码 3） | 响应 `{"error":"unauthorized"}` |
+| `rate_limited` | 服务端 429（聊天室限速） | 每间房每小时 120 条、按 IP 的频控 |
+| `server_error` | 服务端其它非 2xx | 400 / 404 / 500 |
+| `timeout` | 请求超时 / `watch` 超时 / `chat wait` 超时 | `watch --until done --timeout 5m`、`chat wait --timeout 30s` |
+| `invalid_response` | 响应不是预期的 JSON | 留言服务回了 HTML 或坏数据 |
+| `invalid_input` | stdin 不是 JSON | `ask --stdin` / `hook` 的输入乱码 |
+| `io_error` | 读本地文件 / 请求体 / stdin 失败 | 读 `port`、`token` 文件失败（非「不存在」） |
+| `chat_unconfigured` | 聊天室地址或令牌没配 | 设置里 Call Me 空着 |
+| `run_failed` | `run` 包的命令启动 / 等待失败 | 命令不存在、`wait` 出错 |
+| `install_failed` | 读 / 写智能体 hook 配置失败 | 配置 JSON 坏了、没有写权限 |
+| `add_agent_failed` | `add-agent` 校验或写 `agents.json` 失败 | `family` 不支持、字段非法 |
+| `error` | 兜底（未细分的错误，`message` 仍可读） | 其余罕见路径 |
+
+**不要拿 `message` 做分支判断**：它人话化且随语言变；要判断原因只看 `code` 与退出码。服务端聊天室的错误码（如 `rate_limited`）已经在 CLI 侧映射到上表；`message` 里保留服务端给的说明与 `retry_after_secs`。
 
 ### 3.3 `signalhub watch`
 

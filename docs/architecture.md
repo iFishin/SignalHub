@@ -854,6 +854,8 @@ pub struct QuietHours { pub enabled: bool, pub start: u8, pub end: u8 }
 
 **报错尽量给「原因 + 下一步」**：参数不合法列合法值并带示例（`--danger` 列全集、错 `--format` 指出正确子命令）、连不上指向「设置 → 连接 → Call Me → 启动本机服务」、`chat wait` 超时提示加大 `--timeout` / 用 `chat read`、`add-agent` 缺项一次报全。新增报错时先问一句「用户读完知道下一步敲什么吗」，只有「失败」没有动作的文案算半成品。（2026-12-18 补：未知命令本地拦下 + 近似建议、`SignalHub 没有在运行` 带动作、`add-agent` 列全缺项、`chat wait` 超时提示；顺手修掉英文 `chat_wait_timeout` 占位符顺序说反的旧错。）
 
+（2026-12-20 补：**参数错误与机器可读输出**。① 未知 `--选项` 也给近似建议（比去掉 `--` 的词干，`--nope` 不会被指去 `--name`）。② 子命令级帮助：`signalhub chat --help` / `chat send --help` 只打印 `cli_text.rs` 里对应的 `help_chat` 等段，末尾指回完整帮助 —— 给智能体省上下文（完整 139 行，`chat` 那条 32 行）。③ `hook <不认识的智能体>` 不再静默 `ignored`：以前一路落到 `map_event` 的 `_ => None`，现在在 `hook()` 入口就报出可用名单与近似建议，记一行完整原因进 `hooks.log`，退出码仍 0（`--never-fail`）；`Preset::parse` 的报错也补同样的建议。④ 带 `--json` / chat `--format json` 的调用失败时，stdout 输出一行 `{"ok":false,"code":…,"message":…,"hint":…}`（错误码表与适用范围在 `api.md` §3.2），**只对成功时本来就输出 JSON 的路径生效**；`ask` / `hook` 的 stdout 有各自协议，`run` 透传被包命令输出，都不套信封。近似匹配只有一份：`src-tauri/src/suggest.rs`，`lib.rs` 与 CLI `#[path]` 共用。`LONG_OPTIONS` 一张表同时供「未知选项候选」「解析前扫描命令名（定帮助主题 / JSON 输出模式）」——加选项时记得同步 `Flags::parse` 的 match 臂。）
+
 **原生界面必须单独处理。** 托盘菜单、灯上的右键菜单、通知的动作按钮、设置窗的标题都不经过 webview，前端换不了，所以语言一变就得重建。这几件事收在 `lib.rs` 的 `apply_lang` 一个函数里 —— 漏掉一处的表现是界面上混着两种语言，而那只有肉眼能发现。两个细节：
 
 - 托盘菜单是启动时建好就一直挂着的，换语言只能整个换掉（`TrayIcon::set_menu`）。菜单项的 **id 不变**，所以事件分派不用动。
@@ -3354,6 +3356,7 @@ SignalHub/
       ├─ stats.rs                今日状态时长统计 + 近 30 分钟时间线
       ├─ lang.rs                 原生界面的文案（托盘 / 通知），中英两份
       ├─ cli_text.rs             CLI 的文案（--help、报错、输出），中英两份 ← 只有 CLI 编它
+      ├─ suggest.rs              「是不是想敲 X」的近似匹配（CLI 四类建议 + Preset::parse 共用）
       ├─ open.rs                 用系统默认程序打开配置目录 / 日志
       ├─ tray.rs                 托盘菜单
       └─ bin/signalhub.rs        CLI ← 用户实际调用的 `signalhub` 命令

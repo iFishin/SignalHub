@@ -116,6 +116,14 @@ D2（ntfy / Bark 预设）已作为**转发 preset** 落地（`plan-hub-round2.m
 
 **性能红线（任何批次都要守）**：现状事件驱动、无轮询、无全局 `mousemove`；新增判定能力不许引入周期轮询或每帧 IPC，只允许事件驱动 + 节流。切换时每次都发通知 + 重建整张托盘菜单，高频下要降噪幂等，但至少保留一条常驻反馈。
 
+### 1.7 CLI 交互的小边界
+
+> 2026-12-20：上一轮评估的四件 CLI 错误引导已落地 —— 未知选项近似建议、子命令级帮助、`hook <名字>` 写错不再静默、带 `--json` 的调用失败时 stdout 输出一行 `{"ok":false,"code":…,"message":…,"hint":…}`（规范与错误码表见 `api.md` §3.2；为什么与实现见 `architecture.md` §3.20 的 2026-12-20 补记）。这条线还剩三处小边界，先记不补：
+
+- **`chat read` / `chat wait` 的 `--json` 不生效**：只有 `--format json` 输出 JSON；`chat send` 两种写法都认。read/wait 收到 `--json` 会被静默忽略（仍输出人读文本），`machine_errors` 也按同样口径不套错误信封。要么把它们的 `--json` 当 `--format json`，要么明确报「用 --format json」—— 两件都没做。
+- **单横线短选项不解析**：除 `-h` / `-V` 外，`-x` 会落进位置参数（`chat send` 里就成为正文的一部分）。有意不改：`chat send` 的正文可能以 `-` 开头。
+- **`install hooks` / `install approve` / `diagnose` 的「不认识的智能体」报错仍是中文**：`Preset::parse` 是 app 与 CLI 共享模块，错误串没有接 `CliText`；英文界面下那句是中文（近似建议已补在 `Preset::parse` 里）。
+
 ---
 
 ## 2. 待验收 / 外部条件
