@@ -1,10 +1,15 @@
-import { useMemo, useState } from "react";
-import { formatAge } from "../lib/age";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { formatAbsoluteTime, formatAge } from "../lib/age";
 import {
   authorLabel,
   canRevoke,
+  dayKey,
+  dayLabelOf,
   latestMessagesByRoom,
   mentionsInRoom,
+  readLastRoom,
+  rememberLastRoom,
+  unreadInRoom,
   type RoomsState,
 } from "../lib/chat";
 import type { Messages } from "../lib/i18n";
@@ -51,20 +56,27 @@ export function InboxRooms({
   onEnableLocal,
 }: Props) {
   const r = m.rooms;
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => readLastRoom());
+  const [roomQuery, setRoomQuery] = useState("");
+  const [copied, setCopied] = useState<number | null>(null);
+  const restoredRef = useRef(false);
   const {
     thread,
     loading,
     loadingOlder,
     sending,
+    clearing,
     revokingSeq,
     hasOlder,
     reachedOldest,
+    openedReadSeq,
     error,
+    setError,
     loadRoom,
     loadOlder,
     sendMessage,
     revokeMessage,
+    clearRoom,
   } = useRoomThread(state, selected);
   const { scrollRef, onScroll, pendingNew, jumpToLatest } = useThreadScroll({
     room: selected,
@@ -78,10 +90,54 @@ export function InboxRooms({
   const read = state?.read ?? {};
   const rooms = state?.rooms ?? [];
   const latestByRoom = useMemo(() => latestMessagesByRoom(messages), [messages]);
+  const query = roomQuery.trim().toLowerCase();
+  const visibleRooms = query
+    ? rooms.filter((room) => room.room.toLowerCase().includes(query))
+    : rooms;
+
+  useEffect(() => {
+    if (!state || restoredRef.current) return;
+    restoredRef.current = true;
+    if (!selected) return;
+    if (state.rooms.some((room) => room.room === selected)) {
+      loadRoom(selected);
+    } else {
+      setSelected(null);
+      rememberLastRoom(null);
+    }
+  }, [state, selected, loadRoom]);
 
   const openRoom = (room: string) => {
     setSelected(room);
+    rememberLastRoom(room);
+    setCopied(null);
     loadRoom(room);
+  };
+
+  /** 回到房间列表：同时忘掉「上次打开的房间」，否则切走页签再回来又被送回这里。 */
+  const backToRooms = () => {
+    setSelected(null);
+    rememberLastRoom(null);
+    setCopied(null);
+  };
+
+  const copy = (seq: number, text: string) => {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(seq);
+        window.setTimeout(() => setCopied(null), 1500);
+      })
+      .catch((err) => setError(String(err)));
+  };
+
+  const clear = () => {
+    if (!window.confirm(r.clearRoomConfirm)) return;
+    void (async () => {
+      const ok = await clearRoom();
+      if (!ok) return;
+      backToRooms();
+    })();
   };
 
   const recall = (seq: number) => {
@@ -165,7 +221,7 @@ export function InboxRooms({
             className="inbox-icon inbox-chat-back"
             aria-label={r.back}
             title={r.back}
-            onClick={() => setSelected(null)}
+            onClick={backToRooms}
           >
             ←
           </button>
@@ -204,6 +260,14 @@ export function InboxRooms({
               )}
             </span>
           )}
+          <button
+            type="button"
+            className="inbox-chat-clear"
+            disabled={clearing}
+            onClick={clear}
+          >
+            {clearing ? r.clearing : r.clearRoom}
+          </button>
         </div>
 
         <div className="inbox-chat-body">
@@ -230,53 +294,88 @@ export function InboxRooms({
               </div>
             ) : (
               <div className="inbox-chat-msgs">
-                {thread.map((message) => (
-                  <article
-                    key={message.seq}
-                    className="inbox-chat-msg"
-                    data-mentions={message.mentions_me || undefined}
-                    data-revoked={message.revoked || undefined}
-                  >
-                    <span
-                      className={`inbox-chat-avatar ${toneClass(message.author)}`}
-                      aria-hidden="true"
-                    >
-                      {initialOf(authorLabel(message.author, r.selfName))}
-                    </span>
-                    <div className="inbox-chat-main">
-                      <div className="inbox-chat-msg-head">
-                        <span className="inbox-chat-author">
-                          {authorLabel(message.author, r.selfName)}
-                        </span>
-                        {!message.revoked && message.mentions_me && (
-                          <span className="inbox-chat-you">{r.youTag}</span>
-                        )}
-                        <span className="inbox-chat-age">
-                          {formatAge(message.at_ms, now)}
-                        </span>
-                        {canRevoke(message) && (
-                          <button
-                            type="button"
-                            className="inbox-chat-revoke"
-                            disabled={revokingSeq === message.seq}
-                            onClick={() => recall(message.seq)}
-                          >
-                            {revokingSeq === message.seq
-                              ? r.revoking
-                              : r.revoke}
-                          </button>
-                        )}
-                      </div>
-                      {message.revoked ? (
-                        <div className="inbox-chat-body inbox-chat-revoked">
-                          {r.revoked}
+                {thread.map((message, index) => {
+                  const unread = message.seq > openedReadSeq;
+                  const previous = index > 0 ? thread[index - 1] : null;
+                  const newDay =
+                    !previous ||
+                    dayKey(previous.at_ms) !== dayKey(message.at_ms);
+                  const firstUnread =
+                    unread && (!previous || previous.seq <= openedReadSeq);
+                  return (
+                    <Fragment key={message.seq}>
+                      {newDay && (
+                        <div className="inbox-chat-day">
+                          <span>{dayLabelOf(message.at_ms, now, r)}</span>
                         </div>
-                      ) : (
-                        <div className="inbox-chat-body">{message.text}</div>
                       )}
-                    </div>
-                  </article>
-                ))}
+                      {firstUnread && (
+                        <div className="inbox-chat-new">
+                          <span>{r.newDivider}</span>
+                        </div>
+                      )}
+                      <article
+                        className="inbox-chat-msg"
+                        data-unread={unread || undefined}
+                        data-mentions={message.mentions_me || undefined}
+                        data-revoked={message.revoked || undefined}
+                      >
+                        <span
+                          className={`inbox-chat-avatar ${toneClass(message.author)}`}
+                          aria-hidden="true"
+                        >
+                          {initialOf(authorLabel(message.author, r.selfName))}
+                        </span>
+                        <div className="inbox-chat-main">
+                          <div className="inbox-chat-msg-head">
+                            <span className="inbox-chat-author">
+                              {authorLabel(message.author, r.selfName)}
+                            </span>
+                            {!message.revoked && message.mentions_me && (
+                              <span className="inbox-chat-you">{r.youTag}</span>
+                            )}
+                            <span
+                              className="inbox-chat-age"
+                              title={formatAbsoluteTime(message.at_ms)}
+                            >
+                              {formatAge(message.at_ms, now)}
+                            </span>
+                            {!message.revoked && (
+                              <button
+                                type="button"
+                                className="inbox-chat-copy"
+                                onClick={() => copy(message.seq, message.text)}
+                              >
+                                {copied === message.seq
+                                  ? r.copiedText
+                                  : r.copyText}
+                              </button>
+                            )}
+                            {canRevoke(message) && (
+                              <button
+                                type="button"
+                                className="inbox-chat-revoke"
+                                disabled={revokingSeq === message.seq}
+                                onClick={() => recall(message.seq)}
+                              >
+                                {revokingSeq === message.seq
+                                  ? r.revoking
+                                  : r.revoke}
+                              </button>
+                            )}
+                          </div>
+                          {message.revoked ? (
+                            <div className="inbox-chat-body inbox-chat-revoked">
+                              {r.revoked}
+                            </div>
+                          ) : (
+                            <div className="inbox-chat-body">{message.text}</div>
+                          )}
+                        </div>
+                      </article>
+                    </Fragment>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -294,6 +393,8 @@ export function InboxRooms({
         </div>
         <ChatComposer
           r={r}
+          key={selected}
+          draftKey={selected}
           variant="inbox"
           sending={sending}
           onSend={sendMessage}
@@ -311,7 +412,21 @@ export function InboxRooms({
   return (
     <div className="inbox-scroll">
       <div className="inbox-rooms">
-        {rooms.map((room) => {
+        <div className="inbox-room-filter">
+          <input
+            className="inbox-room-filter-input"
+            type="search"
+            value={roomQuery}
+            placeholder={r.filterPlaceholder}
+            aria-label={r.filterPlaceholder}
+            onChange={(event) => setRoomQuery(event.target.value)}
+          />
+        </div>
+        {visibleRooms.length === 0 ? (
+          <p className="inbox-room-empty">{r.filterNoRooms}</p>
+        ) : (
+          visibleRooms.map((room) => {
+            const unread = unreadInRoom(messages, read, room.room);
             const mentions = mentionsInRoom(messages, read, room.room);
             const latest = latestByRoom.get(room.room);
             const preview = latest
@@ -319,61 +434,75 @@ export function InboxRooms({
                 ? r.revoked
                 : latest.text.replace(/\s+/g, " ").trim()
               : "";
-          return (
-            <button
-              type="button"
-              className="inbox-room-row"
-              key={room.room}
-              aria-label={
-                mentions > 0
-                  ? `${room.room} · ${r.messageCount(room.total)} · ${r.unread(mentions)}`
-                  : `${room.room} · ${r.messageCount(room.total)}`
-              }
-              onClick={() => openRoom(room.room)}
-            >
-              <span
-                className={`inbox-room-badge ${toneClass(room.room)}`}
-                aria-hidden="true"
+            const unreadLabel =
+              mentions > 0
+                ? r.unread(mentions)
+                : unread > 0
+                  ? r.unreadPlain(unread)
+                  : null;
+            return (
+              <button
+                type="button"
+                className="inbox-room-row"
+                key={room.room}
+                aria-label={
+                  unreadLabel
+                    ? `${room.room} · ${r.messageCount(room.total)} · ${unreadLabel}`
+                    : `${room.room} · ${r.messageCount(room.total)}`
+                }
+                onClick={() => openRoom(room.room)}
               >
-                #
-              </span>
-              <span className="inbox-room-main">
-                <span className="inbox-room-line">
-                  <span className="inbox-room-name">{room.room}</span>
-                  <span className="inbox-age">
-                    {formatAge(room.last_at_ms, now)}
-                  </span>
+                <span
+                  className={`inbox-room-badge ${toneClass(room.room)}`}
+                  aria-hidden="true"
+                >
+                  #
                 </span>
-                {latest && (
-                  <span className="inbox-room-preview">
+                <span className="inbox-room-main">
+                  <span className="inbox-room-line">
+                    <span className="inbox-room-name">{room.room}</span>
                     <span
-                      className={`inbox-room-author ${toneClass(latest.author)}`}
+                      className="inbox-age"
+                      title={formatAbsoluteTime(room.last_at_ms)}
                     >
-                      {authorLabel(latest.author, r.selfName)}
+                      {formatAge(room.last_at_ms, now)}
                     </span>
-                    {preview}
                   </span>
-                )}
-                <span className="inbox-room-foot">
-                  <span className="inbox-room-meta">
-                    {r.messageCount(room.total)}
-                    {room.authors.length > 0 &&
-                      ` · ${r.members(room.authors.length)}`}
-                  </span>
-                  {mentions > 0 && (
-                    <span className="inbox-room-mention">
+                  {latest && (
+                    <span className="inbox-room-preview">
                       <span
-                        className="inbox-room-mention-dot"
-                        aria-hidden="true"
-                      />
-                      {r.unread(mentions)}
+                        className={`inbox-room-author ${toneClass(latest.author)}`}
+                      >
+                        {authorLabel(latest.author, r.selfName)}
+                      </span>
+                      {preview}
                     </span>
                   )}
+                  <span className="inbox-room-foot">
+                    <span className="inbox-room-meta">
+                      {r.messageCount(room.total)}
+                      {room.authors.length > 0 &&
+                        ` · ${r.members(room.authors.length)}`}
+                    </span>
+                    {mentions > 0 ? (
+                      <span className="inbox-room-mention">
+                        <span
+                          className="inbox-room-mention-dot"
+                          aria-hidden="true"
+                        />
+                        {r.unread(mentions)}
+                      </span>
+                    ) : unread > 0 ? (
+                      <span className="inbox-room-unread">
+                        {r.unreadPlain(unread)}
+                      </span>
+                    ) : null}
+                  </span>
                 </span>
-              </span>
-            </button>
-          );
-        })}
+              </button>
+            );
+          })
+        )}
       </div>
       {error && (
         <p className="inbox-rooms-error" role="alert">

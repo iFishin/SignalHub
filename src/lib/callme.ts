@@ -177,6 +177,36 @@ export function filterBySource(
   return messages.filter((message) => message.source_id === sourceId);
 }
 
+export interface MessageFilter {
+  /** 只看某个来源（`null` = 全部）。 */
+  sourceId?: string | null;
+  /** 只看还没读的（`seq > 该来源已读游标`）。 */
+  unreadOnly?: boolean;
+  /** 文本搜索：正文 / 标题 / 智能体名 / 出处，大小写不敏感。 */
+  query?: string;
+}
+
+/** 留言页的筛选：来源 + 只看未读 + 文本搜索，三个条件同时成立才留下。 */
+export function filterMessages(
+  messages: CallMeMessage[],
+  read: Record<string, number>,
+  filter: MessageFilter,
+): CallMeMessage[] {
+  const sourceId = filter.sourceId ?? null;
+  const unreadOnly = filter.unreadOnly ?? false;
+  const query = filter.query?.trim().toLowerCase() ?? "";
+  return messages.filter((message) => {
+    if (sourceId !== null && message.source_id !== sourceId) return false;
+    if (unreadOnly && message.seq <= readOf(read, message.source_id)) return false;
+    if (!query) return true;
+    const haystack = [message.title, message.text, message.agent, message.context]
+      .filter(Boolean)
+      .join("\n")
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
 /**
  * 从 `context` 里取一个可打开的地址。
  *

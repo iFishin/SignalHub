@@ -1048,3 +1048,172 @@ async fn chat_messages_endpoint_returns_all_rooms_after_the_cursor() {
     assert_eq!(body["messages"].as_array().unwrap().len(), 2);
     assert_eq!(body["messages"][0]["room"], "design");
 }
+
+#[tokio::test]
+async fn a_message_can_be_deleted_and_stays_gone_after_restart() {
+    let harness = Harness::new("msg-delete", Limits::default());
+    let (_id, token) = harness.create_link("文章").await;
+    let link = format!("/c/{token}");
+    for text in ["第一条", "第二条"] {
+        let (status, _) = harness
+            .call(harness.request(
+                "POST",
+                &link,
+                Some(json!({ "text": text })),
+                false,
+                "10.0.0.2",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = harness
+        .call(harness.request("GET", "/v1/callme/messages", None, true, "10.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["messages"][0]["seq"].as_u64().unwrap();
+
+    // 匿名不能删
+    let (status, _) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/callme/messages/{first}/delete"),
+            None,
+            false,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 删掉第一条：只少这一条
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/callme/messages/{first}/delete"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], true);
+    let (_, body) = harness
+        .call(harness.request("GET", "/v1/callme/messages", None, true, "10.0.0.1"))
+        .await;
+    let left = body["messages"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["text"], "第二条");
+
+    // 幂等：再删同一条成功但 deleted=false
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            &format!("/v1/callme/messages/{first}/delete"),
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], false);
+
+    // 重启（重新打开 store）后它也不会回来 —— 盘上的 messages.jsonl 已重写
+    let reopened = Store::open(&harness.dir, Limits::default()).expect("重新打开 store");
+    assert_eq!(reopened.message_count(), 1);
+    let (page, _) = reopened.messages_after(None, 10, None);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].text, "第二条");
+}
+
+#[tokio::test]
+async fn clearing_a_room_deletes_only_that_room_and_survives_restart() {
+    let harness = Harness::new("room-clear", Limits::default());
+    for (room, author, text) in [
+        ("dev", "claude", "一"),
+        ("dev", "codex", "二"),
+        ("design", "human", "设计稿"),
+    ] {
+        let (status, body) = harness
+            .call(harness.request(
+                "POST",
+                &format!("/v1/chat/rooms/{room}/messages"),
+                Some(json!({ "author": author, "text": text })),
+                true,
+                "10.0.0.1",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // 匿名不能清空
+    let (status, _) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/clear",
+            None,
+            false,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/clear",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed"], 2);
+
+    // 只剩 design，dev 的线程空了
+    let (_, body) = harness
+        .call(harness.request("GET", "/v1/chat/rooms", None, true, "10.0.0.1"))
+        .await;
+    let rooms = body["rooms"].as_array().unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0]["room"], "design");
+    let (_, body) = harness
+        .call(harness.request(
+            "GET",
+            "/v1/chat/rooms/dev/messages",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert!(body["messages"].as_array().unwrap().is_empty());
+
+    // 幂等 + 非法房间名拒绝
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/dev/clear",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed"], 0);
+    let (status, body) = harness
+        .call(harness.request(
+            "POST",
+            "/v1/chat/rooms/bad%20name/clear",
+            None,
+            true,
+            "10.0.0.1",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "bad_request");
+
+    // 重启后 dev 不会回来
+    let reopened = Store::open(&harness.dir, Limits::default()).expect("重新打开 store");
+    assert_eq!(reopened.room_count(), 1);
+    let views = reopened.rooms_view();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].room, "design");
+}

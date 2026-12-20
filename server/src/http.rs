@@ -56,6 +56,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/callme/sources/{id}/delete", post(delete_source))
         .route("/v1/callme/sources/{id}/restore", post(restore_source))
         .route("/v1/callme/messages", get(list_messages))
+        // 删除单条留言：彻底抹掉并重写 messages.jsonl。和来源管理一样走 POST 子路径。
+        .route("/v1/callme/messages/{seq}/delete", post(delete_message))
         // 聊天室。挂在同一个服务上而不是新起一个端口：房间和留言共用一把锁、
         // 一份数据目录、一套令牌 —— 分成两个进程等于把「本机服务有没有起」这件事
         // 变成两道。路径里带 `chat` 前缀，是为了将来 M2 的界面能用同一套路由。
@@ -73,6 +75,8 @@ pub fn router(state: AppState) -> Router {
             "/v1/chat/rooms/{room}/messages/{seq}/revoke",
             post(revoke_room_message),
         )
+        // 清空整个房间：把这间房的发言彻底抹掉并重写 rooms.jsonl（房间随之消失）。
+        .route("/v1/chat/rooms/{room}/clear", post(clear_room))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // 所有响应（成功与错误）一律不可缓存。放在 layer 里而不是每个 handler
         // 手动加：这里返回的是私人留言，将来加端点时漏写就是一次泄露。
@@ -336,6 +340,31 @@ async fn restore_source(
     mutate_source(&state, |store| store.restore(&id))
 }
 
+/// 彻底删除一条留言。幂等：不存在 / 已删过也回 200（`deleted: false`），界面
+/// 刷新一下就对齐了，不必把「已经被删掉」当错误弹出来。
+async fn delete_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(seq): Path<u64>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let result = {
+        let mut store = state.store.lock().expect("store poisoned");
+        store.delete_message(seq)
+    };
+    match result {
+        Ok(deleted) => {
+            if deleted {
+                eprintln!("删除留言 #{seq}");
+            }
+            Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response()
+        }
+        Err(message) => fail(StatusCode::INTERNAL_SERVER_ERROR, "storage", message, None),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct MessagesQuery {
     after: Option<u64>,
@@ -452,6 +481,31 @@ async fn revoke_room_message(
             Json(serde_json::json!({ "ok": true, "seq": message.seq })).into_response()
         }
         Err(err) => accept_error(err),
+    }
+}
+
+/// 清空整个房间（彻底抹掉，不是撤回留占位）。幂等：房间没有消息时返回
+/// `removed: 0`。房间名不合法按 400 `bad_request` 拒掉。
+async fn clear_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(room): Path<String>,
+) -> Response {
+    if let Some(response) = unauthorized(&state, &headers) {
+        return response;
+    }
+    let result = {
+        let mut store = state.store.lock().expect("store poisoned");
+        store.clear_room(&room)
+    };
+    match result {
+        Ok(removed) => {
+            if removed > 0 {
+                eprintln!("清空房间 {room}（{removed} 条）");
+            }
+            Json(serde_json::json!({ "ok": true, "removed": removed })).into_response()
+        }
+        Err(message) => fail(StatusCode::BAD_REQUEST, "bad_request", message, None),
     }
 }
 

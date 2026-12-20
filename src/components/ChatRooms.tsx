@@ -1,11 +1,15 @@
-import { Fragment, useMemo, useState } from "react";
-import { formatAge } from "../lib/age";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { formatAbsoluteTime, formatAge } from "../lib/age";
 import {
   authorLabel,
   canRevoke,
+  dayKey,
+  dayLabelOf,
   latestMessagesByRoom,
   mentionsInRoom,
-  roomReadOf,
+  readLastRoom,
+  rememberLastRoom,
+  unreadInRoom,
   type ChatRoomMessage,
   type RoomsState,
 } from "../lib/chat";
@@ -40,46 +44,32 @@ interface Props {
 }
 
 /** 同一天归到同一个 key，用来决定消息之间要不要插日期分隔。 */
-function dayKey(atMs: number): string {
-  const date = new Date(atMs);
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
-
-/** 线程里的日期分隔：今天 / 昨天 / 同年月日 / 跨年写全。 */
-function dayLabelOf(atMs: number, now: number, r: Messages["rooms"]): string {
-  const date = new Date(atMs);
-  const current = new Date(now);
-  const startOf = (value: Date) =>
-    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const days = Math.round((startOf(current) - startOf(date)) / 86400000);
-  if (days === 0) return r.today;
-  if (days === 1) return r.yesterday;
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  if (date.getFullYear() !== current.getFullYear()) {
-    return `${date.getFullYear()}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  }
-  return r.dayLabel(month, day);
-}
 
 export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
   const r = m.rooms;
-  const [selected, setSelected] = useState<string | null>(null);
+  // 记得上次看的是哪间房：切到别的设置页再回来（组件会被卸载）时，
+  // 直接落回那间房，不用每次都重新找一遍。
+  const [selected, setSelected] = useState<string | null>(() => readLastRoom());
+  const [roomQuery, setRoomQuery] = useState("");
   const [copied, setCopied] = useState<number | null>(null);
+  const restoredRef = useRef(false);
   const {
     thread,
     loading,
     loadingOlder,
     sending,
+    clearing,
     revokingSeq,
     hasOlder,
     reachedOldest,
+    openedReadSeq,
     error,
     setError,
     loadRoom,
     loadOlder,
     sendMessage,
     revokeMessage,
+    clearRoom,
     reload: reloadThread,
   } = useRoomThread(state, selected);
   const { scrollRef, onScroll, pendingNew, jumpToLatest } = useThreadScroll({
@@ -96,10 +86,28 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
 
   // 房间列表里每间房的最后一句，做预览用。
   const latestByRoom = useMemo(() => latestMessagesByRoom(messages), [messages]);
+  const query = roomQuery.trim().toLowerCase();
+  const visibleRooms = query
+    ? rooms.filter((room) => room.room.toLowerCase().includes(query))
+    : rooms;
+
+  // 挂载后（或状态刚到）恢复上次打开的房间：还在列表里才载入，否则忘掉它。
+  useEffect(() => {
+    if (!state || restoredRef.current) return;
+    restoredRef.current = true;
+    if (!selected) return;
+    if (state.rooms.some((room) => room.room === selected)) {
+      loadRoom(selected);
+    } else {
+      setSelected(null);
+      rememberLastRoom(null);
+    }
+  }, [state, selected, loadRoom]);
 
   // 切房间先清掉上一个房间的补拉结果由 hook 按房间名隔离；这里只需重置复制反馈。
   const openRoom = (room: string) => {
     setSelected(room);
+    rememberLastRoom(room);
     setCopied(null);
     loadRoom(room);
   };
@@ -107,6 +115,18 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
   const reload = () => {
     refresh();
     reloadThread();
+  };
+
+  const clear = () => {
+    if (!window.confirm(r.clearRoomConfirm)) return;
+    void (async () => {
+      const ok = await clearRoom();
+      if (!ok) return;
+      setSelected(null);
+      rememberLastRoom(null);
+      setCopied(null);
+      refresh();
+    })();
   };
 
   const copy = (message: ChatRoomMessage) => {
@@ -203,72 +223,100 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
       {header}
       <div className="section section-flush chat-rooms">
         <div className="chat-room-list" aria-label={m.tabRooms}>
-          {rooms.map((room) => {
-            const mentions = mentionsInRoom(messages, read, room.room);
-            const latest = latestByRoom.get(room.room);
-            const preview = latest
-              ? latest.revoked
-                ? r.revoked
-                : latest.text.replace(/\s+/g, " ").trim()
-              : "";
-            const active = room.room === selected;
-            return (
-              <button
-                key={room.room}
-                type="button"
-                className="chat-room-item"
-                data-active={active}
-                aria-pressed={active}
-                aria-label={
-                  mentions > 0
-                    ? `${room.room} · ${r.messageCount(room.total)} · ${r.unread(mentions)}`
-                    : `${room.room} · ${r.messageCount(room.total)}`
-                }
-                onClick={() => openRoom(room.room)}
-              >
-                <span
-                  className={`chat-room-badge ${toneClass(room.room)}`}
-                  aria-hidden="true"
+          <div className="chat-room-filter">
+            <input
+              className="input"
+              type="search"
+              value={roomQuery}
+              placeholder={r.filterPlaceholder}
+              aria-label={r.filterPlaceholder}
+              onChange={(event) => setRoomQuery(event.target.value)}
+            />
+          </div>
+          {visibleRooms.length === 0 ? (
+            <p className="chat-room-empty">{r.filterNoRooms}</p>
+          ) : (
+            visibleRooms.map((room) => {
+              const unread = unreadInRoom(messages, read, room.room);
+              const mentions = mentionsInRoom(messages, read, room.room);
+              const latest = latestByRoom.get(room.room);
+              const preview = latest
+                ? latest.revoked
+                  ? r.revoked
+                  : latest.text.replace(/\s+/g, " ").trim()
+                : "";
+              const active = room.room === selected;
+              const unreadLabel =
+                mentions > 0
+                  ? r.unread(mentions)
+                  : unread > 0
+                    ? r.unreadPlain(unread)
+                    : null;
+              return (
+                <button
+                  key={room.room}
+                  type="button"
+                  className="chat-room-item"
+                  data-active={active}
+                  aria-pressed={active}
+                  aria-label={
+                    unreadLabel
+                      ? `${room.room} · ${r.messageCount(room.total)} · ${unreadLabel}`
+                      : `${room.room} · ${r.messageCount(room.total)}`
+                  }
+                  onClick={() => openRoom(room.room)}
                 >
-                  #
-                </span>
-                <span className="chat-room-main">
-                  <span className="chat-room-head">
-                    <span className="chat-room-name">{room.room}</span>
-                    <span className="chat-room-time mono">
-                      {formatAge(room.last_at_ms, now)}
-                    </span>
+                  <span
+                    className={`chat-room-badge ${toneClass(room.room)}`}
+                    aria-hidden="true"
+                  >
+                    #
                   </span>
-                  {latest && (
-                    <span className="chat-room-preview">
+                  <span className="chat-room-main">
+                    <span className="chat-room-head">
+                      <span className="chat-room-name">{room.room}</span>
                       <span
-                        className={`chat-room-preview-author ${toneClass(latest.author)}`}
+                        className="chat-room-time mono"
+                        title={formatAbsoluteTime(room.last_at_ms)}
                       >
-                        {authorLabel(latest.author, r.selfName)}
+                        {formatAge(room.last_at_ms, now)}
                       </span>
-                      <span className="chat-room-preview-text">{preview}</span>
                     </span>
-                  )}
-                  <span className="chat-room-foot">
-                    <span className="chat-room-meta">
-                      {r.messageCount(room.total)}
-                      {room.authors.length > 0 &&
-                        ` · ${r.members(room.authors.length)}`}
-                    </span>
-                    {mentions > 0 && (
-                      <span className="chat-room-mention">
+                    {latest && (
+                      <span className="chat-room-preview">
                         <span
-                          className="chat-room-mention-dot"
-                          aria-hidden="true"
-                        />
-                        {r.unread(mentions)}
+                          className={`chat-room-preview-author ${toneClass(latest.author)}`}
+                        >
+                          {authorLabel(latest.author, r.selfName)}
+                        </span>
+                        <span className="chat-room-preview-text">{preview}</span>
                       </span>
                     )}
+                    <span className="chat-room-foot">
+                      <span className="chat-room-meta">
+                        {r.messageCount(room.total)}
+                        {room.authors.length > 0 &&
+                          ` · ${r.members(room.authors.length)}`}
+                      </span>
+                      {mentions > 0 ? (
+                        <span className="chat-room-mention">
+                          <span
+                            className="chat-room-mention-dot"
+                            aria-hidden="true"
+                          />
+                          {r.unread(mentions)}
+                        </span>
+                      ) : unread > 0 ? (
+                        <span className="chat-room-unread">
+                          {r.unreadPlain(unread)}
+                        </span>
+                      ) : null}
+                    </span>
                   </span>
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </div>
 
         <div className="chat-thread">
@@ -317,6 +365,14 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                     )}
                   </span>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-tiny chat-thread-clear"
+                  disabled={clearing}
+                  onClick={clear}
+                >
+                  {clearing ? r.clearing : r.clearRoom}
+                </button>
               </div>
               <div className="chat-thread-body">
                 <div
@@ -344,12 +400,13 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                 ) : (
                   <div className="chat-msgs">
                     {thread.map((message, index) => {
-                    const unread =
-                      message.seq > roomReadOf(read, message.room);
+                    const unread = message.seq > openedReadSeq;
                     const previous = index > 0 ? thread[index - 1] : null;
                     const newDay =
                       !previous ||
                       dayKey(previous.at_ms) !== dayKey(message.at_ms);
+                    const firstUnread =
+                      unread && (!previous || previous.seq <= openedReadSeq);
                     return (
                       <Fragment key={message.seq}>
                         {newDay && (
@@ -357,6 +414,11 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                             <span>
                               {dayLabelOf(message.at_ms, now, r)}
                             </span>
+                          </div>
+                        )}
+                        {firstUnread && (
+                          <div className="chat-new">
+                            <span>{r.newDivider}</span>
                           </div>
                         )}
                         <article
@@ -379,7 +441,10 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                               {!message.revoked && message.mentions_me && (
                                 <span className="chat-you">{r.youTag}</span>
                               )}
-                              <span className="chat-msg-age mono">
+                              <span
+                                className="chat-msg-age mono"
+                                title={formatAbsoluteTime(message.at_ms)}
+                              >
                                 {formatAge(message.at_ms, now)}
                               </span>
                               {canRevoke(message) && (
@@ -435,6 +500,8 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
               </div>
               <ChatComposer
                 r={r}
+                key={selected}
+                draftKey={selected}
                 variant="settings"
                 sending={sending}
                 onSend={sendMessage}

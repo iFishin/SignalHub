@@ -1739,6 +1739,7 @@ AI 智能体 `POST` 一条留言；桌面端在「工作台 → 留言」页显�
 | POST | `/v1/callme/sources/{id}/delete` | 同上 | 彻底删除（幂等，让出位置） |
 | POST | `/v1/callme/sources/{id}/restore` | 同上 | 撤销吊销（幂等，受 50 条上限约束） |
 | GET | `/v1/callme/messages` | 同上 | 拉留言（seq 游标分页） |
+| POST | `/v1/callme/messages/{seq}/delete` | 同上 | 删除单条留言（幂等，见 §9.4.1） |
 
 所有响应带 `Cache-Control: no-store`；错误一律 JSON（GET 用法说明除外，它是纯文本）。
 三个新增动作走 POST 子路径而非 `DELETE` / `PATCH`：客户端只有一套 POST 封装，且部分
@@ -1839,8 +1840,9 @@ POST /v1/callme/sources/{id}/delete      // 彻底删除：记录从 sources.jso
 - `rename` 会清掉 `auto_label`：用户手改过的名字不该被后续第一条留言的标题覆盖。
   `label` 去空白后不能为空，≤60 字符。备注 `note` 不提供手工编辑入口，那是智能体
   通过 `context` 回填的（见上）。
-- **删除不删留言**。`messages.jsonl` 是 append-only，删掉来源后旧留言仍可拉、仍可读，
+- **删除来源不删留言**。`messages.jsonl` 是 append-only，删掉来源后旧留言仍可拉、仍可读，
   只是客户端找不到名字时显示「已删除的链接」。`revoke` / `delete` 后公开端点一律 404。
+  要删某一条留言是另一个动作，见 §9.4.1。
 
 ### 9.4 拉留言（admin）
 
@@ -1870,6 +1872,22 @@ Authorization: Bearer <token>
 - `limit` 默认 100、上限 200；`source` 可选，按来源过滤。
 - 没有新消息时 `messages` 为空、`next_after` 等于传入的 `after`（或服务器已知最大值）。
 - `seq` 全局单调，重启续接最大值 —— 客户端只需要记住「读到的最大 seq」。
+
+### 9.4.1 删除单条留言（admin）
+
+```
+POST /v1/callme/messages/{seq}/delete
+Authorization: Bearer <token>
+```
+
+```json
+{ "ok": true, "deleted": true }
+```
+
+- 把这一条从 `messages.jsonl` 里真正抹掉（重写文件，失败时回滚内存并返回 500 `storage`）。
+- 幂等：seq 本来就不存在时返回 `deleted: false`，仍是 200。
+- `seq` 不复用、不回退；客户端缓存里移除这一条即可，游标不必动。
+- 删除来源（§9.3）与删除留言互不影响：删了来源，留言还在；删了留言，来源还在。
 
 ### 9.5 限流与配额
 

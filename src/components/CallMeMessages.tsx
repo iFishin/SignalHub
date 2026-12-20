@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { formatAge } from "../lib/age";
+import { formatAbsoluteTime, formatAge } from "../lib/age";
 import {
-  filterBySource,
+  filterMessages,
   lastSeqOf,
   newestFirst,
   openableUrl,
@@ -38,8 +38,11 @@ interface Props {
 export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
   const c = m.callme;
   const [filter, setFilter] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState<string | null>(null);
+  const [deletingSeq, setDeletingSeq] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reported = (err: unknown) => setError(String(err));
@@ -47,7 +50,11 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
   const sources = state?.sources ?? [];
   const read = state?.read ?? {};
   const messages = newestFirst(state?.messages ?? []);
-  const shown = filterBySource(messages, filter);
+  const shown = filterMessages(messages, read, {
+    sourceId: filter,
+    unreadOnly,
+    query,
+  });
   const unread = unreadBySource(messages, read);
   const totalUnread = unreadCount(messages, read);
   // 来源被彻底删除后旧留言仍在（服务器保留 append-only 的消息），但名字找不到
@@ -94,6 +101,17 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
       .catch(reported);
   };
 
+  /** 彻底删除一条留言（服务端重写 messages.jsonl），先确认再发。 */
+  const remove = (message: CallMeMessage) => {
+    if (!window.confirm(c.deleteMessageConfirm)) return;
+    setError(null);
+    setDeletingSeq(message.seq);
+    invoke("callme_delete_message", { seq: message.seq })
+      .then(() => refresh())
+      .catch(reported)
+      .finally(() => setDeletingSeq(null));
+  };
+
   // 空态按原因区分：没服务器 / 连不上 / 没链接 / 没留言 / 筛选后没有，各自给出路。
   const emptyBody = () => {
     if (!state?.enabled) {
@@ -129,7 +147,8 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
         </>
       );
     }
-    return <p className="empty">{filter ? c.filterNoResults : c.messagesEmpty}</p>;
+    const narrowed = filter !== null || unreadOnly || query.trim() !== "";
+    return <p className="empty">{narrowed ? c.filterNoResults : c.messagesEmpty}</p>;
   };
 
   return (
@@ -150,6 +169,25 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
       </PageHeader>
 
       <div className="section section-flush">
+        <div className="callme-tools">
+          <input
+            className="input callme-search"
+            type="search"
+            value={query}
+            placeholder={c.searchPlaceholder}
+            aria-label={c.searchPlaceholder}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <button
+            type="button"
+            className="chip callme-unread-toggle"
+            data-active={unreadOnly}
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((value) => !value)}
+          >
+            {c.unreadOnly}
+          </button>
+        </div>
         <div className="chips">
           <button
             type="button"
@@ -205,7 +243,10 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
                     {message.agent && (
                       <span className="callme-agent">{message.agent}</span>
                     )}
-                    <span className="callme-msg-age mono">
+                    <span
+                      className="callme-msg-age mono"
+                      title={formatAbsoluteTime(message.received_ms)}
+                    >
                       {formatAge(message.received_ms, now)}
                     </span>
                     <span className="callme-msg-toggle" aria-hidden="true">
@@ -238,6 +279,14 @@ export function CallMeMessages({ m, state, refresh, goCallMe, now }: Props) {
                         onClick={() => copy(`text-${message.seq}`, message.text)}
                       >
                         {copied === `text-${message.seq}` ? c.copiedText : c.copyText}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-tiny callme-msg-delete"
+                        disabled={deletingSeq === message.seq}
+                        onClick={() => remove(message)}
+                      >
+                        {deletingSeq === message.seq ? c.deleting : c.deleteMessage}
                       </button>
                     </div>
                   )}

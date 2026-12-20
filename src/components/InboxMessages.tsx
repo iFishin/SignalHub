@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { formatAge } from "../lib/age";
+import { formatAbsoluteTime, formatAge } from "../lib/age";
 import {
   groupMessages,
   lastSeqOf,
@@ -281,7 +281,10 @@ export function InboxMessages({
                       {group.unread > 0 && group.rest.length > 0 && (
                         <span className="inbox-msg-count">{c.unread(group.unread)}</span>
                       )}
-                      <span className="inbox-age">
+                      <span
+                        className="inbox-age"
+                        title={formatAbsoluteTime(latest.received_ms)}
+                      >
                         {formatAge(latest.received_ms, now)}
                       </span>
                     </div>
@@ -302,7 +305,10 @@ export function InboxMessages({
                                 <span className="inbox-msg-rest-title">
                                   {older.title || firstLine(older.text)}
                                 </span>
-                                <span className="inbox-age">
+                                <span
+                                  className="inbox-age"
+                                  title={formatAbsoluteTime(older.received_ms)}
+                                >
                                   {formatAge(older.received_ms, now)}
                                 </span>
                               </div>

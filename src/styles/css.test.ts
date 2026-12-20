@@ -1717,7 +1717,9 @@ describe("聊天室撤回自己的消息", () => {
   it("占位与撤回按钮在两套样式里都有定义，且不靠阴影渐变", () => {
     expect(settingsCss).toContain(".settings .chat-msg-revoke");
     expect(ruleOf(settingsCss, ".settings .chat-msg-revoked")).toContain("var(--muted)");
-    expect(ruleOf(inboxCss, ".inbox-chat-revoke")).toContain("font-size: 10px");
+    // 面板里的撤回 / 复制 / 清空共用同一条按钮样式（选择器列表，不要求单独一条规则）
+    const inboxRevoke = /\.inbox-chat-revoke(?=[\s,])[^{]*\{[^}]*\}/.exec(inboxCss)?.[0] ?? "";
+    expect(inboxRevoke).toContain("font-size: 10px");
     expect(ruleOf(inboxCss, ".inbox-chat-revoked")).toContain("#86868f");
     for (const css of [settingsCss, inboxCss]) {
       expect(css).not.toMatch(/chat-(msg|chat)-revoke[^}]*box-shadow/);

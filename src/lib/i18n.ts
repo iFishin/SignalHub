@@ -1418,8 +1418,10 @@ export interface Messages {
 
   /** 聊天室（M2）：房间列表 + 线程视图。 */
   rooms: {
-    /** 左栏页签上的未读数读屏文本。 */
+    /** 左栏页签上的未读数读屏文本（只数 @you）。 */
     unread: (n: number) => string;
+    /** 房间列表里的普通未读（非 @you）：灰色小胶囊，不上灯。 */
+    unreadPlain: (n: number) => string;
     /** 房间的总条数（列表里的次级信息）。 */
     messageCount: (n: number) => string;
     /** 房间里的参与者数量。 */
@@ -1448,6 +1450,11 @@ export interface Messages {
     loadingOlder: string;
     /** 翻过历史并且已经到这间房最早一条了。 */
     noMoreOlder: string;
+    /** 打开房间时按「读到这里」的快照，在第一条未读前插的分隔线。 */
+    newDivider: string;
+    /** 房间列表上方的筛选框。 */
+    filterPlaceholder: string;
+    filterNoRooms: string;
     /** 离开底部时来了新消息：跳回最新一条的按钮（数字是离开之后到的条数）。 */
     jumpNew: (n: number) => string;
     /** 跳转按钮的无障碍 / 悬停说明（按钮上只写条数 + 箭头，省地方）。 */
@@ -1456,6 +1463,8 @@ export interface Messages {
     selfName: string;
     composerPlaceholder: string;
     composerHint: string;
+    /** 接近字数上限时才显示：已输入 / 上限。 */
+    composerCount: (used: number, max: number) => string;
     send: string;
     sending: string;
     /** 撤回后的占位正文（房间列表预览也用它）。 */
@@ -1464,6 +1473,10 @@ export interface Messages {
     revoke: string;
     revoking: string;
     revokeConfirm: string;
+    /** 清空整个房间（服务端重写 rooms.jsonl，彻底抹掉）。 */
+    clearRoom: string;
+    clearing: string;
+    clearRoomConfirm: string;
   };
 
   /** 「Call Me」配置页与「留言」阅读页（自部署收信服务器，见 docs/callme.md）。 */
@@ -1539,6 +1552,13 @@ export interface Messages {
     enablingLocal: string;
     /** 筛选器收窄之后一条都不剩。 */
     filterNoResults: string;
+    /** 留言页的搜索框与「只看未读」开关。 */
+    searchPlaceholder: string;
+    unreadOnly: string;
+    /** 删除单条留言（服务端重写 messages.jsonl）。 */
+    deleteMessage: string;
+    deleting: string;
+    deleteMessageConfirm: string;
     /** 空态上的出路。 */
     goConfigure: string;
     checkServer: string;
@@ -2983,6 +3003,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
 
     rooms: {
       unread: (n) => `${n} 条 @你`,
+      unreadPlain: (n) => `${n} 条未读`,
       messageCount: (n) => `${n} 条`,
       members: (n) => `${n} 人`,
       today: "今天",
@@ -3005,11 +3026,15 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       copiedText: "已复制",
       loadingOlder: "正在加载更早的消息…",
       noMoreOlder: "已经是最早的消息了",
+      newDivider: "以下为新消息",
+      filterPlaceholder: "筛选房间…",
+      filterNoRooms: "没有匹配的房间。",
       jumpNew: (n) => `${n} 条新消息 ↓`,
       jumpLatest: "跳到最新一条",
       selfName: "你",
       composerPlaceholder: "说点什么…",
       composerHint: "Enter 发送，Shift+Enter 换行",
+      composerCount: (used, max) => `${used} / ${max}`,
       send: "发送",
       sending: "发送中…",
       revoked: "这条消息已撤回",
@@ -3017,6 +3042,10 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       revoking: "撤回中…",
       revokeConfirm:
         "撤回后这条消息的正文会被清空、无法恢复，只留一行「这条消息已撤回」。继续？",
+      clearRoom: "清空房间",
+      clearing: "清空中…",
+      clearRoomConfirm:
+        "清空后这间房里的所有消息会从服务器上彻底删除、无法恢复，房间也会从列表里消失。继续？",
     },
 
     callme: {
@@ -3077,6 +3106,12 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       enableLocal: "启用",
       enablingLocal: "启用中…",
       filterNoResults: "这个筛选下没有留言。",
+      searchPlaceholder: "搜索留言（正文、标题、智能体）",
+      unreadOnly: "只看未读",
+      deleteMessage: "删除",
+      deleting: "删除中…",
+      deleteMessageConfirm:
+        "删除后这条留言会从服务器上彻底抹掉、无法恢复。继续？",
       goConfigure: "去配置 Call Me",
       checkServer: "去检查服务器",
       goCreateLink: "去新建链接",
@@ -4475,6 +4510,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
 
     rooms: {
       unread: (n) => `${n} mentioning you`,
+      unreadPlain: (n) => (n === 1 ? "1 unread" : `${n} unread`),
       messageCount: (n) => (n === 1 ? "1 message" : `${n} messages`),
       members: (n) => (n === 1 ? "1 member" : `${n} members`),
       today: "Today",
@@ -4498,11 +4534,15 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       copiedText: "Copied",
       loadingOlder: "Loading earlier messages…",
       noMoreOlder: "You're at the beginning of this room.",
+      newDivider: "New messages",
+      filterPlaceholder: "Filter rooms…",
+      filterNoRooms: "No matching rooms.",
       jumpNew: (n) => `${n} new message${n === 1 ? "" : "s"} ↓`,
       jumpLatest: "Jump to the latest message",
       selfName: "You",
       composerPlaceholder: "Say something…",
       composerHint: "Enter to send, Shift+Enter for a new line",
+      composerCount: (used, max) => `${used} / ${max}`,
       send: "Send",
       sending: "Sending…",
       revoked: "This message was recalled",
@@ -4510,6 +4550,10 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       revoking: "Recalling…",
       revokeConfirm:
         "Recalling clears this message's text for good — only a recalled placeholder will remain. Continue?",
+      clearRoom: "Clear room",
+      clearing: "Clearing…",
+      clearRoomConfirm:
+        "Clearing permanently deletes every message in this room on the server (it cannot be undone) and removes the room from the list. Continue?",
     },
 
     callme: {
@@ -4575,6 +4619,12 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       enableLocal: "Enable",
       enablingLocal: "Enabling…",
       filterNoResults: "No messages under this filter.",
+      searchPlaceholder: "Search messages (text, title, agent)",
+      unreadOnly: "Unread only",
+      deleteMessage: "Delete",
+      deleting: "Deleting…",
+      deleteMessageConfirm:
+        "Deleting permanently removes this message from the server and cannot be undone. Continue?",
       goConfigure: "Set up Call Me",
       checkServer: "Check the server",
       goCreateLink: "Create a link",

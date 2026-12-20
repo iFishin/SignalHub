@@ -388,6 +388,49 @@ fn room_revoke_url(base: &str, room: &str, seq: u64) -> String {
     )
 }
 
+/// 清空整个房间：服务端彻底抹掉这间房的发言并重写 `rooms.jsonl`，本机缓存
+/// 同步移除这间房的消息与概览（不然下一拍轮询前界面还挂着旧消息，而且
+/// `after` 游标停在旧位置会把其他房间最近的记录重新拉一遍，虽不致命但没必要）。
+///
+/// 返回删掉的条数（以服务器返回为准，解析不到就用本机缓存里这间房的条数）。
+/// 已读游标不动：`seq` 全局单调，以后同名房间的新消息 seq 一定比它大，仍按未读算。
+pub fn clear_room(
+    config: &CallMeConfig,
+    state: &SharedRooms,
+    room: &str,
+) -> Result<usize, String> {
+    if !config.enabled() {
+        return Err("还没有配置 Call Me 服务器：设置 → 连接 → Call Me".to_string());
+    }
+    let room = room.trim();
+    if room.is_empty() {
+        return Err("没有选中房间".to_string());
+    }
+    let base = crate::callme::endpoint(&config.url);
+    let url = format!(
+        "{}/v1/chat/rooms/{}/clear",
+        base,
+        encode_path_segment(room)
+    );
+    let (status, raw) = crate::callme::http_post_checked(&url, &config.token, "{}")?;
+    if !(200..300).contains(&status) {
+        return Err(post_error_message(status, &raw));
+    }
+    let reported = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|value| value.get("removed").and_then(|removed| removed.as_u64()))
+        .map(|removed| removed as usize);
+    let mut current = state.lock().expect("rooms state poisoned");
+    let local = current
+        .messages
+        .iter()
+        .filter(|message| message.room == room)
+        .count();
+    current.messages.retain(|message| message.room != room);
+    current.rooms.retain(|view| view.room != room);
+    Ok(reported.unwrap_or(local))
+}
+
 /// 把缓存里对应的那条换成撤回态（正文清空、不再算 @你）。房间概览的总数 /
 /// 最新 seq 不变 —— 撤回不是删除记录。
 fn remember_revoked(current: &mut RoomsState, room: &str, seq: u64) {

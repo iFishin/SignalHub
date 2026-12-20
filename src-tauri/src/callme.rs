@@ -699,6 +699,37 @@ pub fn restore_source(url: &str, token: &str, id: &str) -> Result<(), String> {
     source_action(url, token, id, "restore", None)
 }
 
+/// 彻底删除一条已收到的留言：服务端重写 `messages.jsonl`，原文真的抹掉。
+/// 幂等（服务器那边找不到也回 200）；失败时把服务器的 `message` 翻出来。
+pub fn delete_message(url: &str, token: &str, seq: u64) -> Result<(), String> {
+    let base = endpoint(url);
+    let (status, raw) = http_post_checked(
+        &format!("{base}/v1/callme/messages/{seq}/delete"),
+        token,
+        "{}",
+    )?;
+    if !(200..300).contains(&status) {
+        if status == 401 {
+            return Err(
+                "服务器拒绝了 token —— 核对服务器上的 CALLME_ADMIN_TOKEN，客户端里填一样的"
+                    .to_string(),
+            );
+        }
+        let detail = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message")
+                    .and_then(|message| message.as_str())
+                    .map(str::to_string)
+            })
+            .map(|message| message.trim().to_string())
+            .filter(|message| !message.is_empty());
+        return Err(detail.unwrap_or_else(|| format!("服务器返回 HTTP {status}")));
+    }
+    Ok(())
+}
+
 // ---- 已读 ----
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

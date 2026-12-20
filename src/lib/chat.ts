@@ -6,11 +6,67 @@
  * `mentions_me` 上 —— 这里不再实现一遍边界规则，两处各写一套迟早会对不上。
  */
 
+import type { Messages } from "./i18n";
+
 /**
  * 界面以用户身份发言时用的作者名。**必须与 Rust `rooms::HUMAN_HANDLE` 一致**：
  * 智能体回话用 `@you` 点名人类，客户端另起一个名字（比如电脑用户名）就对不上了。
  */
 export const SELF_AUTHOR = "you";
+
+/** 服务端 `CALLME_MAX_TEXT` 的默认上限。输入框只在接近它时显示计数，真正的校验仍在服务端。 */
+export const CHAT_MAX_TEXT = 4000;
+/** 超过这个字数才显示计数：打字时一直挂着「x / 4000」只会添噪音。 */
+export const CHAT_MAX_TEXT_WARN = 3600;
+
+/** 「上次打开的房间」的 localStorage 键。运行期记录，不进配置导出。 */
+const LAST_ROOM_KEY = "signalhub.chat.lastRoom";
+
+/** 上次在聊天室里打开的房间（设置页与收件箱面板共用同一个记忆）。 */
+export function readLastRoom(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_ROOM_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 记下当前打开的房间；传 `null` 表示清掉（房间被清空 / 已不在列表里）。 */
+export function rememberLastRoom(room: string | null): void {
+  try {
+    if (room) window.localStorage.setItem(LAST_ROOM_KEY, room);
+    else window.localStorage.removeItem(LAST_ROOM_KEY);
+  } catch {
+    // 隐私模式 / 存储被禁用：记不住就不记，不影响聊天。
+  }
+}
+
+/** 同一天归到同一个 key，用来决定消息之间要不要插日期分隔。 */
+export function dayKey(atMs: number): string {
+  const date = new Date(atMs);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** 线程里的日期分隔：今天 / 昨天 / 同年月日 / 跨年写全。 */
+export function dayLabelOf(
+  atMs: number,
+  now: number,
+  r: Messages["rooms"],
+): string {
+  const date = new Date(atMs);
+  const current = new Date(now);
+  const startOf = (value: Date) =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((startOf(current) - startOf(date)) / 86400000);
+  if (days === 0) return r.today;
+  if (days === 1) return r.yesterday;
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  if (date.getFullYear() !== current.getFullYear()) {
+    return `${date.getFullYear()}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  return r.dayLabel(month, day);
+}
 
 /** 展示用的作者名：自己发的那条显示成界面语言的「你 / You」，其余原样。 */
 export function authorLabel(author: string, selfLabel: string): string {

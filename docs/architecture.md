@@ -3770,6 +3770,30 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
   `useRoomThread.revokeMessage` 再补丁 `fetched` / `older`（老历史可能不在缓存里），
   两个入口只对 `canRevoke(message)`（`author === you` 且未撤回）露按钮，确认后显示
   「这条消息已撤回」占位，房间预览同样换占位；撤回按钮不复制、不带 `@you` 标签。
+- **聊天室与留言的体验收尾**（2026-12-20，用户「先按 1+2+3+4+5+7 做，6 一起纳入」）：
+  ① **普通未读可见**：两处房间列表用 `unreadInRoom` 显示灰色普通未读胶囊，`@you` 仍是强调色；
+  线程按打开那一刻的已读游标快照（`useRoomThread` 的 `openedReadSeq`）判未读并插「以下为
+  新消息」分隔线（`.chat-new` / `.inbox-chat-new`），避免「打开即标已读」把高亮立刻抹掉，
+  `data-unread` 在两套 CSS 里都有真样式。灯与页签徽章仍只数 `mentionUnread`。
+  ② **切页不丢上下文**：`localStorage` 键 `signalhub.chat.lastRoom` 记住上次打开的房间
+  （设置页与收件箱共用；`readLastRoom` / `rememberLastRoom`，状态到后首挂载恢复一次，
+  点返回列表或清空房间时忘掉）；`ChatComposer` 用模块级 `Map<draftKey, text>` 按房间存草稿，
+  发送成功才清（不写磁盘）。
+  ③ **收件箱对齐设置页**：`InboxRooms` 补复制按钮、日期分隔、未读高亮 / 分隔、房间筛选、
+  清空房间、绝对时间 tooltip；日期与消息相关纯函数（`dayKey` / `dayLabelOf`）移到
+  `src/lib/chat.ts` 共用并有单测（两处渲染逻辑仍各一份，未抽组件）。
+  ④ **绝对时间**：`age.ts::formatAbsoluteTime(atMs)` → 本地时区 `YYYY-MM-DD HH:mm:ss`，
+  聊天消息、房间列表、留言时间都挂 `title`。
+  ⑤ **查找**：留言页文本搜索 + 「只看未读」+ 来源过滤可叠加（`callme.ts::filterMessages`，
+  大小写不敏感，匹配 title / text / agent / context）；两处房间列表有筛选框；设置页与收件箱都有。
+  ⑥ **删除留言 / 清空房间**：服务端新增 `POST /v1/callme/messages/{seq}/delete`
+  （幂等，`{"ok":true,"deleted":bool}`，存储失败 500 且回滚内存）与
+  `POST /v1/chat/rooms/{room}/clear`（幂等，`{"ok":true,"removed":N}`，非法房间名 400，
+  `seq` 不回退）；`Store::delete_message` / `Store::clear_room` 原子重写 JSONL，失败回滚；
+  Rust `callme::delete_message` / `rooms::clear_room` 同步移除本机缓存并广播；前端二次确认
+  （`window.confirm`），清空后回房间列表并忘掉 lastRoom。
+  ⑦ **输入框字数**：`CHAT_MAX_TEXT` 4000 / `CHAT_MAX_TEXT_WARN` 3600，超过 3600 才显示
+  `used / max`，超 4000 置 `data-over` 变红；发送仍交给服务端拒绝并保留草稿。
 
 - **CLI `chat send --json`**（2026-12-17）：成功只往 stdout 打一行稳定 JSON
   `{ok, room, seq}`（`--format json` 等价），脚本 / 智能体直接拿 `seq` 当下次

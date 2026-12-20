@@ -2229,6 +2229,30 @@ async fn callme_restore_source(url: String, token: String, id: String) -> Result
         .map_err(|err| format!("调用没能跑起来：{err}"))?
 }
 
+/// 彻底删除一条已收到的留言：服务端抹掉原文后，立刻把它从本机缓存移除并广播。
+/// 地址 / token 取当前设置（留言页不编辑连接信息，和聊天室命令同一套取法）。
+#[tauri::command]
+async fn callme_delete_message(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, callme::SharedCallMe>,
+    seq: u64,
+) -> Result<(), String> {
+    let config = current_settings(&app).callme.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        callme::delete_message(&config.url, &config.token, seq)
+    })
+    .await
+    .map_err(|err| format!("删除留言失败：{err}"))??;
+    {
+        let mut current = state.lock().expect("callme state poisoned");
+        current.messages.retain(|message| message.seq != seq);
+    }
+    let snapshot = state.lock().expect("callme state poisoned").clone();
+    let _ = app.emit(callme::CALLME_EVENT, snapshot);
+    relayout_for_mail(&app);
+    Ok(())
+}
+
 /// 本机 Call Me 服务的状态。只监听回环地址；公网部署仍走 `server/` 独立服务。
 #[tauri::command]
 fn callme_local_status(
@@ -2344,6 +2368,26 @@ async fn rooms_revoke_message(
     let snapshot = state.lock().expect("rooms state poisoned").clone();
     let _ = app.emit(rooms::ROOMS_EVENT, snapshot);
     Ok(())
+}
+
+/// 清空整个房间：服务端抹掉这间房的发言，本机缓存同步移除并广播。
+#[tauri::command]
+async fn rooms_clear_room(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, rooms::SharedRooms>,
+    room: String,
+) -> Result<usize, String> {
+    let config = current_settings(&app).callme.clone();
+    let shared = state.inner().clone();
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        rooms::clear_room(&config, &shared, &room)
+    })
+    .await
+    .map_err(|err| format!("清空房间失败：{err}"))??;
+    let snapshot = state.lock().expect("rooms state poisoned").clone();
+    let _ = app.emit(rooms::ROOMS_EVENT, snapshot);
+    relayout_for_mail(&app);
+    Ok(removed)
 }
 
 /// 把某个房间标到第 `seq` 条已读。只前进不后退；广播 + 重算布局（灯上那格「聊」）。
@@ -4097,6 +4141,7 @@ pub fn run() {
             callme_rename_source,
             callme_delete_source,
             callme_restore_source,
+            callme_delete_message,
             callme_local_status,
             callme_local_start,
             callme_local_stop,
@@ -4106,6 +4151,7 @@ pub fn run() {
             get_room_messages,
             rooms_send_message,
             rooms_revoke_message,
+            rooms_clear_room,
             rooms_mark_read,
             uninstall_agent_hooks,
             try_agent,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canEnableLocalServer,
   filterBySource,
+  filterMessages,
   fullLink,
   groupMessages,
   isLoopbackUrl,
@@ -116,6 +117,33 @@ describe("列表辅助", () => {
     expect(newestFirst(messages).map((m) => m.seq)).toEqual([4, 3, 2, 1]);
     // 不改原数组
     expect(messages[0].seq).toBe(1);
+  });
+
+  it("留言筛选：来源 / 只看未读 / 文本搜索可以同时生效", () => {
+    const list: CallMeMessage[] = [
+      { ...message(1, "a"), title: "部署清单", text: "先跑 make test", agent: "claude" },
+      { ...message(2, "b"), title: null, text: "另外记得补文档", agent: "codex" },
+      { ...message(3, "a"), title: null, text: "还有一条没读", agent: "claude" },
+    ];
+    const read = { a: 1, b: 0 };
+
+    expect(filterMessages(list, read, {}).map((m) => m.seq)).toEqual([1, 2, 3]);
+    expect(
+      filterMessages(list, read, { sourceId: "a" }).map((m) => m.seq),
+    ).toEqual([1, 3]);
+    expect(
+      filterMessages(list, read, { unreadOnly: true }).map((m) => m.seq),
+    ).toEqual([2, 3]);
+    // 大小写不敏感，正文 / 标题 / 智能体名都能命中
+    expect(filterMessages(list, read, { query: "MAKE" }).map((m) => m.seq)).toEqual([1]);
+    expect(filterMessages(list, read, { query: "codex" }).map((m) => m.seq)).toEqual([2]);
+    expect(
+      filterMessages(list, read, { sourceId: "a", unreadOnly: true, query: "没读" }).map(
+        (m) => m.seq,
+      ),
+    ).toEqual([3]);
+    // 前后空格不影响搜索
+    expect(filterMessages(list, read, { query: "  文档  " }).map((m) => m.seq)).toEqual([2]);
   });
 });
 

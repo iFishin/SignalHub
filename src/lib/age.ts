@@ -22,6 +22,22 @@ export function formatRemaining(untilMs: number, now: number): string {
   return formatSpan(Math.max(0, untilMs - now));
 }
 
+/**
+ * 绝对时间（本地时区，`YYYY-MM-DD HH:mm:ss`）。
+ *
+ * 列表里给人看的是「12m」这种相对时间，一眼只能看出新旧；悬停 / 读屏时
+ * 需要能落到「到底几点说的」——聊天、留言这类按时间回看的场景都给它挂
+ * 到 `title` 上。入参同样是 epoch 毫秒，时区交给 `Date` 按本机算。
+ */
+export function formatAbsoluteTime(atMs: number): string {
+  const date = new Date(atMs);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
 function formatSpan(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;

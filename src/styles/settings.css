@@ -2784,6 +2784,28 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   border-top: 1px solid var(--line);
 }
 
+.callme-msg-delete {
+  color: var(--danger);
+}
+
+/* 留言页工具栏：搜索框 + 「只看未读」开关，放在来源 chip 之上。 */
+.callme-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.callme-tools .callme-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.callme-tools .callme-unread-toggle {
+  flex: none;
+  white-space: nowrap;
+}
+
 /* 标题旁的未读数：比标题轻，不抢视线。 */
 .callme-count {
   margin-left: 6px;
@@ -3062,6 +3084,38 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   background: var(--accent);
 }
 
+/* 普通未读（非 @you）：灰色小胶囊，和强调色的 @you 胶囊分层 —— 它只提示
+   「这间房有新话」，不抢灯和页签上的 @you 数字。 */
+.settings .chat-room-unread {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 房间列表顶部的筛选框。 */
+.settings .chat-room-filter {
+  flex: none;
+  padding-bottom: 2px;
+}
+
+.settings .chat-room-filter .input {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.settings .chat-room-empty {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
 .settings .chat-thread {
   position: relative;
   display: flex;
@@ -3195,6 +3249,20 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   cursor: pointer;
 }
 
+/* 接近字数上限时才出现的计数：不常驻，按住时也不把发送键挤下去。 */
+.settings .chat-composer-count {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings .chat-composer-count[data-over] {
+  color: var(--danger);
+}
+
 .settings .chat-composer-send:hover:not(:disabled) {
   opacity: 0.86;
 }
@@ -3225,6 +3293,10 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+}
+
+.settings .chat-thread-clear {
+  flex: none;
 }
 
 .settings .chat-thread-room {
@@ -3299,6 +3371,30 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   height: 1px;
   background: var(--line);
   content: "";
+}
+
+/* 「新消息」分隔：和日期分隔同一套细线，颜色换成强调色浅底，停在打开房间时
+   第一条未读之前；再往下每条未读卡片边线也换成浅强调色。 */
+.settings .chat-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0;
+  color: var(--accent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.settings .chat-new::before,
+.settings .chat-new::after {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--accent-soft);
+  content: "";
+}
+
+.settings .chat-msg[data-unread] {
+  border-color: var(--accent-soft);
 }
 
 .settings .chat-msg {

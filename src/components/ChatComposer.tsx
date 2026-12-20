@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { CHAT_MAX_TEXT, CHAT_MAX_TEXT_WARN } from "../lib/chat";
 import type { Messages } from "../lib/i18n";
 
 interface Props {
   r: Messages["rooms"];
+  /** 按房间存草稿：切房间 / 切页签 / 返回列表再点回来，没发出去的半句话还在。 */
+  draftKey: string;
   sending: boolean;
   variant: "settings" | "inbox";
   /** 发一句；返回 true 表示成功（清空输入框并回到底部）。 */
@@ -15,6 +18,13 @@ interface Props {
 const MAX_HEIGHT = 120;
 
 /**
+ * 草稿只活在这个运行期模块里（不进设置文件、不跨重启）：它不是偏好，
+ * 浏览器 / 应用一关就该消失。两个入口（设置页、收件箱面板）共用同一份，
+ * 在面板里打了一半、打开设置页还能接着写。
+ */
+const drafts = new Map<string, string>();
+
+/**
  * 聊天室的发言框：以用户身份（`you`）说话，设置页与收件箱面板共用。
  *
  * Enter 发送、Shift+Enter 换行，输入法组字时的 Enter 不触发发送。发失败时保留
@@ -23,17 +33,25 @@ const MAX_HEIGHT = 120;
  */
 export function ChatComposer({
   r,
+  draftKey,
   sending,
   variant,
   onSend,
   onSent,
   disabled = false,
 }: Props) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const prefix = variant === "inbox" ? "inbox-chat-composer" : "chat-composer";
   const body = text.trim();
   const canSend = !disabled && !sending && body.length > 0;
+  const showCount = text.length >= CHAT_MAX_TEXT_WARN;
+
+  const updateText = (value: string) => {
+    setText(value);
+    if (value) drafts.set(draftKey, value);
+    else drafts.delete(draftKey);
+  };
 
   // 输入框随内容长高、到上限后自己滚：只给一行高会让人不知道这里能换行。
   useLayoutEffect(() => {
@@ -47,6 +65,7 @@ export function ChatComposer({
     if (!canSend) return;
     const ok = await onSend(body);
     if (!ok) return;
+    drafts.delete(draftKey);
     setText("");
     onSent?.();
     areaRef.current?.focus();
@@ -76,9 +95,18 @@ export function ChatComposer({
         aria-label={r.composerPlaceholder}
         title={r.composerHint}
         disabled={disabled}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => updateText(event.target.value)}
         onKeyDown={onKeyDown}
       />
+      {showCount && (
+        <span
+          className={`${prefix}-count`}
+          data-over={text.length > CHAT_MAX_TEXT || undefined}
+          aria-live="polite"
+        >
+          {r.composerCount(text.length, CHAT_MAX_TEXT)}
+        </span>
+      )}
       <button type="submit" className={`${prefix}-send`} disabled={!canSend}>
         {sending ? r.sending : r.send}
       </button>

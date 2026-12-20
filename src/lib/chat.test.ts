@@ -1,13 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SELF_AUTHOR,
   authorLabel,
   canRevoke,
+  dayKey,
+  dayLabelOf,
   latestMessagesByRoom,
   latestSeqOf,
   mentionUnread,
   mentionsInRoom,
   mergeRoomThread,
+  readLastRoom,
+  rememberLastRoom,
   roomReadOf,
   unreadInRoom,
   type ChatRoomMessage,
@@ -92,5 +96,50 @@ describe("撤回自己的消息", () => {
     expect(canRevoke(mine)).toBe(true);
     expect(canRevoke({ ...mine, revoked: true })).toBe(false);
     expect(canRevoke(message(10, "dev"))).toBe(false);
+  });
+});
+
+describe("日期分隔与上次打开的房间", () => {
+  const labels = {
+    today: "今天",
+    yesterday: "昨天",
+    dayLabel: (month: number, day: number) => `${month} 月 ${day} 日`,
+  } as Parameters<typeof dayLabelOf>[2];
+  const NOW = new Date(2026, 11, 20, 12, 0, 0).getTime();
+
+  it("同一天归到同一个 key；今天 / 昨天 / 同年 / 跨年各有写法", () => {
+    const morning = new Date(2026, 11, 20, 8, 0, 0).getTime();
+    const yesterday = new Date(2026, 11, 19, 23, 0, 0).getTime();
+    const earlier = new Date(2026, 10, 3, 9, 0, 0).getTime();
+    const lastYear = new Date(2025, 0, 2, 9, 0, 0).getTime();
+    expect(dayKey(morning)).toBe(dayKey(NOW));
+    expect(dayKey(yesterday)).not.toBe(dayKey(NOW));
+    expect(dayLabelOf(morning, NOW, labels)).toBe("今天");
+    expect(dayLabelOf(yesterday, NOW, labels)).toBe("昨天");
+    expect(dayLabelOf(earlier, NOW, labels)).toBe("11 月 3 日");
+    expect(dayLabelOf(lastYear, NOW, labels)).toBe("2025-01-02");
+  });
+
+  it("记住上次打开的房间；清空与存储不可用都静默降级", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      },
+    });
+    try {
+      expect(readLastRoom()).toBeNull();
+      rememberLastRoom("dev");
+      expect(readLastRoom()).toBe("dev");
+      rememberLastRoom(null);
+      expect(readLastRoom()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // node 环境里没有 window：读返回 null，写不抛错
+    expect(readLastRoom()).toBeNull();
+    expect(() => rememberLastRoom("dev")).not.toThrow();
   });
 });

@@ -275,6 +275,41 @@ impl Store {
         Ok(self.rooms[index].clone())
     }
 
+    /// 清空一间房：把这间房的全部发言从内存和 `rooms.jsonl` 里彻底抹掉（不是
+    /// 撤回留占位）。返回删掉的条数；房间本来就没有发言时返回 `Ok(0)`（幂等）。
+    ///
+    /// 房间名校验和发言一致 —— 名字非法就拒绝，而不是「没找到所以当成功」。
+    /// 清空后房间会从 `rooms_view` 里消失；以后有人再往同名房间说话会重新出现，
+    /// 全局 `next_room_seq` 不回退，所以新消息的 `seq` 不会和旧的撞上。
+    pub fn clear_room(&mut self, room: &str) -> Result<usize, String> {
+        let room = room.trim();
+        if room.is_empty() {
+            return Err("房间名不能为空".to_string());
+        }
+        if room.chars().count() > MAX_ROOM_NAME_CHARS {
+            return Err(format!("房间名最多 {MAX_ROOM_NAME_CHARS} 个字"));
+        }
+        if room.chars().any(|c| c.is_whitespace() || c == '/' || c.is_control()) {
+            return Err("房间名里不能有空格、斜杠或控制字符（用 - 或 _ 代替）".to_string());
+        }
+        let removed: Vec<crate::model::RoomMessage> = self
+            .rooms
+            .iter()
+            .filter(|message| message.room == room)
+            .cloned()
+            .collect();
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        self.rooms.retain(|message| message.room != room);
+        if let Err(err) = self.rewrite_rooms() {
+            self.rooms.extend(removed.iter().cloned());
+            self.rooms.sort_by_key(|message| message.seq);
+            return Err(format!("重写 rooms.jsonl 失败：{err}"));
+        }
+        Ok(removed.len())
+    }
+
     /// 按游标拉某个房间的发言。
     ///
     /// 三种窗口，返回都给**升序**的一页：
@@ -713,6 +748,23 @@ impl Store {
             .map(|m| m.seq)
             .unwrap_or_else(|| after.unwrap_or(0));
         (page, next_after)
+    }
+
+    /// 彻底删除一条留言：从内存移掉并重写 `messages.jsonl`（原文真的抹掉）。
+    ///
+    /// 幂等：`seq` 已经不在（被删过 / 被修剪过）也返回 `Ok(false)`，界面连点
+    /// 两下不该报错。重写文件失败就把内存恢复回去，不留「界面没了、盘上还在」
+    /// 的半截状态。
+    pub fn delete_message(&mut self, seq: u64) -> Result<bool, String> {
+        let Some(index) = self.messages.iter().position(|message| message.seq == seq) else {
+            return Ok(false);
+        };
+        let removed = self.messages.remove(index);
+        if let Err(err) = self.rewrite_messages() {
+            self.messages.insert(index, removed);
+            return Err(format!("重写 messages.jsonl 失败：{err}"));
+        }
+        Ok(true)
     }
 
     /// 同一 IP 还要等多少秒。返回 `None` = 现在可以收。

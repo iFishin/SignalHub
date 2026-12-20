@@ -34,8 +34,16 @@ export function useRoomThread(state: RoomsState | null, selected: string | null)
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [sending, setSending] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [revokingSeq, setRevokingSeq] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 打开这间房那一刻的已读游标：线程里的「新消息」高亮和分隔线按它算。
+  // 不能直接拿实时 `read` —— 打开房间会立刻把游标推到最新，高亮会被自己
+  // 的已读推进抹掉，等于什么都看不见。
+  const [openedRead, setOpenedRead] = useState<{
+    room: string;
+    seq: number;
+  } | null>(null);
   const requestId = useRef(0);
   const olderRequestId = useRef(0);
   const olderLoadingRef = useRef(false);
@@ -245,6 +253,43 @@ export function useRoomThread(state: RoomsState | null, selected: string | null)
     if (seq > 0) markRead(selected, seq);
   }, [selected, thread, markRead, visible]);
 
+  // 每次切换房间时快照一次当时的已读游标（只记一次；后续轮询/已读推进不改它）。
+  // 清掉选中（返回列表 / 自动已读期间）时一并清空，下次打开同一间房重新取。
+  useEffect(() => {
+    if (!selected || !state) {
+      setOpenedRead((previous) => (previous === null ? previous : null));
+      return;
+    }
+    setOpenedRead((previous) =>
+      previous && previous.room === selected
+        ? previous
+        : { room: selected, seq: roomReadOf(state.read ?? {}, selected) },
+    );
+  }, [selected, state]);
+
+  const openedReadSeq =
+    openedRead && openedRead.room === selected ? openedRead.seq : 0;
+
+  /** 清空整个房间：服务端抹掉这间房的所有消息，本机缓存同步移除。成功返回 true。 */
+  const clearRoom = useCallback(async (): Promise<boolean> => {
+    const room = selected;
+    if (!inTauri || !room) return false;
+    setClearing(true);
+    setError(null);
+    try {
+      await invoke("rooms_clear_room", { room });
+      setFetched(null);
+      setOlder(null);
+      setOpenedRead(null);
+      return true;
+    } catch (err) {
+      setError(String(err));
+      return false;
+    } finally {
+      setClearing(false);
+    }
+  }, [selected]);
+
   const reload = useCallback(() => {
     if (selected) loadRoom(selected);
   }, [selected, loadRoom]);
@@ -254,15 +299,18 @@ export function useRoomThread(state: RoomsState | null, selected: string | null)
     loading,
     loadingOlder,
     sending,
+    clearing,
     revokingSeq,
     hasOlder,
     reachedOldest,
+    openedReadSeq,
     error,
     setError,
     loadRoom,
     loadOlder,
     sendMessage,
     revokeMessage,
+    clearRoom,
     reload,
   };
 }

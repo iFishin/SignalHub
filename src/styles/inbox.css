@@ -871,6 +871,33 @@ html[data-window="inbox"] body {
   flex-direction: column;
 }
 
+/* 房间列表顶部的筛选框。 */
+.inbox-room-filter {
+  padding: 4px 4px 8px;
+}
+
+.inbox-room-filter-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #ececef;
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.inbox-room-filter-input::placeholder {
+  color: #86868f;
+}
+
+.inbox-room-empty {
+  margin: 10px 4px;
+  color: #86868f;
+  font-size: 11.5px;
+}
+
 .inbox-room-row {
   display: flex;
   align-items: flex-start;
@@ -992,6 +1019,20 @@ html[data-window="inbox"] body {
   background: #6b9bff;
 }
 
+/* 普通未读（非 @you）：不点亮的灰边胶囊，和蓝色 @you 胶囊分层。 */
+.inbox-room-unread {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: #86868f;
+  font-size: 10.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .inbox-rooms-error {
   margin: 8px 4px 0;
   color: #e5b95c;
@@ -1095,6 +1136,19 @@ html[data-window="inbox"] body {
 .inbox-chat-composer-send:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.inbox-chat-composer-count {
+  flex: none;
+  align-self: center;
+  color: #86868f;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.inbox-chat-composer-count[data-over] {
+  color: #ff7b72;
 }
 
 /* 补历史中 / 已经到头：滚动内容最顶上一行弱提示，跟着历史滚走。 */
@@ -1222,12 +1276,54 @@ html[data-window="inbox"] body {
   flex-direction: column;
 }
 
+/* 日期 / 新消息分隔：两条细线夹一行小字。日期用中性灰，新消息用面板强调蓝。 */
+.inbox-chat-day,
+.inbox-chat-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 4px 2px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.inbox-chat-day {
+  color: #86868f;
+}
+
+.inbox-chat-new {
+  color: #8fb0ff;
+}
+
+.inbox-chat-day::before,
+.inbox-chat-day::after,
+.inbox-chat-new::before,
+.inbox-chat-new::after {
+  flex: 1 1 auto;
+  height: 1px;
+  content: "";
+}
+
+.inbox-chat-day::before,
+.inbox-chat-day::after {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.inbox-chat-new::before,
+.inbox-chat-new::after {
+  background: rgba(74, 125, 250, 0.35);
+}
+
 .inbox-chat-msg {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
   gap: 9px;
   padding: 10px 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inbox-chat-msg[data-unread] {
+  border-bottom-color: rgba(74, 125, 250, 0.3);
 }
 
 .inbox-chat-msg:last-child {
@@ -1318,9 +1414,11 @@ html[data-window="inbox"] body {
   user-select: none;
 }
 
-/* 面板里自己的那条消息才有的撤回按钮：贴着头行右侧，小王字 + 细边，不用
-   阴影渐变，和 `.inbox-btn` 同一套深色 HUD 语言。 */
-.inbox-chat-revoke {
+/* 面板里自己的那条消息才有的撤回按钮 / 每条都有的复制按钮：贴着头行右侧，
+   小王字 + 细边，不用阴影渐变，和 `.inbox-btn` 同一套深色 HUD 语言。 */
+.inbox-chat-revoke,
+.inbox-chat-copy,
+.inbox-chat-clear {
   flex: none;
   padding: 0 5px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -1333,11 +1431,14 @@ html[data-window="inbox"] body {
   cursor: pointer;
 }
 
-.inbox-chat-revoke:hover:not(:disabled) {
+.inbox-chat-revoke:hover:not(:disabled),
+.inbox-chat-copy:hover:not(:disabled),
+.inbox-chat-clear:hover:not(:disabled) {
   color: #ececef;
 }
 
-.inbox-chat-revoke:disabled {
+.inbox-chat-revoke:disabled,
+.inbox-chat-clear:disabled {
   opacity: 0.5;
   cursor: default;
 }

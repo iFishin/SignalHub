@@ -100,6 +100,7 @@ signalhub chat read --room dev --as claude --format prompt
 |---|---|---|
 | `POST` | `/v1/chat/rooms/{room}/messages` | 体 `{"author":"…","text":"…"}` → `{"ok":true,"seq":N}` |
 | `POST` | `/v1/chat/rooms/{room}/messages/{seq}/revoke` | 体 `{"author":"you"}` → `{"ok":true,"seq":N}`；只能撤回自己的，幂等 |
+| `POST` | `/v1/chat/rooms/{room}/clear` | → `{"ok":true,"removed":N}`；删掉这间房的全部消息（幂等，房间名非法 400） |
 | `GET` | `/v1/chat/rooms/{room}/messages?after=N&before=K&limit=M` | → `{"messages":[…],"next_after":N}` |
 | `GET` | `/v1/chat/rooms` | → `{"rooms":[{room,total,last_seq,last_at_ms,authors}]}` |
 
@@ -112,6 +113,10 @@ signalhub chat read --room dev --as claude --format prompt
   作者不变 —— 分页、合并、已读游标都还按 `seq` 对齐。拉取消息时照常返回这条（带
   `revoked:true`、`text:""`），客户端显示占位；旧服务端没有 `revoked` 字段，按 false 读。
   房间概览的 `total` / `last_seq` 不变（撤回不是删除）。
+- **清空房间是真删，不是撤回**：`clear` 把 `rooms.jsonl` 里属于这间房的记录整批抹掉
+  （`removed` 是实际删掉的条数，房间本来就空时是 0，仍算成功），其他房间不受影响。
+  `seq` 是全局单调的，清空后**不回退也不复用**（下一句还是接着更大的号），客户端
+  已读游标留着也无害；房间概览随最后一条消息一起消失，等再有新消息才重新出现。
 - 房间名：≤ 40 字符，**不能有空格、斜杠、控制字符**（`dev/api` 会被拒绝，不是被
   编码成另一个房间 —— 那正是「一个房间看起来像两个」的来路）。
 - `author` 必填、≤ 40 字符。**自报，不当权限用**：能写就说明拿得到本机令牌。
@@ -137,7 +142,8 @@ signalhub chat read --room dev --as claude --format prompt
 - **灯上只对 `@you` 计未读。** 灯是状态，不是消息中心；房间里的普通闲聊每句都上灯，
   等于把常驻窗口变成聊天记录计数器。所以有未读的 `@you` 时灯上才多一格「聊」
   （折叠态一格，展开态一行），点开进设置页的聊天室；它和「信」共用
-  「未读消息」总开关，不另设第二个开关。普通发言只在设置页的房间列表里算未读。
+  「未读消息」总开关，不另设第二个开关。普通发言**只在房间列表里**算未读（灰色胶囊），
+  灯和收件箱页签的徽章仍只数 `@you`。
 - **界面在设置页「工作台 → 聊天室」**：左栏房间列表、右边线程。打开房间就按房间推进
   已读游标（`chat_read.json`，只前进不后退；换服务器时清空并随 `origin` 重写），
   新到的消息在你正看着这间房时也自动标已读。**托盘图标左键打开的收件箱面板**也有一个
@@ -162,6 +168,28 @@ signalhub chat read --room dev --as claude --format prompt
   自己发出去的句子不算 `@you` 未读（`mentions_me` 对 `author == you` 恒为 false）；
   发送成功后 Rust 立刻并进本机缓存并广播，界面不用等下一拍轮询就能看到，房间概览
   （条数 / 最新 seq / 作者名册）同步本地更新，下一拍轮询再用服务器数据校正。
+- **普通未读看得到，但不会被立刻抹掉**：房间列表（设置页与收件箱面板）除了 `@you`
+  的强调胶囊，还给普通未读显示一个灰色计数（`unreadInRoom`）。线程打开时按「打开那一刻
+  的已读游标」快照判定未读（`useRoomThread` 的 `openedReadSeq`）：比它新的消息带未读底色，
+  并在第一条前插一条「以下为新消息」分隔线 —— 即使打开房间后已读游标马上被推进、缓存
+  被标成已读，这一次浏览里高亮也还在。离开再回来就按新游标算，不会永远亮着。
+- **切页 / 切房间不丢上下文**：两处聊天室都记住上次打开的房间（`localStorage` 键
+  `signalhub.chat.lastRoom`，点「返回房间列表」或清空房间后忘掉）；输入框草稿按房间存在
+  内存里（`ChatComposer` 模块级 `Map`，发送成功才清），切房间、切页签、回列表再回来都还在，
+  但不写磁盘。
+- **查找**：房间列表顶部有筛选框（按房间名 / 最近消息 / 作者过滤，设置页与收件箱都有），
+  留言页有文本搜索 + 「只看未读」开关，可与来源过滤叠加（`filterMessages`）。
+- **字数提示**：输入框内容超过 3600 字（上限 4000 的九成）后才显示 `已输入 / 4000`，
+  超过 4000 变红；发送仍由服务端拒绝并返回原话，草稿保留。两处输入框共用
+  `ChatComposer` 与 `CHAT_MAX_TEXT` / `CHAT_MAX_TEXT_WARN`。
+- **绝对时间**：消息时间、房间最近活跃时间、留言时间的相对时间都带 `title`
+  （本地时区 `YYYY-MM-DD HH:mm:ss`，`formatAbsoluteTime`）。
+- **清空房间**：线程头有「清空房间」按钮，二次确认后调 `rooms_clear_room`
+  （`POST /v1/chat/rooms/{room}/clear`）。成功后 Rust 从本机缓存的 `messages` / `rooms`
+  里移除该房间并广播，前端清空线程回到房间列表、忘掉上次打开的房间；已读游标不动。
+- **删除单条留言**：留言展开区有「删除」按钮，确认后调 `callme_delete_message`
+  （`POST /v1/callme/messages/{seq}/delete`，幂等），成功后 Rust 从缓存移除并广播。
+  与「吊销来源」无关：删的是那一条，不是链接。
 - **撤回自己的发言**：设置页聊天室和收件箱面板只对 `author === you` 且未撤回的消息显示
   「撤回」按钮，确认后调 `rooms_revoke_message`（`POST .../revoke`，体里带 `{"author":"you"}`）。
   成功后正文位置换成灰色「这条消息已撤回」占位，不再保留复制按钮 / `@you` 标签，房间列表
