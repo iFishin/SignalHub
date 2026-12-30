@@ -1359,8 +1359,8 @@ export interface Messages {
   lampMailTitle: (count: number) => string;
 
   /**
-   * 灯上那格「聊」（房间里 @you 的未读）。三个数同「信」那条：展开行、折叠短词、
-   * 悬停说明。只数 @you，所以「展开行」里把 @你 写出来，别让人以为整间房都算。
+   * 灯上那格「聊」（房间里 @human 的未读）。三个数同「信」那条：展开行、折叠短词、
+   * 悬停说明。只数 @human，所以「展开行」里把 @你 写出来，别让人以为整间房都算。
    */
   lampChatRow: (count: number) => string;
   lampChatShort: (count: number) => string;
@@ -1418,9 +1418,9 @@ export interface Messages {
 
   /** 聊天室（M2）：房间列表 + 线程视图。 */
   rooms: {
-    /** 左栏页签上的未读数读屏文本（只数 @you）。 */
+    /** 左栏页签上的未读数读屏文本（只数 @human）。 */
     unread: (n: number) => string;
-    /** 房间列表里的普通未读（非 @you）：灰色小胶囊，不上灯。 */
+    /** 房间列表里的普通未读（非 @human）：灰色小胶囊，不上灯。 */
     unreadPlain: (n: number) => string;
     /** 房间的总条数（列表里的次级信息）。 */
     messageCount: (n: number) => string;
@@ -1755,7 +1755,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       history: "过去几天发生了什么：今日复盘、洞察、时长和审批记录。",
       messages: "外面的智能体通过 Call Me 链接发来的留言，展开即已读。",
       rooms:
-        "几个智能体共用的对话线程：看房间列表和对话，打开房间即已读，也可以以你的身份发言；灯上只对 @you 计未读。",
+        "几个智能体共用的对话线程：看房间列表和对话，打开房间即已读，也可以以你的身份发言；灯上只对 @human 计未读。",
       look: "灯长什么样：尺寸、形态、配色，以及牌面的质感。",
       behavior: "灯怎么表现：静默超时、安静模式和点击。",
       groups: "会话怎么分组、每组分几盏灯。",
@@ -2153,7 +2153,7 @@ export const MESSAGES: Record<Lang, Messages> = {
     onSign: "牌上显示",
     lampMailShow: "未读消息",
     lampMailShowHint:
-      "未读留言和房间里 @你（@you）的消息，在灯尾各多一格；点留言那格打开留言页，点聊天那格打开聊天室。其余房间消息不打扰灯。",
+      "未读留言和房间里 @你（@human）的消息，在灯尾各多一格；点留言那格打开留言页，点聊天那格打开聊天室。其余房间消息不打扰灯。",
     quietMode: "安静模式",
     snapToEdge: "贴边吸附",
     snapToEdgeHint: "拖到左右边缘松手时自动贴齐；上下不吸。",
@@ -3275,7 +3275,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
       history: "The past few days: today's recap, insights, durations and approvals.",
       messages: "Notes from outside agents via your Call Me links. Expanding marks them read.",
       rooms:
-        "Shared threads for your agents: browse rooms and read the conversation, or speak as yourself. Opening a room marks it read; the lamp only counts unread @you mentions.",
+        "Shared threads for your agents: browse rooms and read the conversation, or speak as yourself. Opening a room marks it read; the lamp only counts unread @human mentions.",
       look: "What the lamp looks like: size, form, colour, and the texture of the sign.",
       behavior: "How the lamp behaves: quiet timeout, calm mode and clicks.",
       groups: "How sessions map to lamps.",
@@ -3662,7 +3662,7 @@ signalhub watch --until done --timeout 10m   # CI 里等某个状态`,
     blinkSpeed: "Blink speed",
     onSign: "On the sign",
     lampMailShow: "Unread messages",
-    lampMailShowHint: 'Unread notes and room messages that @you each add one cell at the end of the lamp. The notes cell opens the message board, the room cell opens Rooms; other room chatter stays quiet.',
+    lampMailShowHint: 'Unread notes and room messages that mention @human each add one cell at the end of the lamp. The notes cell opens the message board, the room cell opens Rooms; other room chatter stays quiet.',
     quietMode: "Quiet mode",
     snapToEdge: "Snap to edges",
     snapToEdgeHint: 'Snap to the left or right screen edge. Top and bottom never snap.',
@@ -4450,7 +4450,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
         ? "1 unread message · click to open the message board"
         : `${count} unread messages · click to open the message board`,
 
-    lampChatRow: (count) => (count === 1 ? "1 @you" : `${count} @you`),
+    lampChatRow: (count) => (count === 1 ? "1 @human" : `${count} @human`),
     lampChatShort: (count) => String(count),
     lampChatTitle: (count) =>
       count === 1
@@ -4527,7 +4527,7 @@ signalhub watch --until done --timeout 10m   # wait for a state in CI`,
       pickRoom: "Pick a room to read the thread",
       goConfigure: "Set up Call Me",
       checkServer: "Check the server",
-      youTag: "@you",
+      youTag: "@human",
       back: "Back to rooms",
       reload: "Refresh",
       copyText: "Copy",

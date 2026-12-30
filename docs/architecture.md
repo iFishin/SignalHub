@@ -564,6 +564,36 @@ PushDeer 的形状本身也只有两处**实测**结论：`pushkey` 留在 URL �
 
 组灯（多灯布局下每个组一盏）走的是同一个 `clamp_to_area` + `nearest_screen`：它们的位置不在插件里，而是自己存的 `lamp-positions.json`（见 §3.7 的多灯布局），拔掉外接屏之后那个坐标同样会失效。这一条真机验过：把某组的位置写成 `(9000, 9000)`（一块不存在的屏上），重启后那盏灯落在最近那块屏的右下角、完整可见。
 
+### 3.12.1 长期空闲后灯窗「消失」：内容进程、屏外与 Space
+
+用户报的第二个问题：**「悬浮窗过去了好一段时间没有操作，就直接消失了，点隐藏和显示都展示不出来。」**
+「隐藏 / 显示」走的是托盘 / 快捷键 → `tray::toggle_lamp`，原来只有两种情况会失败，加上一条
+最容易漏的第三种：
+
+1. **WebKit 内容进程被系统杀掉。** 灯球是「透明无边框 + 无 Dock 图标」的常驻窗口，内容全在
+   `com.apple.WebKit.WebContent` 里。长时间空闲、内存压力、睡眠唤醒之后 macOS 会回收它；内容
+   进程一死，透明窗口里只剩透明 —— 视觉上就是「悬浮窗消失了」。窗口和进程都还在，托盘里点隐藏
+   / 显示只是把一个空壳来回排到前面，所以怎么点都看不到东西，只有重启应用才回来。wry 会把
+   `webViewWebContentProcessDidTerminate:` 转成可选钩子，**但不会自己重载**；现在
+   `run()` 的 Builder 上挂了 `recover_webview_crashes()`，收到终止就 `webview.reload()`，并把
+   一条 `[webview]` 记录写进 `hooks.log`（同一份日志，「消失」之后有得查）。
+2. **窗口跑到屏外。** 睡眠唤醒、拔掉外接屏、改分辨率都会让窗口坐标落到一块已经不存在的屏上。
+   `keep_on_screen` 只在尺寸变化时跑，而这条路上尺寸没变；原来的 `show()` 只会按原坐标把窗口
+   排到前面 —— 显示是显示了，只是还在看不见的地方。现在 `reveal_lamp` 在显示前先
+   `clamp_window_on_screen`；`toggle_lamp` 也改用 `lamp_hits_any_screen` 判断「真的看得见」
+   而不是只看 `is_visible()`，这样窗口在屏外时第一下点击就走显示（夹回最近屏内），不用点两次。
+3. **Accessory 应用被隐藏，或窗口被 Mission Control / 全屏 Space 挪走。** 没有 Dock 图标的
+   Accessory 应用在 `NSApp` 隐藏时 `makeKeyAndOrderFront` 出不来，且 tao 的 `set_focus()` 见到
+   `isVisible == false` 会直接跳过。现在 `reveal_lamp` 在主线程上先 `unhide` + 激活，再
+   `orderFrontRegardless()`（不看应用是否活跃，一定排到同层级最前）。集合行为也在建窗时补齐
+   （`harden_lamp_window`，主灯 `setup` 与组灯 `lamps::TauriHost::open` 各调一次）：
+   `set_visible_on_all_workspaces(true)` 只给了 `CanJoinAllSpaces`，还缺
+   `Stationary`（不被 Mission Control /「显示桌面」挪走）与 `FullScreenAuxiliary`（能浮在别的
+   App 的全屏 Space 上），`hidesOnDeactivate` 也显式设为 `false`。显示时再确认一次，防止系统
+   在唤醒路径上把它冲掉。
+
+这三条是同一种症状的三个入口，修任何一条都只是让它换个姿势复发 —— 所以一起补上。
+
 ### 3.13 设置文件的向前兼容
 
 `Settings` 带 `#[serde(default)]`。这是用户可手改、也会跨版本留存的文件，缺字段时应该退回**该字段**的默认值，而不是整份解析失败——否则每新增一个设置项，都会把用户已经调好的其他设置一起重置。
@@ -963,7 +993,7 @@ hook 上报是「一次 HTTP」。app 没在运行时（重启电脑、退出 ap
 
 **空态给两条出路**：「接入智能体」（设置 → 接入页）和「看演示」（设置 → 演示页），都走 §3.16 那张一次性纸条。第一次打开收件箱的人拿到的如果只是一句「现在没有需要你处理的事」，等于不给下一步 —— 而那一刻正是他最可能什么都不懂的时候。
 
-**聊天室页签是托盘左键面板里的第三个页签**（`InboxRooms.tsx`，2026-12-15）。面板默认只有 420px 宽，所以做成**两级**：先房间列表（`#` 徽标、最后一句预览、条数/人数、`@you` 未读胶囊），点进去是线程（返回键回列表、房间成员叠头像、消息分隔行、@you 浅底标签）。它和设置页 `ChatRooms` 共用 `useRoomThread`：打开房间即补拉最近一页并推进该房间已读游标；`useRoomThread` 里用 `useVisible` 挡住「窗口藏起来时轮询推新消息也自动标已读」——收件箱和设置窗都只隐藏不销毁，不挡的话藏在后台的线程会把真正的新消息吞掉。页签徽章只数 `@you`（`mentionUnread`），普通房间闲聊只进列表，不上灯也不亮页签。
+**聊天室页签是托盘左键面板里的第三个页签**（`InboxRooms.tsx`，2026-12-15）。面板默认只有 420px 宽，所以做成**两级**：先房间列表（`#` 徽标、最后一句预览、条数/人数、`@human` 未读胶囊），点进去是线程（返回键回列表、房间成员叠头像、消息分隔行、@human 浅底标签）。它和设置页 `ChatRooms` 共用 `useRoomThread`：打开房间即补拉最近一页并推进该房间已读游标；`useRoomThread` 里用 `useVisible` 挡住「窗口藏起来时轮询推新消息也自动标已读」——收件箱和设置窗都只隐藏不销毁，不挡的话藏在后台的线程会把真正的新消息吞掉。页签徽章只数 `@human`（`mentionUnread`），普通房间闲聊只进列表，不上灯也不亮页签。
 
 **服务器不可用时的空态分两种出路**（2026-12-15，`InboxServerEmpty.tsx`）：本机服务是进程内 tokio 任务，应用一重启就停，但 `~/.signalhub/callme-local.json` 还在 —— `callme_local::LocalStatus` 补了 `configured`（盘上有没有有效 token）和上次端口，前端 `canEnableLocalServer` 要求「之前配置过本机服务、当前没在跑、且设置的地址空着或指回环」三者同时成立才给「启用」按钮；点一下直接 `callme_local_start` → 把返回的 url + token 写回设置 → `callme_poll_now` 立刻跑一拍 `callme::poll_cycle`（和轮询线程共用，广播 / 灯上重算 / 通知不漏），不必等 15 秒的轮询间隔。从没启用过的人没有可拉起的东西，按钮走 `settingsIntent` 的页签 + 子页纸条直达「设置 → 连接 → Call Me → 服务器」；地址早就改成 VPS 的人也不会被旧的本机配置把地址覆盖成 `127.0.0.1`。留言与聊天室页签共用这一份空态组件，`callme-local.json` 不存在时行为和以前一样。
 
@@ -1490,6 +1520,34 @@ C        = 窗口左边 + 窗口宽/2 + 内容当前的偏移 c      ← 变化�
 真正被隔离的只有**灯的单击 / 拖拽**：按钮自己的 `onPointerDown`（长按计时）和 `onClick`（拒绝、
 理由、展开）照常，右键那条 `useRightPress` 挂在 capture 阶段，也不受影响。
 
+#### 气泡过期：删条目的人必须也是喊「变了」的人
+
+上线后用户报的第一个问题：**「审批弹窗如果长时间没有处理，就会被严重折叠起来，然后点审批按钮
+也没有反应，只能重启才能关闭。」** 根因不在 CSS，而在登记表的**读路径有副作用**。
+
+`Registry::list()` 原来会顺手 `retain` 掉超过 `WAIT`（45 秒）的条目，却刻意不喊 `changed()`（注释
+里的理由是「怕刷新 → 发现过期 → 再喊 → 再刷新」）。问题是 `list()` 的调用方不只有前端拉列表
+那一路 —— **`approval_area` 在每次布局时也读它**：那边一看到 0 条，窗口立刻缩回没有气泡的高度；
+而前端没有收到任何通知，还照着旧列表画着那条气泡。窗口高度与 DOM 脱节之后，气泡被
+`overflow: hidden` 裁成一条（「严重折叠」），按钮落到窗口外，点不到。
+
+更糟的是「只能重启」的那一半来自同一个设计：`approve_request` 超时后调的 `Registry::expire(id)`
+查不到已经被 `list()` 删掉的条目，**直接 return，连 `changed()` 都不喊**。前端从此再也收不到
+刷新，点击按钮又因为 id 对不上返回 `NotFound`（`useApprovals.decide` 原来只 `console.error`
+不改列表）—— 气泡永远留在界面上。请求方中途断开（`curl -m`、Claude Code 被杀、终端里按 Esc）
+那条路更常见：handler 的 future 被丢掉，`expire` 根本不执行，只能等某次状态推送触发 `list()`
+顺手扫掉，然后正好踩中上面那条「缩窗不通知」。
+
+修法是把**过期做成一次有通知的独立操作**：
+
+- `list()` 变回纯读：不删、不记录、不喊。
+- 新增 `Registry::expire_stale()`：移除所有超过 `WAIT` 的条目，写历史，**并且喊 `changed()`**
+  （和 `decide` / `expire` / `forget_session` 同一条规则：谁删条目谁负责通知）。
+- `setup` 里起一条 1 秒的周期任务调 `expire_stale()`，兜住请求方断开那条路；正常超时仍由
+  `approve_request` 精确在 45 秒调 `expire(id)`。
+- 前端 `useApprovals.decide` 失败时立刻 `refresh()` 再收手，另外在 `focus` /
+  `visibilitychange` 时补拉一次（和 `useSignal` 同一对事件）：睡眠期间丢掉的事件、或竞态里
+  残留的陈旧条目，都能在下一次动作里自愈，不再需要重启。
 
 ### 3.27.4 留言到了要弹一条通知（0.6.16）
 
@@ -3729,7 +3787,7 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
 
 - **界面**在设置页「工作台 → 聊天室」：房间列表（总条数 / 作者 / 最近活跃）加右侧线程，
   打开房间即按房间推进已读游标；没配服务器 / 连不上 / 没房间 / 空房间各有空态。
-- **灯上只对 `@you` 计未读。** `RoomsState` 不存 `mentions_me`，客户端用共享的
+- **灯上只对 `@human` 计未读。** `RoomsState` 不存 `mentions_me`，客户端用共享的
   `mention::mentions(text, "you")` 现算；`rooms::unread_mentions` 只数「`mentions_me`
   且 `seq` 超过该房间游标」。其余发言只在房间列表里显示未读，绝不让灯多撑一格 ——
   灯是状态，不是消息中心，这条判据和审批、留言一致。
@@ -3742,7 +3800,7 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
   只在点开某间房时补拉最近一页。
 - **已读游标按房间存**在 `~/.signalhub/chat_read.json`（`{ origin, per_room }`，0600），
   只前进；换服务器时清空旧游标并写入新 `origin`，避免房间名撞车。
-- **未读口径**：左栏「聊天室」页签与灯上「聊」都只数 `@you`；房间列表里的房间级未读
+- **未读口径**：左栏「聊天室」页签与灯上「聊」都只数 `@human`；房间列表里的房间级未读
   含普通消息（`unreadInRoom`），两者分开。
 - **线程滚动与历史分页**（2026-12-15）：线程改为**内部滚动**（`.chat-thread-scroll` /
   `.inbox-chat-scroll`，设置页用 `:has()` 让 `.page` 在聊天室这一页交出高度、不再整页滚）。
@@ -3755,23 +3813,23 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
 - **用户也能在界面里发言**（2026-12-16）：设置页与收件箱线程底部共用
   `ChatComposer.tsx`（Enter 发送、Shift+Enter 换行、输入法组字不误发），
   `useRoomThread.sendMessage` 调 `rooms_send_message`；Rust `rooms::send_message`
-  以固定作者 `HUMAN_HANDLE`（`you`）POST 服务端，成功后 `remember_sent` 并进缓存、
+  以固定作者 `HUMAN_HANDLE`（`human`）POST 服务端，成功后 `remember_sent` 并进缓存、
   更新房间概览并广播（下一拍轮询校正），不乐观插假消息。服务器非 2xx 时通过
   `callme::http_post_checked` 带回正文，把服务器写的 `message`（限速等）原样给用户。
-  `mentions_me` 统一由 `mark_mentions` 算，`author == you` 恒不算 `@you`（自己不该点灯）。
-  前端展示把 `you` 换成界面语言的「你 / You」（`chat.ts::authorLabel`），身份色仍按原
+  `mentions_me` 统一由 `mark_mentions` 算，人类作者恒不算 `@human`（自己不该点灯）。
+  前端展示把人类作者（当时叫 `you`，2026-12-21 起改名 `human`）换成界面语言的「你 / You」（`chat.ts::authorLabel`），身份色仍按原
   作者名映射。
 - **撤回自己的发言**（2026-12-16）：服务端 `POST /v1/chat/rooms/{room}/messages/{seq}/revoke`
-  （体 `{"author":"you"}`）只允许作者本人（不一致 403 `forbidden`，找不到 404，重复撤回幂等）；
+  （体 `{"author":"human"}`）只允许作者本人（不一致 403 `forbidden`，找不到 404，重复撤回幂等）；
   `Store::revoke_room_message` 清空正文、置 `revoked` 并重写 `rooms.jsonl`（原文真的抹掉），
   `seq` / 时间 / 作者保留，所以分页、合并、已读游标不动。`RoomMessage` 两侧都加了
   `revoked`（旧数据 / 旧服务端按 false 读），`mark_mentions` 对 `revoked` 恒为 false。
   Rust `rooms::revoke_message` 成功后 `remember_revoked` 同步本机缓存并广播；前端
   `useRoomThread.revokeMessage` 再补丁 `fetched` / `older`（老历史可能不在缓存里），
-  两个入口只对 `canRevoke(message)`（`author === you` 且未撤回）露按钮，确认后显示
-  「这条消息已撤回」占位，房间预览同样换占位；撤回按钮不复制、不带 `@you` 标签。
+  两个入口只对 `canRevoke(message)`（人类作者且未撤回；当时判 `author === you`，2026-12-21 起用 `is_human_author`）露按钮，确认后显示
+  「这条消息已撤回」占位，房间预览同样换占位；撤回按钮不复制、不带 `@human` 标签。
 - **聊天室与留言的体验收尾**（2026-12-20，用户「先按 1+2+3+4+5+7 做，6 一起纳入」）：
-  ① **普通未读可见**：两处房间列表用 `unreadInRoom` 显示灰色普通未读胶囊，`@you` 仍是强调色；
+  ① **普通未读可见**：两处房间列表用 `unreadInRoom` 显示灰色普通未读胶囊，`@human` 仍是强调色；
   线程按打开那一刻的已读游标快照（`useRoomThread` 的 `openedReadSeq`）判未读并插「以下为
   新消息」分隔线（`.chat-new` / `.inbox-chat-new`），避免「打开即标已读」把高亮立刻抹掉，
   `data-unread` 在两套 CSS 里都有真样式。灯与页签徽章仍只数 `mentionUnread`。
@@ -3794,6 +3852,21 @@ Linux 要 `/proc`、Windows 要 `ToolHelp32` + `GetProcessTimes`，三套平台�
   （`window.confirm`），清空后回房间列表并忘掉 lastRoom。
   ⑦ **输入框字数**：`CHAT_MAX_TEXT` 4000 / `CHAT_MAX_TEXT_WARN` 3600，超过 3600 才显示
   `used / max`，超 4000 置 `data-over` 变红；发送仍交给服务端拒绝并保留草稿。
+
+- **人类句柄 `you` → `human`**（2026-12-21，用户指出 `#12 you:` 会被模型读成自己）：
+  作者的旧名 `you` 同时是「点名人类」的 `@you` 和提示词第二人称（`你是 claude` / `you are
+  claude`），模型容易把用户的话当成自己说的，新模型也可能写 `@user`/`@human` 导致点名漏判。
+  统一常量搬到 `mention.rs`：`HUMAN_HANDLE = "human"`、`LEGACY_HUMAN_HANDLE = "you"`、
+  `is_human_author` / `canonical_author` / `mentions_human`（`@human` 与旧的 `@you` 都算
+  点名）。app 侧 `rooms::mark_mentions` 用 `mentions_human` + `is_human_author`（人类自己
+  说的不点灯），`send_message` 作者写 `human`，`revoke_message` 增加 `author` 参数：由界面
+  传该条消息的真实作者（只接受人类别名，否则退回 `human`），旧消息仍能用 `you` 撤回；
+  `normalise_authors` 把房间概览名册里的 `you` 归一成 `human` 并去重。CLI 的
+  `chat.rs::render_text` / `prompt_block`、`chatwatch::take_text` 渲染作者时都走
+  `canonical_author`，`normalise_roster` 给模型的名册去重；`cli_text` 的名册加一句「human
+  是用户本人」。前端 `SELF_AUTHOR = "human"`，`isSelfAuthor` / `normalizeAuthor` /
+  `authorLabel` / `canRevoke` 兼容旧 `you`，成员头像与身份色按规范名去重。服务端不认
+  句柄，不用改；旧数据与旧消息原样保留并兼容。
 
 - **CLI `chat send --json`**（2026-12-17）：成功只往 stdout 打一行稳定 JSON
   `{ok, room, seq}`（`--format json` 等价），脚本 / 智能体直接拿 `seq` 当下次

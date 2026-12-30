@@ -18,6 +18,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cli_text::{fill, CliText};
+use crate::mention::canonical_author;
 
 /// 服务端一条发言的客户端形状。字段名与服务端 `RoomMessage` 一致，多余字段忽略。
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -102,6 +103,9 @@ impl ChatMessage {
 }
 
 /// 人的读法：`#12 claude: 接口改完了`。
+///
+/// 作者的旧别名 `you` 显示成 `human` —— 句柄已经改成名词，历史记录也按新名字
+/// 呈现，免得人（和模型）把 `you:` 读成「你自己」。
 pub fn render_text(t: &CliText, messages: &[ChatMessage]) -> String {
     if messages.is_empty() {
         return format!("{}\n", t.chat_empty);
@@ -110,9 +114,26 @@ pub fn render_text(t: &CliText, messages: &[ChatMessage]) -> String {
     for message in messages {
         out.push_str(&fill(
             t.chat_line,
-            &[&message.seq.to_string(), &message.author, &message.one_line(400)],
+            &[
+                &message.seq.to_string(),
+                canonical_author(&message.author),
+                &message.one_line(400),
+            ],
         ));
         out.push('\n');
+    }
+    out
+}
+
+/// 房里的人名册：旧别名归一成 `human` 并去重（服务端按原始作者去重，改名前后
+/// 的同一个人类会在里面占两格）。
+pub fn normalise_roster(authors: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(authors.len());
+    for author in authors {
+        let canonical = canonical_author(author).to_string();
+        if !out.iter().any(|seen| seen == &canonical) {
+            out.push(canonical);
+        }
     }
     out
 }
@@ -141,7 +162,11 @@ pub fn prompt_block(t: &CliText, room: &str, me: &str, messages: &[ChatMessage],
         for message in messages {
             out.push_str(&fill(
                 t.chat_line,
-                &[&message.seq.to_string(), &message.author, &message.one_line(240)],
+                &[
+                    &message.seq.to_string(),
+                    canonical_author(&message.author),
+                    &message.one_line(240),
+                ],
             ));
             out.push('\n');
         }
@@ -242,6 +267,33 @@ mod tests {
             !block.chars().any(|c| matches!(c as u32, 0x3000..=0x303f | 0x4e00..=0x9fff)),
             "{block}"
         );
+    }
+
+    /// 人类在新句柄 `human` 下看得到、分得清；历史记录里的旧作者 `you` 在渲染时
+    /// 归一成 `human`，不再和「你是 codex」里的第二人称撞车。
+    #[test]
+    fn the_human_is_rendered_as_human_even_for_legacy_messages() {
+        let messages = vec![
+            message(1, "claude", "接口改完了"),
+            message(2, "you", "把测试补一下"),
+            message(3, "human", "再看一眼"),
+        ];
+        let text = render_text(&cli_text::ZH, &messages);
+        assert!(text.contains("#2 human: 把测试补一下"), "{text}");
+        assert!(!text.contains(" you:"), "旧作者名不该原样露出来：{text}");
+
+        let roster = normalise_roster(&[
+            "claude".to_string(),
+            "you".to_string(),
+            "human".to_string(),
+            "codex".to_string(),
+        ]);
+        assert_eq!(roster, vec!["claude", "human", "codex"], "旧别名去重");
+
+        let block = prompt_block(&cli_text::ZH, "dev", "codex", &messages, &roster);
+        assert!(block.contains("#2 human:"), "{block}");
+        assert!(block.contains("claude, human, codex"), "{block}");
+        assert!(block.contains("human 是用户"), "名册要让模型知道 human 是谁：{block}");
     }
 
     /// 空地址必须回到空串：调用方用它判「有没有配过」。

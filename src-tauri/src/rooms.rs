@@ -1,4 +1,4 @@
-//! 聊天室（M2）：房间列表、线程读取、以及「只对 @you 计未读」。
+//! 聊天室（M2）：房间列表、线程读取、以及「只对 @human 计未读」。
 //!
 //! 和 `callme.rs` 同一套骨架（设置里的 Call Me 地址与令牌、同一个服务、同一份
 //! 轮询节奏），但**状态完全分开**：房间发言是另一个文件（`rooms.jsonl`）、另一
@@ -10,14 +10,14 @@
 //! 1. **拉取是一次请求，不是每个房间一次。** 服务端的 `seq` 跨房间全局单调，
 //!    所以 `GET /v1/chat/messages?after=N` 一次就把所有房间的新话拿回来 ——
 //!    房间可以很多，逐个拉会把一次 15 秒的轮询变成几十个请求。
-//! 2. **上灯只认 `@you`。** 灯是状态不是消息中心：房间里别人互相说话是常态，
+//! 2. **上灯只认 `@human`。** 灯是状态不是消息中心：房间里别人互相说话是常态，
 //!    每句都让灯长一格等于把「需要你看一眼」变成噪音。判据用的是和 CLI 取件
 //!    同一份 `mention::mentions`。
 //! 3. **已读游标按房间存、只前进。** `chat_read.json` 记 `room → last_read_seq`；
 //!    打开一个房间读到哪就标到哪，和留言的「展开即已读」同一个语义。
 
 use crate::config::CallMeConfig;
-use crate::mention::mentions;
+use crate::mention::{HUMAN_HANDLE, canonical_author, is_human_author, mentions_human};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,9 +27,10 @@ use std::time::Instant;
 /// 房间状态变化时广播给前端的事件名。前端字面量必须与之一致。
 pub const ROOMS_EVENT: &str = "signalhub://rooms";
 
-/// 房间里称呼人类的那个名字（`@you`）。**它同时是灯上未读的判据和提示词里的
-/// 规矩**，两处必须一致 —— 改了这里要同步 `cli_text` 里的 `chat_prompt_rules`。
-pub const HUMAN_HANDLE: &str = "you";
+// 房间里称呼人类的那个名字（`@human`）定义在 `mention::HUMAN_HANDLE`：它同时是
+// 灯上未读的判据和提示词里的规矩，两处必须一致。旧版叫 `you`，历史消息的作者与
+// `@you` 仍兼容（`mention::is_human_author` / `mentions_human`），界面与提示词
+// 展示时统一归一成 `human`。
 
 /// 内存里最多留多少条发言（跨房间合在一起）。和留言的 500 同一个数量级：
 /// 只负责「最近能看到的」，更久远的回服务器按房间翻。
@@ -54,7 +55,7 @@ pub struct RoomMessage {
     pub author: String,
     pub text: String,
     pub at_ms: u64,
-    /// 这一条有没有 @ 人类（`@you`）。
+    /// 这一条有没有 @ 人类（`@human`，旧的 `@you` 也算）。
     pub mentions_me: bool,
     /// 已撤回：正文已清空，界面显示「这条消息已撤回」占位。旧数据 / 旧服务端
     /// 没有这个字段时按 false 读。
@@ -157,7 +158,10 @@ pub fn poll_once(config: &CallMeConfig, state: &SharedRooms) -> Poll {
 
     let mut current = state.lock().expect("rooms state poisoned");
     match fetched {
-        Ok((messages, rooms)) => {
+        Ok((messages, mut rooms)) => {
+            for view in &mut rooms {
+                view.authors = normalise_authors(std::mem::take(&mut view.authors));
+            }
             let was_ok = current.ok;
             let before_len = current.messages.len();
             let before_first = current.messages.first().map(|m| m.seq);
@@ -216,6 +220,19 @@ pub fn merge_messages(cached: &mut Vec<RoomMessage>, incoming: &[RoomMessage]) {
     *cached = merged;
 }
 
+/// 房间概览的作者名册：旧别名 `you` 归一成 `human` 并去重（保持第一次出现的
+/// 顺序）。服务端名册是按原始作者去重的，改名前后的同一个人会在里面占两格。
+fn normalise_authors(authors: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(authors.len());
+    for author in authors {
+        let canonical = canonical_author(&author).to_string();
+        if !out.iter().any(|seen| seen == &canonical) {
+            out.push(canonical);
+        }
+    }
+    out
+}
+
 /// 记下这一拍打的是哪台服务器；地址变了就清缓存和已读游标。
 fn reorient(current: &mut RoomsState, base: &str) -> bool {
     if current.origin == base {
@@ -237,7 +254,7 @@ fn reorient(current: &mut RoomsState, base: &str) -> bool {
     had_data || had_origin
 }
 
-/// 灯上那格「聊」要显示的未读数：**只数 @you 且还没读的**。
+/// 灯上那格「聊」要显示的未读数：**只数 @human 且还没读的**。
 pub fn unread_mentions(state: &SharedRooms) -> usize {
     let current = state.lock().expect("rooms state poisoned");
     current
@@ -293,17 +310,18 @@ pub fn room_messages(
     })
 }
 
-/// `mentions_me` 的唯一算法：自己（`author == you`）说的话不算「@你」——
-/// 界面以用户身份发言时正文里就算写了 `@you` 也不该给自己点灯或记未读。
+/// `mentions_me` 的唯一算法：人类自己（作者是 `human`，或旧别名 `you`）说的话
+/// 不算「@你」—— 界面以用户身份发言时正文里就算写了 `@human` / `@you` 也不该
+/// 给自己点灯或记未读。
 fn mark_mentions(message: &mut RoomMessage) {
     message.mentions_me = !message.revoked
-        && message.author != HUMAN_HANDLE
-        && mentions(&message.text, HUMAN_HANDLE);
+        && !is_human_author(&message.author)
+        && mentions_human(&message.text);
 }
 
-/// 以用户身份（`you`）往房间说一句。
+/// 以用户身份（`human`）往房间说一句。
 ///
-/// 作者固定用 `HUMAN_HANDLE`：智能体回话时 `@you` 点名的就是这个身份，如果客户端
+/// 作者固定用 `HUMAN_HANDLE`：智能体回话时 `@human` 点名的就是这个身份，如果客户端
 /// 另起一个名字（比如电脑用户名）就对不上了。校验、限速都在服务端（和 CLI 同一条
 /// `POST /v1/chat/rooms/{room}/messages`），这里只把服务器的话翻回来。
 ///
@@ -350,8 +368,13 @@ pub fn send_message(
     Ok(message)
 }
 
-/// 撤回自己（`you`）的一条发言。正文由服务端清空并重写文件，这里同步把本机缓存
-/// 里那条抹掉正文、标上 `revoked` —— 不等下一拍轮询，界面立刻显示占位。
+/// 撤回自己（`human`，或旧消息的作者名 `you`）的一条发言。正文由服务端清空并
+/// 重写文件，这里同步把本机缓存里那条抹掉正文、标上 `revoked` —— 不等下一拍
+/// 轮询，界面立刻显示占位。
+///
+/// `author` 是界面传来的那条消息的真实作者：服务端要求撤回请求里的 `author`
+/// 与消息一致，改名前的老消息作者是 `you`，不能一律用 `human` 去撤。只接受
+/// 人类别名，传别的名字按 `human` 处理（不会借这个口子撤别人的话）。
 ///
 /// `seq` 不变：已读游标、分页 / 合并都按它对齐。找不到缓存也没关系（例如翻到的
 /// 老历史不在最近 600 条里），界面拿传入的 `seq` 自己把那一条换成占位。
@@ -360,6 +383,7 @@ pub fn revoke_message(
     state: &SharedRooms,
     room: &str,
     seq: u64,
+    author: Option<&str>,
 ) -> Result<(), String> {
     if !config.enabled() {
         return Err("还没有配置 Call Me 服务器：设置 → 连接 → Call Me".to_string());
@@ -368,9 +392,13 @@ pub fn revoke_message(
     if room.is_empty() {
         return Err("没有选中房间".to_string());
     }
+    let author = author
+        .map(str::trim)
+        .filter(|author| is_human_author(author))
+        .unwrap_or(HUMAN_HANDLE);
     let base = crate::callme::endpoint(&config.url);
     let url = room_revoke_url(&base, room, seq);
-    let payload = serde_json::json!({ "author": HUMAN_HANDLE }).to_string();
+    let payload = serde_json::json!({ "author": author }).to_string();
     let (status, raw) = crate::callme::http_post_checked(&url, &config.token, &payload)?;
     if !(200..300).contains(&status) {
         return Err(post_error_message(status, &raw));
@@ -492,10 +520,11 @@ fn parse_sent_seq(raw: &str) -> Result<u64, String> {
 }
 
 /// 刚发出去的那条：并进缓存（去重、按统一规则算 `mentions_me`）、房间概览改到
-/// 最新（条数 +1、最新 seq / 时间、作者名册补上 `you`），再按最近活跃排序
+/// 最新（条数 +1、最新 seq / 时间、作者名册补上 `human`），再按最近活跃排序
 /// （和服务端 `rooms_view` 同一套倒序）。
 fn remember_sent(current: &mut RoomsState, message: &RoomMessage) {
     merge_messages(&mut current.messages, std::slice::from_ref(message));
+    let author = canonical_author(&message.author).to_string();
     match current.rooms.iter_mut().find(|room| room.room == message.room) {
         Some(room) => {
             room.total += 1;
@@ -503,12 +532,9 @@ fn remember_sent(current: &mut RoomsState, message: &RoomMessage) {
                 room.last_seq = message.seq;
                 room.last_at_ms = message.at_ms;
             }
-            if !room
-                .authors
-                .iter()
-                .any(|author| author == &message.author)
-            {
-                room.authors.push(message.author.clone());
+            room.authors = normalise_authors(std::mem::take(&mut room.authors));
+            if !room.authors.iter().any(|seen| seen == &author) {
+                room.authors.push(author);
             }
         }
         None => current.rooms.push(RoomView {
@@ -516,7 +542,7 @@ fn remember_sent(current: &mut RoomsState, message: &RoomMessage) {
             total: 1,
             last_seq: message.seq,
             last_at_ms: message.at_ms,
-            authors: vec![message.author.clone()],
+            authors: vec![author],
         }),
     }
     current.rooms.sort_by_key(|room| std::cmp::Reverse(room.last_seq));
@@ -703,9 +729,9 @@ mod tests {
         }));
         // 没算过 mentions_me：先按共享判据算一遍（merge 会做这件事）
         for m in &mut shared.lock().unwrap().messages {
-            m.mentions_me = mentions(&m.text, HUMAN_HANDLE);
+            mark_mentions(m);
         }
-        assert_eq!(unread_mentions(&shared), 2, "只数 @you 的两条");
+        assert_eq!(unread_mentions(&shared), 2, "只数旧写法 @you 的两条");
 
         let dir = std::env::temp_dir().join(format!("sh-rooms-mark-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -887,8 +913,8 @@ mod tests {
 
     #[test]
     fn post_url_encodes_room_and_reads_server_errors() {
-        // 前端 `SELF_AUTHOR` 必须与这里一致，否则智能体回话 @you 就点不到人
-        assert_eq!(HUMAN_HANDLE, "you");
+        // 前端 `SELF_AUTHOR` 必须与这里一致，否则智能体回话 @human 就点不到人
+        assert_eq!(HUMAN_HANDLE, "human");
         assert_eq!(
             room_post_url("http://127.0.0.1:43877", "dev"),
             "http://127.0.0.1:43877/v1/chat/rooms/dev/messages"
@@ -962,5 +988,36 @@ mod tests {
         let json = serde_json::to_value(&full).unwrap();
         assert_eq!(json["has_older"], true);
         assert_eq!(json["messages"].as_array().unwrap().len(), THREAD_PAGE);
+    }
+
+    #[test]
+    fn human_handle_is_a_noun_while_legacy_you_still_works() {
+        // 新写法：作者是 human、点名 @human
+        let mut asked = message(1, "dev", "claude", "@human 帮看下");
+        mark_mentions(&mut asked);
+        assert!(asked.mentions_me);
+
+        // 人类自己发的消息不算 @人类（不管是新作者名还是旧别名）
+        for author in ["human", "you"] {
+            let mut mine = message(2, "dev", author, "@human @you 自言自语");
+            mark_mentions(&mut mine);
+            assert!(!mine.mentions_me, "{author} 自己说的不点灯");
+        }
+
+        // 旧消息：旧作者名 + 正文 @you，历史未读不断档
+        let mut legacy = message(3, "dev", "claude", "@you 看一下");
+        mark_mentions(&mut legacy);
+        assert!(legacy.mentions_me);
+
+        // 归一化：两个旧别名/新名字在同一间房里只算一个人
+        assert_eq!(
+            normalise_authors(vec!["you".into(), "claude".into(), "human".into()]),
+            vec!["human".to_string(), "claude".to_string()]
+        );
+        assert_eq!(
+            canonical_author("you"),
+            "human",
+            "展示与比较都按 canonical 走"
+        );
     }
 }

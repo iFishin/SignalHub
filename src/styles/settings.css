@@ -3058,7 +3058,7 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   white-space: nowrap;
 }
 
-/* 只显示 @you 的未读数（和灯上、左栏同一个判据）：浅强调底的小胶囊 + 圆点，
+/* 只显示 @human 的未读数（和灯上、左栏同一个判据）：浅强调底的小胶囊 + 圆点，
    不做实心色块 —— 它是「有几条点名」，不是按钮。 */
 .settings .chat-room-mention {
   display: inline-flex;
@@ -3084,8 +3084,8 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   background: var(--accent);
 }
 
-/* 普通未读（非 @you）：灰色小胶囊，和强调色的 @you 胶囊分层 —— 它只提示
-   「这间房有新话」，不抢灯和页签上的 @you 数字。 */
+/* 普通未读（非 @human）：灰色小胶囊，和强调色的 @human 胶囊分层 —— 它只提示
+   「这间房有新话」，不抢灯和页签上的 @human 数字。 */
 .settings .chat-room-unread {
   flex: none;
   margin-left: auto;
@@ -3445,7 +3445,7 @@ input[type="color"].style-swatch::-webkit-color-swatch {
   white-space: nowrap;
 }
 
-/* 被 @you 点名的那句话：头像换成强调色浅底、作者名用强调色，再加一枚小标签 ——
+/* 被 @human 点名的那句话：头像换成强调色浅底、作者名用强调色，再加一枚小标签 ——
    卡片整体仍是同一张 `--card`，不靠整块高亮。 */
 .settings .chat-msg[data-mentions] .chat-msg-avatar {
   background: var(--accent-soft);

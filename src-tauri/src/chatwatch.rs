@@ -31,8 +31,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatMessage;
+use crate::mention::{canonical_author, mentions};
 use crate::cli_text::{fill, CliText};
-use crate::mention::mentions;
 
 /// 游标文件名。落 `config::data_dir()` 下，和 `spool.jsonl` 同一个目录。
 pub const CURSOR_FILE: &str = "chat-cursors.json";
@@ -362,7 +362,11 @@ pub fn take_text(t: &CliText, room: &str, me: &str, messages: &[ChatMessage]) ->
     for message in messages {
         out.push_str(&fill(
             t.chat_line,
-            &[&message.seq.to_string(), &message.author, &message.one_line(240)],
+            &[
+                &message.seq.to_string(),
+                canonical_author(&message.author),
+                &message.one_line(240),
+            ],
         ));
         out.push('\n');
     }

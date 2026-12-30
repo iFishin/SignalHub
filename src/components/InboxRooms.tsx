@@ -7,6 +7,7 @@ import {
   dayLabelOf,
   latestMessagesByRoom,
   mentionsInRoom,
+  normalizeAuthor,
   readLastRoom,
   rememberLastRoom,
   unreadInRoom,
@@ -27,7 +28,7 @@ import { InboxServerEmpty } from "./InboxServerEmpty";
  * 所以做成**两级**——先房间列表，点进去看线程，返回键回列表。直接塞两栏会把
  * 房间名和正文都挤成省略号。
  *
- * 精确到「@you」的未读和设置页、灯上、左栏同一条判据（`mentionsInRoom`），
+ * 精确到「@human」的未读和设置页、灯上、左栏同一条判据（`mentionsInRoom`），
  * 普通房间闲聊只在列表里显示条数/预览，不点亮任何未读标记。
  */
 
@@ -140,9 +141,9 @@ export function InboxRooms({
     })();
   };
 
-  const recall = (seq: number) => {
+  const recall = (seq: number, author: string) => {
     if (!window.confirm(r.revokeConfirm)) return;
-    void revokeMessage(seq);
+    void revokeMessage(seq, author);
   };
 
   const emptyState = (label: string, detail?: string, action?: string) => (
@@ -204,10 +205,11 @@ export function InboxRooms({
     : undefined;
   const memberAuthors = selected
     ? [
-        ...new Set([
-          ...(selectedSummary?.authors ?? []),
-          ...thread.map((message) => message.author),
-        ]),
+        ...new Set(
+          [...(selectedSummary?.authors ?? []), ...thread.map((message) => message.author)].map(
+            normalizeAuthor,
+          ),
+        ),
       ]
     : [];
   const selectedTotal = selectedSummary?.total ?? thread.length;
@@ -247,7 +249,7 @@ export function InboxRooms({
               {memberAuthors.slice(0, 3).map((author) => (
                 <span
                   key={author}
-                  className={`inbox-chat-member ${toneClass(author)}`}
+                  className={`inbox-chat-member ${toneClass(normalizeAuthor(author))}`}
                   title={authorLabel(author, r.selfName)}
                 >
                   {initialOf(authorLabel(author, r.selfName))}
@@ -321,7 +323,7 @@ export function InboxRooms({
                         data-revoked={message.revoked || undefined}
                       >
                         <span
-                          className={`inbox-chat-avatar ${toneClass(message.author)}`}
+                          className={`inbox-chat-avatar ${toneClass(normalizeAuthor(message.author))}`}
                           aria-hidden="true"
                         >
                           {initialOf(authorLabel(message.author, r.selfName))}
@@ -356,7 +358,7 @@ export function InboxRooms({
                                 type="button"
                                 className="inbox-chat-revoke"
                                 disabled={revokingSeq === message.seq}
-                                onClick={() => recall(message.seq)}
+                                onClick={() => recall(message.seq, message.author)}
                               >
                                 {revokingSeq === message.seq
                                   ? r.revoking
@@ -471,7 +473,7 @@ export function InboxRooms({
                   {latest && (
                     <span className="inbox-room-preview">
                       <span
-                        className={`inbox-room-author ${toneClass(latest.author)}`}
+                        className={`inbox-room-author ${toneClass(normalizeAuthor(latest.author))}`}
                       >
                         {authorLabel(latest.author, r.selfName)}
                       </span>

@@ -2101,7 +2101,7 @@ export function SettingsPanel({ snapshot }: Props) {
     callmeState?.read ?? {},
   );
   // 聊天室同理：房间列表和左栏「聊天室」页签的红点看同一份状态。灯上只数
-  // @you 未读，页签也守同一个判据（见 `mentionUnread` 的说明）。
+  // @human 未读，页签也守同一个判据（见 `mentionUnread` 的说明）。
   const { state: roomsState, refresh: refreshRooms } = useRooms();
   const roomsUnread = mentionUnread(
     roomsState?.messages ?? [],

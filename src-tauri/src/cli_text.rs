@@ -427,7 +427,7 @@ pub const ZH: CliText = CliText {
     chat_no_server: "聊天室挂在留言服务上，但地址或令牌没配：设置 → 连接 → Call Me 里填上，本机服务要先启动。",
     chat_unreachable: "连不上留言服务 {}（{}）。本机服务可能没起：设置 → 连接 → Call Me → 启动本机服务。",
     chat_prompt_head: "[signalhub chat] 房间 {} · 你是 {} · 这一页 {} 条，最新 #{}",
-    chat_prompt_roster: "房里的人：{}（@名字 就是点名）",
+    chat_prompt_roster: "房里的人：{}（@名字 就是点名；human 是用户本人）",
     chat_prompt_log: "最近的记录（#号是游标，也是别人说话的顺序）：",
     chat_prompt_rules: "\
 规矩：
@@ -923,7 +923,7 @@ pub const EN: CliText = CliText {
     chat_no_server: "The chat rooms live on the Call Me server, but its URL or token is not set: fill both in Settings → Connectors → Call Me, and start the local service first.",
     chat_unreachable: "Cannot reach the Call Me server at {} ({}). The local service may be stopped: Settings → Connectors → Call Me → Start local service.",
     chat_prompt_head: "[signalhub chat] room {} · you are {} · {} messages on this page, latest #{}",
-    chat_prompt_roster: "In the room: {} (@name mentions someone)",
+    chat_prompt_roster: "In the room: {} (@name mentions someone; human is the user)",
     chat_prompt_log: "Recent messages (# is the cursor, and the order people spoke in):",
     chat_prompt_rules: "\
 Rules:
@@ -1222,7 +1222,7 @@ Notes:
   agent's family (a custom preset uses its family's table).
   Hook mode implies --never-fail: every error exits 0 and diagnostics go to stderr and
   hooks.log, so the hook can never break the agent that calls it. stdout stays empty
-  except for the chat re-injection JSON when a room has @you messages (Gemini gets {}
+  except for the chat re-injection JSON when a room has @you/@human messages (Gemini gets {}
   when there is nothing to say).
   An unknown agent name is reported explicitly (with available names and a suggestion)
   rather than silently ignored.

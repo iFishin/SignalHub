@@ -76,7 +76,17 @@ export function useApprovals(enabled = true): {
     // 只靠事件的话那一刻会漏掉已经挂着的那一条。
     refresh();
     const unlisten = listen(APPROVALS_EVENT, refresh);
+    // 重新显形时补拉一次：睡眠 / 锁屏期间 webview 会被降频，过期事件的广播可能
+    // 丢掉 —— 不补拉的话醒来后灯上还挂着早就过期、点了也没反应的气泡。
+    // 和 `useSignal` 听同一对事件（`focus` + `visibilitychange`）。
+    const onMaybeShown = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onMaybeShown);
+    window.addEventListener("focus", onMaybeShown);
     return () => {
+      document.removeEventListener("visibilitychange", onMaybeShown);
+      window.removeEventListener("focus", onMaybeShown);
       unlisten.then((off) => off());
     };
   }, [refresh, enabled]);
@@ -89,12 +99,19 @@ export function useApprovals(enabled = true): {
         // Rust 那边是 `Option<String>`：给 `null` 比给 `undefined` 稳
         reason: reason ?? null,
         custom: custom ?? null,
-      })
-        // 失败**不改本地列表**：超时那条 Rust 会推一次变化，界面跟着就没了；
-        // 而「看不全不能放行」那种拒绝是立刻返回的，列表本来就该还在。
-        .catch((err) => console.error("decide_approval 失败", err));
+      }).catch((err) => {
+        // 失败多半是「没有这一条了」（刚超时 / 被同会话的新请求顶掉）。
+        // **失败要重新拉一次列表**：不拉的话那条气泡会一直画在灯上、点多少次都
+        // 没反应，只能重启应用 —— 用户报的就是这个。Rust 那边过期会广播一次
+        // 变化，这里是兜一道：万一那次广播错过了（休眠、事件恰好在窗口隐藏时发），
+        // 这一下也能把陈旧的条目清掉。
+        // 「看不全不能放行」那种拒绝不需要刷新（条目还在、状态本来就没变），
+        // 重拉一次得到的也是同一份列表，没有副作用。
+        console.error("decide_approval 失败", err);
+        refresh();
+      });
     },
-    [],
+    [refresh],
   );
 
   return { approvals, decide };

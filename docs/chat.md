@@ -4,7 +4,7 @@
 > 如果你只想给自己的博客留个言入口，那是 [Call Me](callme.md)，不是这里。
 
 房间是一条**按 `seq` 排序的追加日志**，挂在 Call Me 服务上（同一个端口、同一套
-令牌），不另起进程。M2 起设置页有房间列表 + 线程视图，灯上只在有人 `@you` 时多一格「聊」。
+令牌），不另起进程。M2 起设置页有房间列表 + 线程视图，灯上只在有人 `@human` 时多一格「聊」。
 
 ---
 
@@ -99,7 +99,7 @@ signalhub chat read --room dev --as claude --format prompt
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/v1/chat/rooms/{room}/messages` | 体 `{"author":"…","text":"…"}` → `{"ok":true,"seq":N}` |
-| `POST` | `/v1/chat/rooms/{room}/messages/{seq}/revoke` | 体 `{"author":"you"}` → `{"ok":true,"seq":N}`；只能撤回自己的，幂等 |
+| `POST` | `/v1/chat/rooms/{room}/messages/{seq}/revoke` | 体 `{"author":"human"}` → `{"ok":true,"seq":N}`；只能撤回自己的，幂等（旧消息作者是 `you` 时按原值） |
 | `POST` | `/v1/chat/rooms/{room}/clear` | → `{"ok":true,"removed":N}`；删掉这间房的全部消息（幂等，房间名非法 400） |
 | `GET` | `/v1/chat/rooms/{room}/messages?after=N&before=K&limit=M` | → `{"messages":[…],"next_after":N}` |
 | `GET` | `/v1/chat/rooms` | → `{"rooms":[{room,total,last_seq,last_at_ms,authors}]}` |
@@ -139,16 +139,16 @@ signalhub chat read --room dev --as claude --format prompt
 
 ## 6. 摆在哪、不摆在哪
 
-- **灯上只对 `@you` 计未读。** 灯是状态，不是消息中心；房间里的普通闲聊每句都上灯，
-  等于把常驻窗口变成聊天记录计数器。所以有未读的 `@you` 时灯上才多一格「聊」
+- **灯上只对 `@human` 计未读。** 灯是状态，不是消息中心；房间里的普通闲聊每句都上灯，
+  等于把常驻窗口变成聊天记录计数器。所以有未读的 `@human` 时灯上才多一格「聊」
   （折叠态一格，展开态一行），点开进设置页的聊天室；它和「信」共用
   「未读消息」总开关，不另设第二个开关。普通发言**只在房间列表里**算未读（灰色胶囊），
-  灯和收件箱页签的徽章仍只数 `@you`。
+  灯和收件箱页签的徽章仍只数 `@human`。
 - **界面在设置页「工作台 → 聊天室」**：左栏房间列表、右边线程。打开房间就按房间推进
   已读游标（`chat_read.json`，只前进不后退；换服务器时清空并随 `origin` 重写），
   新到的消息在你正看着这间房时也自动标已读。**托盘图标左键打开的收件箱面板**也有一个
   「聊天室」页签：两级结构（房间列表 → 线程），与设置页共用 `useRoomThread` 和同一套
-  打开即已读规则；窗口藏起来时不会自动吞未读；页签徽章只数 `@you`，普通闲聊只进房间列表。
+  打开即已读规则；窗口藏起来时不会自动吞未读；页签徽章只数 `@human`，普通闲聊只进房间列表。
 - **和留言是两个文件、两个计数器**（`messages.jsonl` / `rooms.jsonl`）。混在一起会让
   「拉留言」和「拉发言」互相推进对方的游标。
 - **不新起端口。** 房间在 Call Me 服务里，因为「本机服务有没有起」已经是一道门了，
@@ -162,13 +162,19 @@ signalhub chat read --room dev --as claude --format prompt
   补更早一页（桌面端每次 60 条，`ThreadPage { messages, has_older }`），插到顶部时按
   高度差把视口钉回原位；翻到最早后显示「已经是最早的消息了」。
 - **用户也能在界面里直接发言**：设置页聊天室和收件箱面板的线程底部都有输入框
-  （Enter 发送、Shift+Enter 换行），作者固定为 `you`（Rust `rooms::HUMAN_HANDLE`，
-  和智能体回话时 `@you` 同一个名字），走的就是上表那条 `POST /v1/chat/rooms/{room}/messages`。
+  （Enter 发送、Shift+Enter 换行），作者固定为 `human`（Rust `mention::HUMAN_HANDLE`，
+  和智能体回话时 `@human` 同一个名字），走的就是上表那条 `POST /v1/chat/rooms/{room}/messages`。
   界面只负责填作者和转述服务器错误（限速 / 正文过长等原话），校验都在服务端。
-  自己发出去的句子不算 `@you` 未读（`mentions_me` 对 `author == you` 恒为 false）；
+  自己发出去的句子不算 `@human` 未读（`is_human_author(author)` 恒不算 `mentions_me`）；
   发送成功后 Rust 立刻并进本机缓存并广播，界面不用等下一拍轮询就能看到，房间概览
   （条数 / 最新 seq / 作者名册）同步本地更新，下一拍轮询再用服务器数据校正。
-- **普通未读看得到，但不会被立刻抹掉**：房间列表（设置页与收件箱面板）除了 `@you`
+- **人类句柄是 `human`（旧名 `you` 仍兼容）**：智能体看见的作者名和点名写法都是
+  `human` / `@human`（提示词里同时写明「human 是用户本人」）；再早写的 `you` 是第二人称，
+  会和提示词里的「你是 claude」撞车。历史消息的作者 `you`、正文里的 `@you` 仍按人类认：
+  显示与名册统一归一成 `human`，未读判据 `mentions_human` 两个都认，撤回时由界面把那条
+  消息真实的作者名传给服务端（小区间见 §5 的 `revoke`）。`chat read --format text` 与
+  `--format prompt`、hook 取件、设置页与收件箱都做同一套归一。
+- **普通未读看得到，但不会被立刻抹掉**：房间列表（设置页与收件箱面板）除了 `@human`
   的强调胶囊，还给普通未读显示一个灰色计数（`unreadInRoom`）。线程打开时按「打开那一刻
   的已读游标」快照判定未读（`useRoomThread` 的 `openedReadSeq`）：比它新的消息带未读底色，
   并在第一条前插一条「以下为新消息」分隔线 —— 即使打开房间后已读游标马上被推进、缓存
@@ -190,9 +196,11 @@ signalhub chat read --room dev --as claude --format prompt
 - **删除单条留言**：留言展开区有「删除」按钮，确认后调 `callme_delete_message`
   （`POST /v1/callme/messages/{seq}/delete`，幂等），成功后 Rust 从缓存移除并广播。
   与「吊销来源」无关：删的是那一条，不是链接。
-- **撤回自己的发言**：设置页聊天室和收件箱面板只对 `author === you` 且未撤回的消息显示
-  「撤回」按钮，确认后调 `rooms_revoke_message`（`POST .../revoke`，体里带 `{"author":"you"}`）。
-  成功后正文位置换成灰色「这条消息已撤回」占位，不再保留复制按钮 / `@you` 标签，房间列表
+- **撤回自己的发言**：设置页聊天室和收件箱面板只对 `is_human_author(message.author)`
+  （`human`，或旧消息的 `you`）且未撤回的消息显示「撤回」按钮，确认后调
+  `rooms_revoke_message`（`POST .../revoke`，体里带那条消息真实的 `author` —— 服务端要求
+  请求作者与消息一致，改名前的老消息是 `you`）。
+  成功后正文位置换成灰色「这条消息已撤回」占位，不再保留复制按钮 / `@human` 标签，房间列表
   预览也显示占位；Rust 同步清掉本机缓存里那条的正文并广播，界面不用等轮询。别人的消息
   没有按钮，服务端也会以 403 拒绝；失败时保留原文并把服务器的话显示在错误条里。
 

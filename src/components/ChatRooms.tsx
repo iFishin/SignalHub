@@ -7,6 +7,7 @@ import {
   dayLabelOf,
   latestMessagesByRoom,
   mentionsInRoom,
+  normalizeAuthor,
   readLastRoom,
   rememberLastRoom,
   unreadInRoom,
@@ -25,12 +26,12 @@ import { PageHeader } from "./settings/SettingsPage";
  *
  * 阅读语义和「留言」页同一条：**打开房间就把里面的新话标为已读**，不要求再点
  * 「标为已读」。区别在于已读游标按房间存（Rust `chat_read.json`），而灯上只数
- * `@you` 未读 —— 这一页把房间级未读和 @you 未读分开显示，不把日常闲聊变成打扰。
+ * `@human` 未读 —— 这一页把房间级未读和 @human 未读分开显示，不把日常闲聊变成打扰。
  *
  * 线程按聊天软件的样子滚（逻辑在 `useThreadScroll`，和收件箱面板共用）：点开房间
  * 直接落在最新一条；往上翻之后来了新消息不抢滚动位置，而是给一枚「N 条新消息 ↓」
  * 按钮；滑到顶部再按 `before` 补一页老历史，插进顶部时视口钉在原地。线程底部有
- * 发言框，消息以用户身份（`you`）发出去 —— 智能体回话时的 `@you` 就是叫你。
+ * 发言框，消息以用户身份（`human`）发出去 —— 智能体回话时的 `@human` 就是叫你。
  */
 
 interface Props {
@@ -141,7 +142,7 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
 
   const recall = (message: ChatRoomMessage) => {
     if (!window.confirm(r.revokeConfirm)) return;
-    void revokeMessage(message.seq);
+    void revokeMessage(message.seq, message.author);
   };
 
   const header = (
@@ -215,7 +216,13 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
     : undefined;
   const selectedTotal = selectedSummary?.total ?? thread.length;
   const memberAuthors = selected
-    ? [...new Set([...(selectedSummary?.authors ?? []), ...thread.map((message) => message.author)])]
+    ? [
+        ...new Set(
+          [...(selectedSummary?.authors ?? []), ...thread.map((message) => message.author)].map(
+            normalizeAuthor,
+          ),
+        ),
+      ]
     : [];
 
   return (
@@ -285,7 +292,7 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                     {latest && (
                       <span className="chat-room-preview">
                         <span
-                          className={`chat-room-preview-author ${toneClass(latest.author)}`}
+                          className={`chat-room-preview-author ${toneClass(normalizeAuthor(latest.author))}`}
                         >
                           {authorLabel(latest.author, r.selfName)}
                         </span>
@@ -352,7 +359,7 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                     {memberAuthors.slice(0, 4).map((author) => (
                       <span
                         key={author}
-                        className={`chat-member ${toneClass(author)}`}
+                        className={`chat-member ${toneClass(normalizeAuthor(author))}`}
                         title={authorLabel(author, r.selfName)}
                       >
                         {initialOf(authorLabel(author, r.selfName))}
@@ -428,7 +435,7 @@ export function ChatRooms({ m, state, refresh, goCallMe, now }: Props) {
                           data-revoked={message.revoked || undefined}
                         >
                           <span
-                            className={`chat-msg-avatar ${toneClass(message.author)}`}
+                            className={`chat-msg-avatar ${toneClass(normalizeAuthor(message.author))}`}
                             aria-hidden="true"
                           >
                             {initialOf(authorLabel(message.author, r.selfName))}

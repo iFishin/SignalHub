@@ -994,7 +994,7 @@ html[data-window="inbox"] body {
   white-space: nowrap;
 }
 
-/* 只显示 @you 未读（和灯上、设置左栏同判据）：深色底上的浅蓝胶囊。 */
+/* 只显示 @human 未读（和灯上、设置左栏同判据）：深色底上的浅蓝胶囊。 */
 .inbox-room-mention {
   display: inline-flex;
   flex: none;
@@ -1019,7 +1019,7 @@ html[data-window="inbox"] body {
   background: #6b9bff;
 }
 
-/* 普通未读（非 @you）：不点亮的灰边胶囊，和蓝色 @you 胶囊分层。 */
+/* 普通未读（非 @human）：不点亮的灰边胶囊，和蓝色 @human 胶囊分层。 */
 .inbox-room-unread {
   flex: none;
   margin-left: auto;

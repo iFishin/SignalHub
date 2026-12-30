@@ -62,7 +62,7 @@ pub fn router(state: AppState) -> Router {
         // 一份数据目录、一套令牌 —— 分成两个进程等于把「本机服务有没有起」这件事
         // 变成两道。路径里带 `chat` 前缀，是为了将来 M2 的界面能用同一套路由。
         .route("/v1/chat/rooms", get(list_rooms))
-        // 所有房间合在一起按全局 seq 拉。给 app 轮询「有没有人 @you」用 ——
+        // 所有房间合在一起按全局 seq 拉。给 app 轮询「有没有人 @human」用 ——
         // 房间可以很多，逐个 `GET /rooms/{room}/messages` 会把一次轮询变成几十个请求。
         .route("/v1/chat/messages", get(list_chat_messages))
         .route(

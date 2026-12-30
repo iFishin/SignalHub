@@ -2782,7 +2782,9 @@ fn chat_roster(endpoint: &ChatEndpoint, room: &str) -> Vec<String> {
                 .rooms
                 .into_iter()
                 .find(|entry| entry.room == room)
-                .map(|entry| entry.authors)
+                // 旧消息里的作者 `you` 归一到 `human` 并去重，模型看到的是一份
+                // 不含第二人称的干净名册
+                .map(|entry| chat::normalise_roster(&entry.authors))
         })
         .unwrap_or_default()
 }

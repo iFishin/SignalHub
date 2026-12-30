@@ -2,17 +2,30 @@
  * 聊天室（M2）的线上类型与纯函数。
  *
  * 类型与 Rust 侧 `src-tauri/src/rooms.rs` 的 `RoomsState` / `RoomMessage` /
- * `RoomView` 一一对应（snake_case）。`@you` 的识别在 Rust 那边算好放在
+ * `RoomView` 一一对应（snake_case）。`@human` 的识别在 Rust 那边算好放在
  * `mentions_me` 上 —— 这里不再实现一遍边界规则，两处各写一套迟早会对不上。
  */
 
 import type { Messages } from "./i18n";
 
 /**
- * 界面以用户身份发言时用的作者名。**必须与 Rust `rooms::HUMAN_HANDLE` 一致**：
- * 智能体回话用 `@you` 点名人类，客户端另起一个名字（比如电脑用户名）就对不上了。
+ * 界面以用户身份发言时用的作者名。**必须与 Rust `mention::HUMAN_HANDLE` 一致**：
+ * 智能体回话用 `@human` 点名人类，客户端另起一个名字（比如电脑用户名）就对不上了。
  */
-export const SELF_AUTHOR = "you";
+export const SELF_AUTHOR = "human";
+
+/** 旧版的人类句柄（改名前叫 `you`）：历史消息的作者、正文里的 `@you` 仍按人类认。 */
+export const LEGACY_SELF_AUTHOR = "you";
+
+/** 作者名是不是人类（新句柄 `human` 或旧别名 `you`）。 */
+export function isSelfAuthor(author: string): boolean {
+  return author === SELF_AUTHOR || author === LEGACY_SELF_AUTHOR;
+}
+
+/** 展示 / 比较用的规范作者名：旧别名归一成 `human`，其余原样。 */
+export function normalizeAuthor(author: string): string {
+  return author === LEGACY_SELF_AUTHOR ? SELF_AUTHOR : author;
+}
 
 /** 服务端 `CALLME_MAX_TEXT` 的默认上限。输入框只在接近它时显示计数，真正的校验仍在服务端。 */
 export const CHAT_MAX_TEXT = 4000;
@@ -68,9 +81,9 @@ export function dayLabelOf(
   return r.dayLabel(month, day);
 }
 
-/** 展示用的作者名：自己发的那条显示成界面语言的「你 / You」，其余原样。 */
+/** 展示用的作者名：自己发的那条（含改名前的老消息 `you`）显示成界面语言的「你 / You」，其余原样。 */
 export function authorLabel(author: string, selfLabel: string): string {
-  return author === SELF_AUTHOR ? selfLabel : author;
+  return isSelfAuthor(author) ? selfLabel : author;
 }
 
 export interface ChatRoomMessage {
@@ -79,18 +92,18 @@ export interface ChatRoomMessage {
   author: string;
   text: string;
   at_ms: number;
-  /** 这一条有没有 @ 人类（`@you`），Rust 用共享的 `mention::mentions` 算的。 */
+  /** 这一条有没有 @ 人类（`@human`，旧的 `@you` 也算），Rust 用 `mention::mentions_human` 算的。 */
   mentions_me: boolean;
   /** 已撤回：正文已清空，界面用占位替换。旧服务端 / 旧缓存没有这个字段时为 false。 */
   revoked?: boolean;
 }
 
 /**
- * 这条消息能不能由界面发起撤回：**只能撤回自己（`you`）的、还没撤回的**。
- * 服务端会再校验一次 author（同一条口径），这里控的是按钮出不出来。
+ * 这条消息能不能由界面发起撤回：**只能撤回自己（`human`，或改名前的 `you`）的、
+ * 还没撤回的**。服务端会再校验一次 author（同一条口径），这里控的是按钮出不出来。
  */
 export function canRevoke(message: ChatRoomMessage): boolean {
-  return message.author === SELF_AUTHOR && !message.revoked;
+  return isSelfAuthor(message.author) && !message.revoked;
 }
 
 export interface ChatRoomSummary {
@@ -124,7 +137,7 @@ export function roomReadOf(read: Record<string, number>, room: string): number {
 }
 
 /**
- * 某个房间的未读条数（**所有**没读过的，不只 @you —— 房间列表里那颗点用）。
+ * 某个房间的未读条数（**所有**没读过的，不只 @human —— 房间列表里那颗点用）。
  * 判据与 Rust `unread_mentions` 同样的 `seq > 该房间游标`。
  *
  * 依赖 `state.messages`（跨房间最近 600 条）—— 更早的消息不在缓存里，所以这里
@@ -141,7 +154,7 @@ export function unreadInRoom(
 }
 
 /**
- * 灯上/左栏那格要显示的未读数：**只数 @you 且还没读的**。
+ * 灯上/左栏那格要显示的未读数：**只数 @human 且还没读的**。
  * 判据必须和 Rust `rooms::unread_mentions` 逐字一致 —— 灯上数 2、页签数 3
  * 会让人以为有一个数字是假的。
  */
@@ -154,7 +167,7 @@ export function mentionUnread(
   ).length;
 }
 
-/** 一间房里还没读的 @you 条数（房间列表那枚小点/数字用）。 */
+/** 一间房里还没读的 @human 条数（房间列表那枚小点/数字用）。 */
 export function mentionsInRoom(
   messages: ChatRoomMessage[],
   read: Record<string, number>,

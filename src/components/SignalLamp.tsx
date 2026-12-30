@@ -90,7 +90,7 @@ interface Props {
    */
   mailUnread?: number;
   /**
-   * 房间里 **@you** 的未读条数。0 = 不画那一格。
+   * 房间里 **@human** 的未读条数。0 = 不画那一格。
    *
    * 和 `mailUnread` 同一套纪律与同一份几何预算：只在主灯上、共用
    * `lamp_show_mail` 开关、只数点名人类的未读（普通发言不上灯，否则灯会成为
@@ -755,12 +755,12 @@ export function SignalLamp({
     </button>
   );
 
-  // ---- 房间 @you 未读（聊天室）---------------------------------------------
+  // ---- 房间 @human 未读（聊天室）---------------------------------------------
   //
   // 和「信」共用同一套三条纪律（不取状态色、不闪、形状是气泡而不是状态形状），
   // 所以它读起来是「有人点名找你」而不是「某个组在等你」。
   //
-  // **只数 @you**：`chatUnread` 是 Rust `rooms::unread_mentions` 的结果，普通
+  // **只数 @human**：`chatUnread` 是 Rust `rooms::unread_mentions` 的结果，普通
   // 聊天不计。几何也多一格 / 多一行，所以这里画不画必须和 `chatUnread > 0`
   // 是同一个判断 —— 差一格就会被窗口裁掉。
   const chat = chatUnread > 0;

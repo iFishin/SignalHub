@@ -3169,7 +3169,7 @@ impl Settings {
         self.window_size_with_extras(signs, usize::from(mail))
     }
 
-    /// 展开态窗口尺寸，外带额外行（未读留言 / 房间 @you 各占一行）。折叠态走
+    /// 展开态窗口尺寸，外带额外行（未读留言 / 房间 @human 各占一行）。折叠态走
     /// [`Settings::folded_size`] 的 `badges`。
     ///
     /// `extras` 最多两行（信、聊各一），所以额外高度就是「多出几块牌」；

@@ -111,6 +111,9 @@ notify-rust = "4.18"
 # 展示模式在 macOS 上要「藏起 Dock 与菜单栏」。这件事 tao 不管：它连
 # `presentationOptions` 都没碰过，而 `set_fullscreen` 会被译成 `toggleFullScreen:`
 # 另开一个 Space（见 `stage.rs` 模块头）。所以这一层直接调 AppKit。
+# `NSWindow` 是给灯窗用的：`set_visible_on_all_workspaces` 只加 `CanJoinAllSpaces`，
+# 还要补 `Stationary | FullScreenAuxiliary`，并在「显示灯」时 `orderFrontRegardless`
+# —— 否则 Mission Control / 全屏 Space / 窗跑到屏外之后，灯会「消失且显示不回来」。
 # 版本与锁文件里已被 tao 拉进来的那份一致（objc2 0.6.5 / objc2-app-kit 0.3.2），
 # 不会多编一份 crate。features 按最小集开：`NSApplication` 的 impl 块本身挂在
 # `NSResponder` 下面，两个都要。
@@ -120,6 +123,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
   "NSApplication",
   "NSResponder",
+  "NSWindow",
 ] }
 
 # Windows 的进程探活（`proc::alive`）要 `OpenProcess` + `WaitForSingleObject`；

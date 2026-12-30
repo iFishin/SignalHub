@@ -17,6 +17,45 @@
 //! 全角 `＠` 当半角处理：中文输入法下那是默认的那个键，漏了它等于漏掉一半点名。
 //! 大小写不敏感：这里判的是「该不该提醒它」，不是权限，宁可多提醒一次。
 
+/// 房间里称呼人类的句柄（作者名，也是 `@human` 点名的对象）。
+///
+/// **必须是名词，不能是第二人称。** 早先叫 `you`：界面里读成「你」，但把
+/// `#12 you: …` 塞进提示词，和「你是 claude」撞成三个方向的 you（作者、点名、
+/// 第二人称），模型会把用户的话当成自己说的。`human` 在 `claude / codex` 旁边
+/// 一眼分得清，也是 `@human` 的点名对象。
+///
+/// 它同时是灯上未读的判据和提示词里的规矩，改这里要同步 `cli_text` 的
+/// `chat_prompt_roster` 与前端 `chat.ts::SELF_AUTHOR`。
+pub const HUMAN_HANDLE: &str = "human";
+
+/// 旧版的人类句柄（2026-12-21 之前）。历史消息的作者、正文里的 `@you` 仍按人类认。
+pub const LEGACY_HUMAN_HANDLE: &str = "you";
+
+/// 作者名是不是人类（新句柄或旧别名）。
+///
+/// app（`rooms.rs`）用它判「自己说的话不点灯」；CLI 侧不需要（取件只看 `@我`），
+/// 但这份模块是 app 与 CLI 共用的，单独给 bin 构建放行 dead_code。
+#[allow(dead_code)]
+pub fn is_human_author(author: &str) -> bool {
+    author == HUMAN_HANDLE || author == LEGACY_HUMAN_HANDLE
+}
+
+/// 展示 / 比较用的规范作者名：旧别名归一成 `human`，其余原样。
+pub fn canonical_author(author: &str) -> &str {
+    if author == LEGACY_HUMAN_HANDLE {
+        HUMAN_HANDLE
+    } else {
+        author
+    }
+}
+
+/// 正文有没有 @ 人类。旧消息里的 `@you` 仍算点名 —— 否则历史未读、取件、
+/// hook 通知会在改名那一刻全断。CLI 侧只判 `@我`，所以给 bin 构建放行 dead_code。
+#[allow(dead_code)]
+pub fn mentions_human(text: &str) -> bool {
+    mentions(text, HUMAN_HANDLE) || mentions(text, LEGACY_HUMAN_HANDLE)
+}
+
 /// 这段文字有没有 @ 我。
 pub fn mentions(text: &str, me: &str) -> bool {
     let me = me.trim();
@@ -78,5 +117,23 @@ mod tests {
         assert!(mentions("＠claude 看一下", "claude"));
         assert!(mentions("@Claude 在吗", "claude"));
         assert!(!mentions("@claude 在吗", ""));
+    }
+
+    #[test]
+    fn the_human_is_addressed_by_a_noun_and_legacy_you_still_counts() {
+        // 新句柄是 human；旧消息里的 @you 仍算点名，历史不断档
+        assert_eq!(HUMAN_HANDLE, "human");
+        assert!(mentions_human("@human 看一下"));
+        assert!(mentions_human("@you 看一下"), "旧写法仍算点名");
+        assert!(mentions_human("接口改完了，@human"));
+        assert!(!mentions_human("@humanity 不是点名"));
+        assert!(!mentions_human("@claude 看一下"));
+
+        assert!(is_human_author("human"));
+        assert!(is_human_author("you"), "旧作者名仍归人类");
+        assert!(!is_human_author("claude"));
+        assert_eq!(canonical_author("you"), "human");
+        assert_eq!(canonical_author("human"), "human");
+        assert_eq!(canonical_author("claude"), "claude");
     }
 }

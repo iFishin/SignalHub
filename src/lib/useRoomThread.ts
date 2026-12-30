@@ -181,7 +181,7 @@ export function useRoomThread(state: RoomsState | null, selected: string | null)
   }, [selected, older, fetched, thread]);
 
   /**
-   * 以用户身份（`you`）在当前房间说一句。成功返回 true（界面据此清空输入框并
+   * 以用户身份（`human`）在当前房间说一句。成功返回 true（界面据此清空输入框并
    * 回到底部）；失败把服务器的原话放进 `error` 并返回 false（保留草稿）。
    * 发成功的那条由 Rust 直接并进缓存并广播回来，这里不用乐观插入。
    */
@@ -206,18 +206,19 @@ export function useRoomThread(state: RoomsState | null, selected: string | null)
   );
 
   /**
-   * 撤回自己（`you`）的一条消息。服务端清空正文并留占位；成功后把本机
-   * `fetched` / `older` 里那条也换成撤回态（全局缓存由 Rust 同步广播回来）。
-   * 失败把服务器的话放进 `error` 并返回 false。
+   * 撤回自己（`human`，改名前的旧消息作者是 `you`）的一条消息。服务端要求请求
+   * 里的作者与那条消息一致，所以 `author` 由界面传该条的真实作者。服务端清空
+   * 正文并留占位；成功后把本机 `fetched` / `older` 里那条也换成撤回态（全局
+   * 缓存由 Rust 同步广播回来）。失败把服务器的话放进 `error` 并返回 false。
    */
   const revokeMessage = useCallback(
-    async (seq: number): Promise<boolean> => {
+    async (seq: number, author: string): Promise<boolean> => {
       const room = selected;
       if (!inTauri || !room) return false;
       setRevokingSeq(seq);
       setError(null);
       try {
-        await invoke("rooms_revoke_message", { room, seq });
+        await invoke("rooms_revoke_message", { room, seq, author });
         const patch = (list: ChatRoomMessage[]) =>
           list.map((message) =>
             message.room === room && message.seq === seq

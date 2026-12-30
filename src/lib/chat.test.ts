@@ -10,6 +10,7 @@ import {
   mentionUnread,
   mentionsInRoom,
   mergeRoomThread,
+  normalizeAuthor,
   readLastRoom,
   rememberLastRoom,
   roomReadOf,
@@ -26,7 +27,7 @@ function message(
     seq,
     room,
     author: "claude",
-    text: mentionsMe ? "@you 看一下" : "普通发言",
+    text: mentionsMe ? "@human 看一下" : "普通发言",
     at_ms: seq * 1000,
     mentions_me: mentionsMe,
   };
@@ -41,8 +42,8 @@ const messages = [
 ];
 
 describe("聊天室未读判据", () => {
-  it("灯上 / 页签只数未读的 @you，普通房间发言不上灯", () => {
-    // 一条都没读：只有 2 和 4 是 @you
+  it("灯上 / 页签只数未读的 @human，普通房间发言不上灯", () => {
+    // 一条都没读：只有 2 和 4 是 @human
     expect(mentionUnread(messages, {})).toBe(2);
     // 读完 dev（到 5）：还剩 design 的 4
     expect(mentionUnread(messages, { dev: 5 })).toBe(1);
@@ -50,7 +51,7 @@ describe("聊天室未读判据", () => {
     expect(mentionUnread(messages, { dev: 5, design: 4 })).toBe(0);
   });
 
-  it("房间列表的普通未读和 @you 未读分开算", () => {
+  it("房间列表的普通未读和 @human 未读分开算", () => {
     expect(unreadInRoom(messages, { dev: 1 }, "dev")).toBe(2);
     expect(mentionsInRoom(messages, { dev: 1 }, "dev")).toBe(1);
     expect(unreadInRoom(messages, { dev: 2 }, "dev")).toBe(1);
@@ -82,18 +83,25 @@ describe("线程合并与房间预览", () => {
 });
 
 describe("用户自己的发言身份", () => {
-  it("自己固定是 you，展示时换成界面语言的「你 / You」", () => {
-    expect(SELF_AUTHOR).toBe("you");
+  it("自己固定是 human，展示时换成界面语言的「你 / You」；旧消息里的 you 也认", () => {
+    expect(SELF_AUTHOR).toBe("human");
+    expect(authorLabel("human", "你")).toBe("你");
+    expect(authorLabel("human", "You")).toBe("You");
     expect(authorLabel("you", "你")).toBe("你");
     expect(authorLabel("you", "You")).toBe("You");
     expect(authorLabel("claude", "你")).toBe("claude");
+    // 颜色 / 成员去重按规范名走：改名前后的同一个人不分裂成两格
+    expect(normalizeAuthor("human")).toBe("human");
+    expect(normalizeAuthor("you")).toBe("human");
+    expect(normalizeAuthor("claude")).toBe("claude");
   });
 });
 
 describe("撤回自己的消息", () => {
-  it("只有自己（you）的、还没撤回的消息露出撤回入口", () => {
-    const mine = { ...message(9, "dev"), author: "you", mentions_me: false };
+  it("只有自己（human，或旧别名 you）的、还没撤回的消息露出撤回入口", () => {
+    const mine = { ...message(9, "dev"), author: "human", mentions_me: false };
     expect(canRevoke(mine)).toBe(true);
+    expect(canRevoke({ ...mine, author: "you" })).toBe(true);
     expect(canRevoke({ ...mine, revoked: true })).toBe(false);
     expect(canRevoke(message(10, "dev"))).toBe(false);
   });

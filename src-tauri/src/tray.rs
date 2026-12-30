@@ -445,11 +445,13 @@ pub(crate) fn toggle_lamp(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    if win.is_visible().unwrap_or(false) {
+    if win.is_visible().unwrap_or(false) && crate::lamp_hits_any_screen(&win) {
         let _ = win.hide();
     } else {
-        let _ = win.show();
-        let _ = win.set_focus();
+        // 走 `reveal_lamp` 而不是裸 `show()` + `set_focus()`：灯窗可能落在屏外、
+        // 应用可能被隐藏、或窗口被 Mission Control 挪走了 —— 那几种情况下裸
+        // `show()` 什么也看不见（见 `reveal_lamp` 的注释）。
+        crate::reveal_lamp(&win);
     }
 }
 

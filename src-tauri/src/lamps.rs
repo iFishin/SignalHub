@@ -365,6 +365,7 @@ impl LampHost for TauriHost<'_> {
                     eprintln!("[signalhub] 新灯窗 {label} 没能跟随穿透: {err}");
                 }
                 let _ = window.set_visible_on_all_workspaces(true);
+                crate::harden_lamp_window(&window);
                 if let Some((x, y)) = position {
                     let _ = window.set_position(PhysicalPosition::new(x, y));
                 }

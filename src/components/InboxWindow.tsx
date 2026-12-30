@@ -146,7 +146,7 @@ export function InboxWindow({ snapshot, approvals, decide, finished, onFinishedA
   // 各自记一份「读到第几条」。
   const { state: callmeState, refresh: refreshCallMe } = useCallMe();
   const messageUnread = unreadCount(callmeState?.messages ?? [], callmeState?.read ?? {});
-  // 聊天室页签只挂 @you 未读，和灯上 / 设置左栏同一判据；普通房间闲聊只进列表。
+  // 聊天室页签只挂 @human 未读，和灯上 / 设置左栏同一判据；普通房间闲聊只进列表。
   const { state: roomsState, refresh: refreshRooms } = useRooms();
   // 本机 Call Me 服务：之前开启过（callme-local.json 还在）但没在跑时，面板的
   // 服务器空态直接给「启用」，点一下拉起服务、写回地址 token、立刻拉一拍。

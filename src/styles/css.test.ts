@@ -1151,10 +1151,10 @@ describe("未读留言那一格", () => {
 });
 
 /**
- * 灯上那格「聊」（房间 @you 未读）。和「信」同样的三条纪律，外加一条
- * 「只对 @you 计未读」的判据必须在数据层和灯组件两边同源。
+ * 灯上那格「聊」（房间 @human 未读）。和「信」同样的三条纪律，外加一条
+ * 「只对 @human 计未读」的判据必须在数据层和灯组件两边同源。
  */
-describe("房间 @you 未读那一格", () => {
+describe("房间 @human 未读那一格", () => {
   it("折叠态方格与灯珠同大，是圆角方而不是灯珠", () => {
     const cell = /\.lamp-chat-cell\s*\{[^}]*\}/.exec(lampCss)?.[0] ?? "";
     expect(cell, "找不到 .lamp-chat-cell").not.toBe("");
@@ -1182,10 +1182,10 @@ describe("房间 @you 未读那一格", () => {
     expect(lampSource).toContain('requestSettingsTab("rooms")');
     expect(lampSource).toContain("chatUnread");
     const app = appSource;
-    // 灯上的数只能来自 mentionUnread（只数 @you），不能是 unreadInRoom 之类的总数
+    // 灯上的数只能来自 mentionUnread（只数 @human），不能是 unreadInRoom 之类的总数
     expect(app).toContain("mentionUnread(");
     expect(app).toContain("chatUnread={chatUnread}");
-    // 设置页的聊天室页签和房间页走同一份状态、同一个 @you 未读判据
+    // 设置页的聊天室页签和房间页走同一份状态、同一个 @human 未读判据
     expect(settingsPanelSource).toContain('case "rooms"');
     expect(settingsPanelSource).toContain("mentionUnread(");
     expect(settingsPanelSource).toContain("<ChatRooms");
@@ -1233,10 +1233,10 @@ describe("留言与聊天室的卡片", () => {
     expect(chatRoomsSource).toContain(
       "initialOf(authorLabel(message.author, r.selfName))",
     );
-    expect(chatRoomsSource).toContain("toneClass(message.author)");
+    expect(chatRoomsSource).toContain("toneClass(normalizeAuthor(message.author))");
   });
 
-  it("房间项的 @you 未读是有文字的小行，不再是一个裸数字", () => {
+  it("房间项的 @human 未读是有文字的小行，不再是一个裸数字", () => {
     expect(chatRoomsSource).toContain("chat-room-mention");
     expect(chatRoomsSource).toContain("{r.unread(mentions)}");
     expect(settingsCss).toContain(".settings .chat-room-mention");
@@ -1504,7 +1504,7 @@ describe("审批气泡", () => {
 
 /** 收件箱（托盘左键那块面板）也接入聊天室：第三个页签 + 复用同一套打开即已读。 */
 describe("收件箱面板的聊天室页签", () => {
-  it("面板有第三个页签，未读只挂 @you", () => {
+  it("面板有第三个页签，未读只挂 @human", () => {
     expect(inboxWindowSource).toContain('tab === "rooms"');
     expect(inboxWindowSource).toContain("<InboxRooms");
     expect(inboxWindowSource).toContain("mentionUnread(");

@@ -364,22 +364,46 @@ impl Registry {
         }
     }
 
+    /// 当前还挂着的审批，按「等了多久」排，最久的在最前。
+    ///
+    /// **读路径没有副作用**：这里**不再**顺手把过期的条目 `retain` 掉。它原来会在
+    /// 读到超时条目时静默删除、却不喊 `changed()`（怕「刷新 → 发现过期 → 再喊 →
+    /// 再刷新」）。可是调用它的不只有前端拉列表那一路 —— 窗口几何的
+    /// `approval_area` 也在每次布局时读它：那边一看到 0 条，窗口立刻缩回没有气泡的
+    /// 高度，而前端没收到任何通知、还照着旧列表画着那条气泡。结果就是用户报的
+    /// 「审批弹窗长时间没处理就被严重折叠起来，点按钮也没反应」：气泡被窗口裁掉，
+    /// 按钮落到窗口外，而 `expire` 再跑时条目已经被这次读删掉了，连 `changed()`
+    /// 都省了 —— 气泡永远留在界面上，直到重启。
+    ///
+    /// 过期现在统一交给 [`Registry::expire_stale`]：它移除条目的同时也喊
+    /// `changed()`，窗口和界面一起变。
     pub fn list(&self) -> Vec<PendingView> {
         let now = Instant::now();
-        let (views, expired) = {
+        let entries = self.entries.lock().expect("approvals poisoned");
+        let mut views: Vec<PendingView> =
+            entries.values().map(|entry| entry.pending.view(now)).collect();
+        // 等了最久的那条排最前 —— 气泡里第一条就是最该先看的那条
+        views.sort_by_key(|view| std::cmp::Reverse(view.age_ms));
+        views
+    }
+
+    /// 把已经过了截止时间（`WAIT`）的条目收掉。
+    ///
+    /// **必须喊 `changed()`** —— 气泡在不在屏幕上、窗口留不留那 132px 的高度，
+    /// 前端和 `apply_window_size` 靠的就是这一声。
+    ///
+    /// 除了 `approve_request` 超时那条正常路径（它自己会调 [`Registry::expire`]），
+    /// 还要有这条例行扫描：请求方中途断开（`curl -m`、Claude Code 被杀、用户在终端
+    /// 里按 Esc 取消权限询问）时 handler 的 future 直接被丢掉，`wait` 之后的
+    /// `expire` 根本不会执行。以前这些漏网条目靠 `list()` 顺手扫掉，那条路不通知
+    /// 前端 —— 于是「气泡还在、窗口已经缩回去」成了一条必然路径，而不是偶发竞态。
+    ///
+    /// 返回是否真的收掉了条目（调用方 / 单测用）。
+    pub fn expire_stale(&self) -> bool {
+        let now = Instant::now();
+        let expired: Vec<Pending> = {
             let mut entries = self.entries.lock().expect("approvals poisoned");
-            // **顺手把过期的扫掉**：正常超时由 handler 自己收（见 `expire`），但那条路
-            // 有一种走不到的情况 —— 请求方在等待中途断开（`curl -m`、Claude Code 被杀），
-            // handler 那个 future 直接被丢掉，`expire` 永远不执行。那种条目留在表里的
-            // 表现是**灯上永远挂着一条没人等的审批**，而点它什么也不会发生。
-            //
-            // 判据是 `age > WAIT`：超过这个岁数的条目，等它的那一头一定已经按超时走了
-            // （哪怕只是早了几微秒 —— 那时它收到的也是「没有决定」，和这里丢掉的结果一样）。
-            //
-            // **不喊 `changed()`**：这里是读路径，而前端正因为读了它才走到这儿 ——
-            // 喊一声就是「刷新 → 发现过期 → 再喊 → 再刷新」。前端这一轮拿到的列表已经
-            // 是对的，不需要第二次。
-            let mut expired: Vec<Pending> = Vec::new();
+            let mut expired = Vec::new();
             entries.retain(|_, entry| {
                 let stale = now.duration_since(entry.pending.created) > WAIT;
                 if stale {
@@ -387,18 +411,18 @@ impl Registry {
                 }
                 !stale
             });
-            let mut views: Vec<PendingView> =
-                entries.values().map(|entry| entry.pending.view(now)).collect();
-            // 等了最久的那条排最前 —— 气泡里第一条就是最该先看的那条
-            views.sort_by_key(|view| std::cmp::Reverse(view.age_ms));
-            (views, expired)
+            expired
         };
-        // 扫出来的那些也要留痕（锁外）：它们就是「灯上挂过、没人等到结果」的那部分
-        for pending in expired {
-            let waited = pending.created.elapsed();
-            self.record(&pending, "expired", "", "system", waited);
+        if expired.is_empty() {
+            return false;
         }
-        views
+        // 写盘放在锁外：历史那一步有 I/O，不该占着登记表的锁
+        for pending in &expired {
+            let waited = pending.created.elapsed();
+            self.record(pending, "expired", "", "system", waited);
+        }
+        self.changed();
+        true
     }
 
     /// 那一条已经过期了，把它收掉（**只收 id 对得上的那一条**）。
@@ -572,9 +596,11 @@ mod tests {
         assert!(short.allowable());
     }
 
-    /// 过期的条目会被扫掉，而且**不喊 changed**（读路径不能触发第二次刷新）。
+    /// 过了截止时间的条目由 `expire_stale` 收掉，**而且收的时候要喊 `changed()`**：
+    /// 不喊的话窗口已经缩回没有气泡的高度、前端还挂着那条点不掉的气泡。
+    /// `list()` 本身是读，不能悄悄删东西。
     #[test]
-    fn list_sweeps_entries_past_their_deadline() {
+    fn expire_stale_drops_entries_past_their_deadline_and_notifies() {
         let registry = Registry::default();
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
@@ -588,12 +614,32 @@ mod tests {
         registry.open(stale);
         assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 1, "开一条要喊一声");
 
-        assert!(registry.list().is_empty(), "过了截止时间的那条不该再出现在列表里");
+        // 读列表不改变任何东西 —— 更不能在窗口几何那一路读到它时偷偷删掉
+        assert_eq!(registry.list().len(), 1, "list 是读路径，不能自己把条目吞掉");
         assert_eq!(
             changes.load(std::sync::atomic::Ordering::SeqCst),
             1,
-            "扫除是读路径，不该再喊一声（喊了就是刷新死循环）"
+            "读列表不该喊"
         );
+
+        assert!(registry.expire_stale(), "过了截止时间的那条该被收掉");
+        assert!(registry.list().is_empty());
+        assert_eq!(
+            changes.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "收掉条目必须喊一声，否则界面和窗口尺寸会对不上"
+        );
+        assert!(!registry.expire_stale(), "再扫一次没有东西可收");
+        assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// 还没到期的条目不能被 `expire_stale` 误伤。
+    #[test]
+    fn expire_stale_keeps_fresh_entries() {
+        let registry = Registry::default();
+        let _rx = registry.open(pending("fresh", "s1"));
+        assert!(!registry.expire_stale());
+        assert_eq!(registry.list().len(), 1);
     }
 
     /// `expire` 按 id 收：**新来的那条不能被旧的超时带走**。

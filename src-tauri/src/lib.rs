@@ -2328,7 +2328,7 @@ async fn get_room_messages(
         .map_err(|err| format!("读取房间失败：{err}"))?
 }
 
-/// 以用户身份往房间说一句（作者固定为 `you`，智能体回话时 `@you` 就是叫你）。
+/// 以用户身份往房间说一句（作者固定为 `human`，智能体回话时 `@human` 就是叫你）。
 /// 发成功后立刻广播本机缓存 —— 不用等下一拍轮询界面才看到刚说的话。
 #[tauri::command]
 async fn rooms_send_message(
@@ -2349,19 +2349,22 @@ async fn rooms_send_message(
     Ok(message)
 }
 
-/// 撤回自己（`you`）的一条发言：服务端清空正文并留占位，本机缓存同步改掉后广播。
-/// `seq` 不变，所以线程滚动、已读游标和分页位置都不用挪。
+/// 撤回自己（`human`，旧消息作者可能是 `you`）的一条发言：服务端清空正文并留
+/// 占位，本机缓存同步改掉后广播。`author` 由界面传那条消息的真实作者，服务端
+/// 要求请求里的作者与消息一致。`seq` 不变，所以线程滚动、已读游标和分页位置
+/// 都不用挪。
 #[tauri::command]
 async fn rooms_revoke_message(
     app: tauri::AppHandle,
     state: tauri::State<'_, rooms::SharedRooms>,
     room: String,
     seq: u64,
+    author: Option<String>,
 ) -> Result<(), String> {
     let config = current_settings(&app).callme.clone();
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        rooms::revoke_message(&config, &shared, &room, seq)
+        rooms::revoke_message(&config, &shared, &room, seq, author.as_deref())
     })
     .await
     .map_err(|err| format!("撤回消息失败：{err}"))??;
@@ -3305,10 +3308,10 @@ fn lamp_mail_unread(app: &tauri::AppHandle, show: bool) -> usize {
     callme::unread(&app.state::<callme::SharedCallMe>())
 }
 
-/// 灯上那格「聊」的未读数：**只数房间里 @you 且还没读的**（见 `rooms.rs`）。
+/// 灯上那格「聊」的未读数：**只数房间里 @human 且还没读的**（见 `rooms.rs`）。
 ///
 /// 和留言那格同一个总开关 `lamp_show_mail`：两格是一类东西（「有消息要你看」），
-/// 拆两个开关只会让人关了一格发现另一格还在。开关关着、或者没有 @you 就是 0 ——
+/// 拆两个开关只会让人关了一格发现另一格还在。开关关着、或者没有 @human 就是 0 ——
 /// 前端按同一个数决定画不画，两边差一格窗口就会裁内容。
 fn lamp_chat_unread(app: &tauri::AppHandle, show: bool) -> usize {
     if !show {
@@ -3371,7 +3374,7 @@ fn apply_window_size(
     let collapsed = settings.collapsed;
     // 待审批的气泡挂在牌子下面（见 `approval_area`）：有多条就多占一份高度。
     let bubble_h = approval_area(app);
-    // 有未读留言 / 房间 @you 就多一格 / 一行（见 `lamp_mail_unread` 与
+    // 有未读留言 / 房间 @human 就多一格 / 一行（见 `lamp_mail_unread` 与
     // `lamp_chat_unread`）。**菜单形态下不画**：那一帧前端只画圆环，多留的
     // 高度会让圆环不在窗口中心。
     let mail = !menu_open && lamp_mail_unread(app, settings.lamp_show_mail) > 0;
@@ -3911,6 +3914,161 @@ fn snap_window(window: &tauri::WebviewWindow) {
     }
 }
 
+/// 一盏灯窗现在的矩形是否真的和某块屏有交集。
+///
+/// **不能只看 `is_visible()`**：窗口的坐标落在一块已经不在了的屏上时，NSWindow
+/// 在 AppKit 眼里仍然是「可见」的 —— 托盘菜单的切换会先走「隐藏」那一支，
+/// 用户点一下只看到什么都没发生的暗状态切换。加上这一条，第一下就能走「显示」
+/// 那条路（夹回屏内 + 置前），不用点两次。
+pub(crate) fn lamp_hits_any_screen(window: &tauri::WebviewWindow) -> bool {
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        // 拿不到几何信息时按「在屏上」处理：别把一次正常的隐藏误判成要显示
+        return true;
+    };
+    let Some((bounds, _scale)) =
+        geometry::nearest_screen(window.app_handle(), (position.x, position.y))
+    else {
+        // 拿不到显示器信息时同上
+        return true;
+    };
+    let ((left, top), (right, bottom)) = bounds;
+    let x1 = position.x.max(left);
+    let x2 = (position.x + size.width as i32).min(right);
+    let y1 = position.y.max(top);
+    let y2 = (position.y + size.height as i32).min(bottom);
+    x1 < x2 && y1 < y2
+}
+
+/// 把窗口夹回最近一块屏的工作区。
+///
+/// **为什么「显示灯」之前要做这件事**：长期运行中窗口坐标会被环境改掉 —— 睡眠
+/// 唤醒、拔掉外接屏、改分辨率，都会让记着的坐标落到一块已经不存在的屏上。Tauri
+/// 的 `show()` 只会按原坐标把它排到前面：窗口确实「显示了」，只是还在那块看不见的
+/// 地方。`keep_on_screen` 只在尺寸变化时才跑，而这条路上尺寸根本没变，所以得在
+/// 显示的入口自己夹一次。
+fn clamp_window_on_screen(window: &tauri::WebviewWindow) {
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let Some((bounds, _scale)) =
+        geometry::nearest_screen(window.app_handle(), (position.x, position.y))
+    else {
+        return;
+    };
+    let clamped = geometry::clamp_to_area(
+        (position.x, position.y),
+        (size.width as i32, size.height as i32),
+        bounds,
+    );
+    if clamped != (position.x, position.y) {
+        move_lamp(window, clamped);
+    }
+}
+
+/// 把灯窗亮出来 —— `toggle_lamp` 的「显示」那一半。
+///
+/// 比 `show()` + `set_focus()` 多做三件事，分别对应「灯球消失后点显示也回不来」
+/// 的三种真实状态：
+/// 1. 窗口在屏外 —— 见 [`clamp_window_on_screen`]；
+/// 2. 应用被隐藏了 —— Accessory 应用没有 Dock 图标，`NSApp` 隐藏时
+///    `makeKeyAndOrderFront` 不会把它拉出来，而 tao 的 `set_focus()` 见到
+///    `isVisible == false` 会直接跳过（见 `tao::...::set_focus`）；
+/// 3. 窗口被 Mission Control /「显示桌面」挪走或不在全屏 Space 上 —— 建窗时补的
+///    `Stationary | FullScreenAuxiliary` 在显示时再确认一次。
+pub(crate) fn reveal_lamp(window: &tauri::WebviewWindow) {
+    clamp_window_on_screen(window);
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    macos_finish_reveal(window);
+}
+
+/// 给悬浮灯补上 AppKit 的集合行为（macOS）。
+///
+/// `set_visible_on_all_workspaces(true)` 只加了 `CanJoinAllSpaces`：它挡不住
+/// Mission Control /「显示桌面」把窗口挪走，也压不到别的 App 的全屏 Space 上。
+/// 这里补两枚：
+/// - `Stationary`：Mission Control / 显示桌面 不移动它；
+/// - `FullScreenAuxiliary`：允许它和全屏应用出现在同一个 Space。
+///
+/// `hidesOnDeactivate` 也显式设为 false：NSWindow 默认就是 false，但这条窗口一旦
+/// 被系统换过类型（或被谁改成 panel），失焦自动隐藏会让它「自己消失」。显式写死
+/// 比依赖默认值可靠。
+#[cfg(target_os = "macos")]
+fn apply_lamp_behavior(ns_window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+    let behavior = ns_window.collectionBehavior()
+        | Behavior::CanJoinAllSpaces
+        | Behavior::Stationary
+        | Behavior::FullScreenAuxiliary;
+    ns_window.setCollectionBehavior(behavior);
+    ns_window.setHidesOnDeactivate(false);
+}
+
+/// 把上面那份集合行为套到一盏灯窗上。主灯在 `setup`、组灯在 `lamps::TauriHost::open`
+/// 建完窗之后各调一次。
+#[cfg(target_os = "macos")]
+pub(crate) fn harden_lamp_window(window: &tauri::WebviewWindow) {
+    let handle = window.clone();
+    on_main_for_lamp(window.app_handle(), move || {
+        let Ok(ptr) = handle.ns_window() else { return };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: Tauri 返回的正是这扇窗的 NSWindow，只在主线程上读写。
+        let ns_window: &objc2_app_kit::NSWindow =
+            unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+        apply_lamp_behavior(ns_window);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn harden_lamp_window(_window: &tauri::WebviewWindow) {}
+
+/// macOS 的「显示」收尾：取消隐藏 → 激活 → 置前 → 再确认集合行为。
+///
+/// 必须在主线程做（AppKit 的要求）；`toggle_lamp` 可能从托盘菜单事件（主线程）
+/// 或全局快捷键（另一条线程）进来，所以统一走 [`on_main_for_lamp`]。
+#[cfg(target_os = "macos")]
+fn macos_finish_reveal(window: &tauri::WebviewWindow) {
+    let handle = window.clone();
+    on_main_for_lamp(window.app_handle(), move || {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        // Accessory 应用被隐藏时 show() 是出不来的：先取消隐藏，再激活。
+        // `activateIgnoringOtherApps` 虽已标记弃用，但它仍是最稳的「不管前台是谁
+        // 都把应用带到前面」的写法；新接口 `activate()` 在旧系统上没有。
+        if app.isHidden() {
+            app.unhide(None);
+        }
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        let Ok(ptr) = handle.ns_window() else { return };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: 同 `harden_lamp_window`：主线程上操作这扇窗的 NSWindow。
+        let ns_window: &objc2_app_kit::NSWindow =
+            unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+        apply_lamp_behavior(ns_window);
+        // 应用没抢到激活时，makeKeyAndOrderFront 可能不把窗口提到最前；
+        // orderFrontRegardless 不看应用是否活跃，一定排到同层级最前。
+        ns_window.orderFrontRegardless();
+    });
+}
+
+/// 把 AppKit 调用投到主线程。已经在主线程时直接执行（同步），否则排队。
+#[cfg(target_os = "macos")]
+fn on_main_for_lamp(app: &tauri::AppHandle, f: impl FnOnce() + Send + 'static) {
+    if objc2::MainThreadMarker::new().is_some() {
+        f();
+        return;
+    }
+    if let Err(err) = app.run_on_main_thread(f) {
+        eprintln!("[signalhub] 投递到主线程失败: {err}");
+    }
+}
+
 /// 设置窗被关掉时只隐藏、不销毁，下次打开不用重建；同时把激活策略切回
 /// Accessory，免得应用一直占着 Dock 图标。
 ///
@@ -3965,6 +4123,52 @@ fn install_panic_hook() {
     }));
 }
 
+/// macOS / iOS：WebKit 的内容进程（`com.apple.WebKit.WebContent`）被系统回收之后
+/// 把 webview 重新载入。
+///
+/// **为什么必须要这一条**：灯球是「透明无边框 + 无 Dock 图标」的常驻窗口，它的内容
+/// 全在 WebKit 的内容进程里。那个进程在**长时间空闲 / 内存压力 / 睡眠唤醒**之后会被
+/// macOS 杀掉。内容进程一死，透明窗口里剩下的就只有透明 —— 视觉上等于「悬浮窗自己
+/// 消失了」；窗口和进程都还在（托盘里点隐藏 / 显示只是把一个空壳来回排到前面，
+/// 所以怎么点都看不到东西），只有重启应用才回得来。
+///
+/// wry 会把系统的 `webViewWebContentProcessDidTerminate:` 转成这个可选钩子，**但
+/// 不会自己重载**（`wry/src/wkwebview/navigation.rs` 里没有处理器就什么都不做）。
+/// 所以这里必须显式挂上：重新载入相当于把灯的一次性初始化再走一遍 —— 页面重新挂载、
+/// 重新拉 `get_state` / `get_approvals`，内容（和设置）原样回来。
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn recover_terminated_webview<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    let label = webview.label().to_string();
+    config::append_hook_log(&format!(
+        "{} [webview] 内容进程被系统终止，重载 {}\n",
+        config::utc_hms(),
+        label
+    ));
+    if let Err(err) = webview.reload() {
+        eprintln!("[signalhub] 重载 {label} 失败: {err}");
+    }
+}
+
+/// 给 Builder 链上补「内容进程终止 → 重载」。
+///
+/// 写成扩展 trait 而不是在链里直接写 `#[cfg]`：别的平台（Linux / Windows）没有
+/// `on_web_content_process_terminate` 这个方法，直接写会让那两边编不过。
+trait WebviewRecovery {
+    fn recover_webview_crashes(self) -> Self;
+}
+
+impl<R: tauri::Runtime> WebviewRecovery for tauri::Builder<R> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn recover_webview_crashes(self) -> Self {
+        self.on_web_content_process_terminate(recover_terminated_webview)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn recover_webview_crashes(self) -> Self {
+        self
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 第一件事就装它：后面任何一步崩了都要留下记录
@@ -4008,6 +4212,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 自动更新。macOS 与 Windows 的 NSIS 安装版生效（见 update.rs 顶部）。
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // WebKit 内容进程被系统回收后要把页面重新载回来（见上面的
+        // `WebviewRecovery`）：不挂的话透明灯窗会变成一块永远透明的壳。
+        .recover_webview_crashes()
         // 设置排在最前：前端发出的第一条命令就是 `get_settings`，它必须已经在了
         // （issue #24，见 `run()` 开头那段注释）
         .manage(Arc::new(Mutex::new(Arc::new(settings))))
@@ -4056,7 +4263,7 @@ pub fn run() {
         .manage(remote::registry())
         // Call Me 的拉取状态（轮询线程写，「留言」页读，见 callme.rs）
         .manage(callme::state())
-        // 聊天室（M2）：房间列表、最近发言与 @you 未读（同一个轮询线程写，见 rooms.rs）
+        // 聊天室（M2）：房间列表、最近发言与 @human 未读（同一个轮询线程写，见 rooms.rs）
         .manage(rooms::state())
         // 可选的本机收信服务。默认不开，只有用户在「Call Me → 服务器」点启动。
         .manage(callme_local::state())
@@ -4196,6 +4403,7 @@ pub fn run() {
             apply_settings(app.handle(), &settings, &initial);
             if let Some(window) = app.get_webview_window("main") {
                 window.set_visible_on_all_workspaces(true)?;
+                harden_lamp_window(&window);
                 window.show()?;
             }
 
@@ -4294,6 +4502,23 @@ pub fn run() {
                         // 审批条数变化只改高度，走增量即可。
                         sync_layout(&handle, &settings, &snapshot, false);
                     }));
+            }
+
+            // 审批过期得有人定时收，而且**收的时候要通知**（见 `expire_stale` 的
+            // 注释）。正常超时由 `approve_request` 自己 `expire`；这条兜的是请求方
+            // 中途断开那条路 —— handler 的 future 被丢掉，`expire` 永远不执行。
+            // 一秒一扫：条目最多多留一秒，同时不会和 45 秒的精确边界抢跑。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        handle
+                            .state::<approvals::SharedApprovals>()
+                            .inner()
+                            .expire_stale();
+                    }
+                });
             }
             server::spawn(
                 notify.clone(),
